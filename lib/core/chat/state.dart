@@ -328,6 +328,7 @@ class ConversationState {
   final Set<String> inferredNotFullyIdleRunIds = {};
   final Set<String> userCancelledCascadeIds = {};
   final Map<String, int> lastNotifiedCompletionStepCount = {};
+  final Set<String> notifiedWaitingStepKeys = {};
   final Set<String> activeTrackedNotFullyIdleIds = {};
   final Set<String> seededSummaryStreamIds = {};
   List<BackgroundTaskItem> activeBackgroundTasksRaw = const [];
@@ -1167,6 +1168,7 @@ class ConversationState {
     inferredNotFullyIdleRunIds.clear();
     userCancelledCascadeIds.clear();
     lastNotifiedCompletionStepCount.clear();
+    notifiedWaitingStepKeys.clear();
     activeTrackedNotFullyIdleIds.clear();
     seededSummaryStreamIds.clear();
     clearActiveBackgroundTasks();

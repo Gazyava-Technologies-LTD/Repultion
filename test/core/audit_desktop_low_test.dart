@@ -217,7 +217,7 @@ void main() {
           expect(call.mode, ProcessStartMode.detached);
           expect(
             call.arguments,
-            containsAllInOrder(['--', 'Repultion', 'Agent completed response']),
+            containsAllInOrder(['--', 'Repultion', 'Agent finished']),
           );
           expect(ctrl.lastError, isNull);
         } finally {
@@ -312,7 +312,7 @@ void main() {
           expect(call.mode, ProcessStartMode.detached);
           expect(
             call.arguments,
-            containsAllInOrder(['--', 'Repultion', 'Agent completed response']),
+            containsAllInOrder(['--', 'Repultion', 'Agent finished']),
           );
 
           // Window regains focus -> subsequent completion must not spawn notify-send.
@@ -457,7 +457,7 @@ void main() {
           );
           expect(call.arguments, {
             'title': 'Repultion',
-            'body': 'Agent completed response',
+            'body': 'Agent finished',
             'silent': true,
           });
         } finally {

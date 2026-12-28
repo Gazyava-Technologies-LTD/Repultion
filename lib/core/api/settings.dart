@@ -65,6 +65,11 @@ mixin SettingsApi {
   void setInspectorWidth(double? width) =>
       settingsController.setInspectorWidth(width);
 
+  int get homeGreetingNext => settingsController.homeGreetingNext;
+
+  int consumeHomeGreetingIndex() =>
+      settingsController.consumeHomeGreetingIndex();
+
   String? get cloudUnavailableReason =>
       serverPreferences.cloudUnavailableReason;
 

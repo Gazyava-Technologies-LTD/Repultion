@@ -1581,6 +1581,39 @@ const latvian = <String, String>{
       'Tiks dzēstas {0} neizmantotas atsevišķās versijas, atbrīvojot {1}:',
   'This removes {0} unused standalone versions from disk:':
       'Tiks dzēstas {0} neizmantotas atsevišķās versijas:',
+  'Agent finished': 'Aģents pabeidza darbu',
+  'Hey {0}, what should we build today?': 'Sveiki, {0}, ko šodien izveidosim?',
+  'Hey there, what should we build today?': 'Sveiki, ko šodien izveidosim?',
+  'Welcome back, {0}. Where should we pick up?':
+      'Laipni lūdzam atpakaļ, {0}. Kur turpināsim?',
+  'Welcome back. Where should we pick up?':
+      'Laipni lūdzam atpakaļ. Kur turpināsim?',
+  'The agent is waiting for your input.': 'Aģents gaida jūsu atbildi.',
+  'Requesting your permission:': 'Nepieciešama jūsu atļauja:',
+  'Requesting your permission in Terminal:':
+      'Nepieciešama jūsu atļauja terminālī:',
+  'Command: {0}': 'Komanda: {0}',
+  'Requesting your permission to open URL:':
+      'Nepieciešama jūsu atļauja atvērt URL:',
+  'URL: {0}': 'URL: {0}',
+  'Requesting your permission to open site:':
+      'Nepieciešama jūsu atļauja atvērt vietni:',
+  'Requesting your permission to download from:':
+      'Nepieciešama jūsu atļauja lejupielādēt no:',
+  'The agent has a question for you:': 'Aģentam ir jautājums jums:',
+  'The agent has questions for you:': 'Aģentam ir jautājumi jums:',
+  'Click to respond to the question.': 'Noklikšķiniet, lai atbildētu uz jautājumu.',
+  'Click to respond to the questions.': 'Noklikšķiniet, lai atbildētu uz jautājumiem.',
+  'Action requires your attention': 'Darbībai nepieciešama jūsu uzmanība',
+  'Workflow permission ({0}):': 'Darbplūsmas atļauja ({0}):',
+  'Workflow confirmation ({0})': 'Darbplūsmas apstiprinājums ({0})',
+  'Workflow app access ({0})': 'Darbplūsmas piekļuve lietotnei ({0})',
+  'Confirm sensitive action': 'Apstipriniet jutīgu darbību',
+  'Computer app access': 'Piekļuve datora lietotnei',
+  'Open to review and confirm before the agent continues.':
+      'Atveriet, lai pārskatītu un apstiprinātu, pirms aģents turpina.',
+  'Tool: {0}': 'Rīks: {0}',
+  '{0}: {1}': '{0}: {1}',
   'Voice mode speed': 'Balss režīma ātrums',
   'Voice mode voice': 'Balss režīma balss',
   'Worked time': 'Darba laiks',

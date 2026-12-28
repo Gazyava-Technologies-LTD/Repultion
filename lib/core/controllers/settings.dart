@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 
 import '../agy_ffi.dart';
 import '../models.dart';
+import '../services/notifications.dart' show kHomeGreetingCount;
 import '../services/quota.dart';
 import '../session.dart';
 import '../update_checker.dart';
@@ -700,12 +701,14 @@ class SettingsController {
   }
 
   double? _inspectorWidth;
+  int _homeGreetingNext = 0;
   File? _uiPreferencesFile;
   String? _uiPreferencesTrustedRoot;
   Future<void>? _uiPreferencesWrite;
   int _uiPreferencesEpoch = 0;
 
   double? get inspectorWidth => _inspectorWidth;
+  int get homeGreetingNext => _homeGreetingNext;
 
   @visibleForTesting
   Future<void> flushUiPreferences() => _uiPreferencesWrite ?? Future.value();
@@ -807,6 +810,7 @@ class SettingsController {
     _uiPreferencesFile = file;
     _uiPreferencesTrustedRoot = trustedRoot;
     double? parsed;
+    int parsedGreeting = 0;
     try {
       _assertUiPrefsSafe(file, trustedRoot: trustedRoot);
       final fileType = FileSystemEntity.typeSync(file.path, followLinks: false);
@@ -817,13 +821,20 @@ class SettingsController {
           if (raw is num && raw.isFinite && raw > 0) {
             parsed = raw.toDouble();
           }
+          final rawGreeting = decoded['homeGreetingNext'];
+          if (rawGreeting is int && rawGreeting >= 0) {
+            parsedGreeting = rawGreeting % kHomeGreetingCount;
+          }
         }
       }
     } catch (e, stack) {
       _reportCaught('UI_PREFS', e, stack, 'DEBUG');
       parsed = null;
+      parsedGreeting = 0;
     }
-    if (_session.disposed || _inspectorWidth == parsed) return;
+    if (_session.disposed) return;
+    _homeGreetingNext = parsedGreeting;
+    if (_inspectorWidth == parsed) return;
     _inspectorWidth = parsed;
     _notify({ChangeSlice.settings});
   }
@@ -831,6 +842,7 @@ class SettingsController {
   static void _writeUiPreferencesSync(
     String filePath,
     double? normalized,
+    int homeGreetingNext,
     String? trustedRoot,
   ) {
     final file = File(filePath);
@@ -849,7 +861,10 @@ class SettingsController {
           staged.path,
         );
       }
-      final payload = jsonEncode({'inspectorWidth': ?normalized});
+      final payload = jsonEncode({
+        'inspectorWidth': ?normalized,
+        if (homeGreetingNext != 0) 'homeGreetingNext': homeGreetingNext,
+      });
       staged.writeAsStringSync(payload, flush: true);
       _assertUiPrefsSafe(file, trustedRoot: trustedRoot);
       staged.renameSync(file.path);
@@ -869,28 +884,35 @@ class SettingsController {
   static Future<void> _writeUiPreferences(
     String filePath,
     double? normalized,
+    int homeGreetingNext,
     String? trustedRoot,
   ) => Isolate.run(
-    () => _writeUiPreferencesSync(filePath, normalized, trustedRoot),
+    () => _writeUiPreferencesSync(
+      filePath,
+      normalized,
+      homeGreetingNext,
+      trustedRoot,
+    ),
   );
 
-  void setInspectorWidth(double? width) {
-    if (_session.disposed) return;
-    final normalized =
-        width != null && width.isFinite && width > 0 ? width : null;
-    if (_inspectorWidth == normalized) return;
-    _inspectorWidth = normalized;
-    _notify({ChangeSlice.settings});
+  void _enqueueUiPreferencesWrite() {
     final file = _uiPreferencesFile;
-    if (file == null) return;
+    if (file == null || _session.disposed) return;
     final filePath = file.path;
     final trustedRoot = _uiPreferencesTrustedRoot;
     final epoch = _uiPreferencesEpoch;
+    final widthSnapshot = _inspectorWidth;
+    final greetingSnapshot = _homeGreetingNext;
     final previous = _uiPreferencesWrite;
     Future<void> runWrite() async {
       if (_session.disposed || epoch != _uiPreferencesEpoch) return;
       try {
-        await _writeUiPreferences(filePath, normalized, trustedRoot);
+        await _writeUiPreferences(
+          filePath,
+          widthSnapshot,
+          greetingSnapshot,
+          trustedRoot,
+        );
       } catch (e, stack) {
         _reportCaught('UI_PREFS', e, stack, 'DEBUG');
       }
@@ -906,6 +928,25 @@ class SettingsController {
           }
         });
     _uiPreferencesWrite = current;
+  }
+
+  /// Returns the current empty-home greeting index and advances the stored
+  /// counter for the next empty draft / launch (Antigravity 2.0 `agy.homeGreeting.next`).
+  int consumeHomeGreetingIndex() {
+    final current = _homeGreetingNext % kHomeGreetingCount;
+    _homeGreetingNext = (current + 1) % kHomeGreetingCount;
+    _enqueueUiPreferencesWrite();
+    return current;
+  }
+
+  void setInspectorWidth(double? width) {
+    if (_session.disposed) return;
+    final normalized =
+        width != null && width.isFinite && width > 0 ? width : null;
+    if (_inspectorWidth == normalized) return;
+    _inspectorWidth = normalized;
+    _notify({ChangeSlice.settings});
+    _enqueueUiPreferencesWrite();
   }
 
   void stopWatching() {

@@ -282,7 +282,7 @@ void main() {
           reason: 'Step 4 waiting update did not arrive',
         );
         expect(playedSounds, hasLength(1));
-        expect(ctrl.inAppNotice, 'Agent is waiting for your confirmation');
+        expect(ctrl.inAppNotice, 'Command: echo hi');
         expect(ctrl.lastWaitingStepIndex, 4);
 
         // 2. Waiting steps streamed while loadingConversation is true must not alert.

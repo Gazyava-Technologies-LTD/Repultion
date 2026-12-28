@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
+import '../../core/services/notifications.dart' show formatHomeGreeting;
 import '../theme.dart' show agyFieldDecoration;
 import '../widgets/agy_animated_size.dart';
 import '../widgets/agy_search_field.dart';
@@ -116,6 +117,7 @@ class _ChatPageState extends State<_ChatPageContent> {
   final _scrollCtrl = SmoothScrollController(keepScrollOffset: false);
   String? _lastCascadeId;
   late int _lastNewDraftRevision;
+  late int _homeGreetingIndex;
   final _showScrollToBottom = ValueNotifier<bool>(false);
   int _conversationSelectionRevision = 0;
   int _userScrollRevision = 0;
@@ -127,6 +129,7 @@ class _ChatPageState extends State<_ChatPageContent> {
     final ctrl = widget.controller;
     _lastCascadeId = ctrl.activeCascadeId;
     _lastNewDraftRevision = ctrl.newDraftRevision;
+    _homeGreetingIndex = ctrl.consumeHomeGreetingIndex();
     _scrollCtrl.addListener(_onScrollChanged);
     ctrl.mainConversationChanges.addListener(_syncSelection);
     ctrl.draftChanges.addListener(_syncSelection);
@@ -140,6 +143,7 @@ class _ChatPageState extends State<_ChatPageContent> {
     oldWidget.controller.draftChanges.removeListener(_syncSelection);
     widget.controller.mainConversationChanges.addListener(_syncSelection);
     widget.controller.draftChanges.addListener(_syncSelection);
+    _homeGreetingIndex = widget.controller.consumeHomeGreetingIndex();
     _conversationSelectionRevision++;
     _turnNavigationRevision++;
     _showScrollToBottom.value = false;
@@ -157,6 +161,9 @@ class _ChatPageState extends State<_ChatPageContent> {
     _lastCascadeId = id;
     _lastNewDraftRevision = revision;
     if (changedConversation) {
+      if (id == null) {
+        _homeGreetingIndex = ctrl.consumeHomeGreetingIndex();
+      }
       _conversationSelectionRevision++;
       _turnNavigationRevision++;
       _clearTimelineCache();
@@ -722,13 +729,11 @@ class _ChatPageState extends State<_ChatPageContent> {
   Widget _buildEmptyHero(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final userName = ctrl.authStatus.userName.trim();
-    final firstName = userName.isEmpty
-        ? ''
-        : userName.split(RegExp(r'\s+')).first;
-    final greeting = firstName.isNotEmpty
-        ? context.tr('Good to see you, {0}. What\'s next?', [firstName])
-        : context.tr('Good to see you. What\'s next?');
+    final greeting = formatHomeGreeting(
+      language: context.uiLanguage,
+      userName: ctrl.authStatus.userName,
+      index: _homeGreetingIndex,
+    );
 
     return LayoutBuilder(
       builder: (context, constraints) {

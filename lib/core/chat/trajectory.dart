@@ -4,6 +4,7 @@ import 'dart:collection';
 import '../agy_ffi.dart';
 import '../models.dart';
 import '../services/desktop.dart';
+import '../services/notifications.dart';
 import '../session.dart';
 import 'queue.dart';
 import 'state.dart';
@@ -872,10 +873,29 @@ class TrajectoryController {
           }
           if (needsUserAttention && stepIdx > _state.lastWaitingStepIndex) {
             _state.lastWaitingStepIndex = stepIdx;
-            if (!wasLoading && !previousNeedsAttention) {
+            final dedupeKey = waitingStepNotificationKey(
+              activeId,
+              stepIdx,
+              stepMap,
+            );
+            final alreadyNotified =
+                !_state.notifiedWaitingStepKeys.add(dedupeKey);
+            if (_state.notifiedWaitingStepKeys.length > 512) {
+              _state.notifiedWaitingStepKeys.remove(
+                _state.notifiedWaitingStepKeys.first,
+              );
+            }
+            if (!wasLoading && !previousNeedsAttention && !alreadyNotified) {
+              final copy = formatWaitingStepNotification(
+                stepMap,
+                parsedStep: parsedStep,
+              );
               _desktop.triggerNotification(
                 isPermission: true,
-                message: 'Agent is waiting for your confirmation',
+                title: copy.title,
+                titleArgs: copy.titleArgs,
+                message: copy.body,
+                messageArgs: copy.bodyArgs,
               );
             }
           }
@@ -1040,9 +1060,13 @@ class TrajectoryController {
                 !isSideQuestion &&
                 !isDuplicate) {
               _state.lastNotifiedCompletionStepCount[activeId] = stepMarker;
+              final copy = formatAgentFinishedNotification(summary?.title);
               _desktop.triggerNotification(
                 isPermission: false,
-                message: 'Agent completed response',
+                title: copy.title,
+                titleArgs: copy.titleArgs,
+                message: copy.body,
+                messageArgs: copy.bodyArgs,
                 isConversationInView: true,
               );
             }

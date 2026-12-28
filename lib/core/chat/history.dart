@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import '../agy_ffi.dart';
 import '../models.dart';
 import '../services/desktop.dart';
+import '../services/notifications.dart';
 import '../session.dart';
 import 'queue.dart';
 import 'state.dart';
@@ -1010,13 +1011,48 @@ class ConversationHistory {
                 if (!userCancelled && !cancelledByReason && !isDuplicate) {
                   _state.lastNotifiedCompletionStepCount[id] = parsed.stepCount;
                   final isActive = id == _state.activeCascadeId;
+                  final copy = formatAgentFinishedNotification(parsed.title);
                   _desktop?.triggerNotification(
                     isPermission: false,
-                    message: isActive
-                        ? 'Agent completed response'
-                        : 'Agent finished: {0}',
-                    messageArgs: isActive ? const [] : [parsed.title],
+                    title: copy.title,
+                    titleArgs: copy.titleArgs,
+                    message: copy.body,
+                    messageArgs: copy.bodyArgs,
                     isConversationInView: isActive,
+                  );
+                }
+              }
+              final rawWaiting = val['waitingSteps'];
+              if (rawWaiting is List && rawWaiting.isNotEmpty) {
+                final isActive = id == _state.activeCascadeId;
+                final isSplit = id == _state.splitCascadeId;
+                for (final entry in rawWaiting) {
+                  if (entry is! Map<String, dynamic>) continue;
+                  final stepIdx = (entry['stepIndex'] as num?)?.toInt() ?? 0;
+                  final stepRaw = entry['step'];
+                  final stepMap = stepRaw is Map<String, dynamic>
+                      ? stepRaw
+                      : entry;
+                  final dedupeKey = waitingStepNotificationKey(
+                    id,
+                    stepIdx,
+                    stepMap,
+                  );
+                  if (!_state.notifiedWaitingStepKeys.add(dedupeKey)) continue;
+                  if (_state.notifiedWaitingStepKeys.length > 512) {
+                    _state.notifiedWaitingStepKeys.remove(
+                      _state.notifiedWaitingStepKeys.first,
+                    );
+                  }
+                  if (isInitialSeed || isActive || isSplit) continue;
+                  final copy = formatWaitingStepNotification(stepMap);
+                  _desktop?.triggerNotification(
+                    isPermission: true,
+                    title: copy.title,
+                    titleArgs: copy.titleArgs,
+                    message: copy.body,
+                    messageArgs: copy.bodyArgs,
+                    isConversationInView: false,
                   );
                 }
               }

@@ -1887,6 +1887,42 @@ const russian = <String, String>{
       'Будут удалены неиспользуемые автономные версии ({0}), освободится {1}:',
   'This removes {0} unused standalone versions from disk:':
       'Будут удалены неиспользуемые автономные версии ({0}):',
+  'Agent finished': 'Агент завершил работу',
+  'Hey {0}, what should we build today?':
+      'Здравствуйте, {0}. Что создадим сегодня?',
+  'Hey there, what should we build today?':
+      'Здравствуйте. Что создадим сегодня?',
+  'Welcome back, {0}. Where should we pick up?':
+      'С возвращением, {0}. С чего продолжим?',
+  'Welcome back. Where should we pick up?':
+      'С возвращением. С чего продолжим?',
+  'The agent is waiting for your input.': 'Агент ожидает вашего ответа.',
+  'Requesting your permission:': 'Требуется ваше разрешение:',
+  'Requesting your permission in Terminal:':
+      'Требуется ваше разрешение в терминале:',
+  'Command: {0}': 'Команда: {0}',
+  'Requesting your permission to open URL:':
+      'Требуется ваше разрешение на открытие URL:',
+  'URL: {0}': 'URL: {0}',
+  'Requesting your permission to open site:':
+      'Требуется ваше разрешение на открытие сайта:',
+  'Requesting your permission to download from:':
+      'Требуется ваше разрешение на скачивание с сайта:',
+  'The agent has a question for you:': 'У агента есть к вам вопрос:',
+  'The agent has questions for you:': 'У агента есть к вам вопросы:',
+  'Click to respond to the question.': 'Нажмите, чтобы ответить на вопрос.',
+  'Click to respond to the questions.': 'Нажмите, чтобы ответить на вопросы.',
+  'Action requires your attention': 'Действие требует вашего внимания',
+  'Workflow permission ({0}):': 'Разрешение для рабочего процесса ({0}):',
+  'Workflow confirmation ({0})': 'Подтверждение рабочего процесса ({0})',
+  'Workflow app access ({0})':
+      'Доступ рабочего процесса к приложению ({0})',
+  'Confirm sensitive action': 'Подтвердите важное действие',
+  'Computer app access': 'Доступ к приложению на компьютере',
+  'Open to review and confirm before the agent continues.':
+      'Откройте, чтобы проверить и подтвердить действие, прежде чем агент продолжит.',
+  'Tool: {0}': 'Инструмент: {0}',
+  '{0}: {1}': '{0}: {1}',
   'Voice mode speed': 'Скорость голосового режима',
   'Voice mode voice': 'Голос в голосовом режиме',
   'Worked time': 'Время работы',

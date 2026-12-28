@@ -371,6 +371,8 @@ class DesktopService {
 
   void triggerNotification({
     required bool isPermission,
+    String? title,
+    List<Object> titleArgs = const [],
     required String message,
     List<Object> messageArgs = const [],
     bool isConversationInView = false,
@@ -392,12 +394,18 @@ class DesktopService {
         ? translate(language, message)
         : translate(language, message, messageArgs);
     if (!_session.disposed && (inBackground || !isConversationInView)) {
-      final title = isPermission
-          ? translate(language, 'Repultion — Confirmation needed')
-          : 'Repultion';
+      final resolvedTitle = title != null && title.isNotEmpty
+          ? (title == 'Repultion'
+                ? 'Repultion'
+                : (titleArgs.isEmpty
+                      ? translate(language, title)
+                      : translate(language, title, titleArgs)))
+          : (isPermission
+                ? translate(language, 'Repultion — Confirmation needed')
+                : 'Repultion');
       unawaited(
         _sendSystemNotification(
-          title: title,
+          title: resolvedTitle,
           body: localizedBody,
           silent: true,
         ),
