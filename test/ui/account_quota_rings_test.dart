@@ -640,4 +640,58 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'weekly-only plan (AI Plus / Starter) omits 5h ring while non-canonical AICode windows still render both rings',
+    (tester) async {
+      final controller = _QuotaController();
+      final now = DateTime.now();
+      controller.publishQuota(_primary, [
+        QuotaSummaryGroup(
+          displayName: 'Gemini Models',
+          buckets: [
+            QuotaBucketInfo(
+              bucketId: 'gemini-weekly',
+              window: 'weekly',
+              displayName: 'Weekly Limit Remaining',
+              remainingFraction: 0.85,
+              resetTime: now.add(const Duration(days: 4)),
+            ),
+          ],
+        ),
+      ]);
+      controller.publishQuota(_secondary, [
+        QuotaSummaryGroup(
+          displayName: 'Gemini Models',
+          buckets: [
+            QuotaBucketInfo(
+              bucketId: 'gemini-5h',
+              window: '5 hours',
+              displayName: 'Five Hour Limit Remaining',
+              remainingFraction: 0.45,
+              resetTime: now.add(const Duration(hours: 2)),
+            ),
+            QuotaBucketInfo(
+              bucketId: 'gemini-7d',
+              window: '7 days',
+              displayName: 'Weekly Limit Remaining',
+              remainingFraction: 0.75,
+              resetTime: now.add(const Duration(days: 6)),
+            ),
+          ],
+        ),
+      ]);
+      await _pumpPill(tester, controller);
+      await _openMenu(tester);
+
+      // Weekly-only snapshot hides the non-existent 5h ring instead of showing "5h —".
+      expect(_textIn(_row(_primary), '5h'), findsNothing);
+      expect(_expectQuota(tester, _primary, '7d', '85%'), contains('85%'));
+
+      // Non-canonical AICode window labels still populate both 5h and 7d rings.
+      expect(_expectQuota(tester, _secondary, '5h', '45%'), contains('45%'));
+      expect(_expectQuota(tester, _secondary, '7d', '75%'), contains('75%'));
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

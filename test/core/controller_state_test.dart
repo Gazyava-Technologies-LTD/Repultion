@@ -431,6 +431,131 @@ void main() {
       await restarted.initialize();
       expect(restarted.plannerMode, 'fast');
     });
+
+    test('refreshAuthAndProfile recognizes Google AI Plus via userTier and g1Tier', () async {
+      final fake = _RpcFakeBackend(
+        serverState: 'running',
+        initialSettings: const ClientSettings(autoStartServer: false),
+        handlers: {
+          'GetAuthStatus': (_) => {
+                'authResult': {'hasValidAuth': true},
+              },
+          'GetUserStatus': (_) => {
+                'userStatus': {
+                  'email': 'plus@example.com',
+                  'name': 'Plus User',
+                  'userTier': {
+                    'id': 'g1-plus-tier',
+                    'name': 'Google AI Plus',
+                  },
+                },
+              },
+          'RetrieveUserQuotaSummary': (_) => {'response': {'groups': []}},
+        },
+      );
+      final ctrl = createHermeticController(backend: fake);
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+      await ctrl.refreshAuthAndProfile();
+
+      expect(ctrl.authStatus.planName, 'Google AI Plus');
+      expect(ctrl.authStatus.planBadge, 'PLUS');
+      expect(ctrl.authStatus.isPro, isTrue);
+      expect(ctrl.activeAccount.planName, 'Google AI Plus');
+      expect(ctrl.activeAccount.planBadge, 'PLUS');
+      expect(ctrl.activeAccount.isPro, isTrue);
+    });
+
+    test('refreshAuthAndProfile resolves AI Plus from g1Tier fallback and keeps Starter unbadged', () async {
+      final plusFromG1 = _RpcFakeBackend(
+        serverState: 'running',
+        initialSettings: const ClientSettings(autoStartServer: false),
+        handlers: {
+          'GetAuthStatus': (_) => {
+                'authResult': {'hasValidAuth': true},
+              },
+          'GetUserStatus': (_) => {
+                'userStatus': {
+                  'email': 'g1plus@example.com',
+                  'userTier': {'id': 'free-tier'},
+                  'g1Tier': 'g1-plus-tier',
+                },
+              },
+          'RetrieveUserQuotaSummary': (_) => {'response': {'groups': []}},
+        },
+      );
+      final ctrlPlus = createHermeticController(backend: plusFromG1);
+      addTearDown(ctrlPlus.dispose);
+      await ctrlPlus.initialize();
+      await ctrlPlus.refreshAuthAndProfile();
+      expect(ctrlPlus.authStatus.planName, 'Google AI Plus');
+      expect(ctrlPlus.authStatus.planBadge, 'PLUS');
+      expect(ctrlPlus.authStatus.isPro, isTrue);
+
+      final starterBackend = _RpcFakeBackend(
+        serverState: 'running',
+        initialSettings: const ClientSettings(autoStartServer: false),
+        handlers: {
+          'GetAuthStatus': (_) => {
+                'authResult': {'hasValidAuth': true},
+              },
+          'GetUserStatus': (_) => {
+                'userStatus': {
+                  'email': 'starter@example.com',
+                  'userTier': {
+                    'id': 'free-tier',
+                    'name': 'Antigravity Starter Quota',
+                  },
+                },
+              },
+          'RetrieveUserQuotaSummary': (_) => {'response': {'groups': []}},
+        },
+      );
+      final ctrlStarter = createHermeticController(backend: starterBackend);
+      addTearDown(ctrlStarter.dispose);
+      await ctrlStarter.initialize();
+      await ctrlStarter.refreshAuthAndProfile();
+      expect(ctrlStarter.authStatus.planName, 'Antigravity Starter Quota');
+      expect(ctrlStarter.authStatus.planBadge, '');
+      expect(ctrlStarter.authStatus.isPro, isFalse);
+      expect(ctrlStarter.activeAccount.planBadge, '');
+    });
+
+    test('planBadge preserves ENT, TEAM, and PLUS when isPro is true', () {
+      const plus = AccountProfile(
+        id: 'plus',
+        appDataDir: 'a',
+        planName: 'Google AI Plus',
+        isPro: true,
+      );
+      const ent = AccountProfile(
+        id: 'ent',
+        appDataDir: 'a',
+        planName: 'Enterprise',
+        isPro: true,
+      );
+      const team = AccountProfile(
+        id: 'team',
+        appDataDir: 'a',
+        planName: 'Team',
+        isPro: true,
+      );
+      expect(plus.planBadge, 'PLUS');
+      expect(ent.planBadge, 'ENT');
+      expect(team.planBadge, 'TEAM');
+      expect(
+        const AuthStatus(planName: 'Google AI Plus', isPro: true).planBadge,
+        'PLUS',
+      );
+      expect(
+        const AuthStatus(planName: 'Enterprise', isPro: true).planBadge,
+        'ENT',
+      );
+      expect(
+        const AuthStatus(planName: 'Team', isPro: true).planBadge,
+        'TEAM',
+      );
+    });
   });
 }
 

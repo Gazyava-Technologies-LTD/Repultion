@@ -576,15 +576,19 @@ void main() {
     },
   );
 
-  test('formatAccountTierSummary separates Ultra and Pro counts', () {
+  test('formatAccountTierSummary separates Ultra, Pro, Plus, Ent, and Team counts', () {
     expect(
       formatAccountTierSummary(const [
         AccountProfile(id: 'u1', appDataDir: 'a', planName: 'Google AI Ultra', isPro: true),
         AccountProfile(id: 'p1', appDataDir: 'a', planName: 'Google AI Pro', isPro: true),
         AccountProfile(id: 'p2', appDataDir: 'a', planName: 'Pro', isPro: true),
+        AccountProfile(id: 'pl1', appDataDir: 'a', planName: 'Google AI Plus', isPro: true),
+        AccountProfile(id: 'e1', appDataDir: 'a', planName: 'Enterprise', isPro: true),
+        AccountProfile(id: 't1', appDataDir: 'a', planName: 'Team', isPro: true),
+        AccountProfile(id: 's1', appDataDir: 'a', planName: 'Antigravity Starter Quota', isPro: false),
         AccountProfile(id: 'f1', appDataDir: 'a', planName: 'Free', isPro: false),
       ]),
-      '1 Ultra · 2 Pro',
+      '1 Ultra · 2 Pro · 1 Plus · 1 Ent · 1 Team',
     );
     expect(
       formatAccountTierSummary(const [

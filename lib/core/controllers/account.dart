@@ -273,25 +273,30 @@ class AccountController {
         final g1Tier = us?['g1Tier']?.toString().trim() ?? '';
         final planInfoName = planInfo?['planName']?.toString().trim() ?? '';
 
+        bool isPaidHint(String lower) =>
+            lower.contains('ultra') ||
+            lower.contains('pro') ||
+            lower.contains('plus') ||
+            lower.contains('enterprise') ||
+            lower.contains('team');
+
         // `planStatus.planInfo.planName` is often a static legacy "Pro" stub even on
         // Ultra or unlicensed accounts; prefer the real `userTier` / `g1Tier` fields.
         if (tierName.isNotEmpty) {
           plan = tierName;
           final tierLower =
               '${tierName.toLowerCase()} ${tierId.toLowerCase()} ${g1Tier.toLowerCase()}';
-          isPro =
-              tierLower.contains('ultra') ||
-              tierLower.contains('pro') ||
-              tierLower.contains('enterprise') ||
-              tierLower.contains('team');
+          isPro = isPaidHint(tierLower);
         } else if (tierId.isNotEmpty || g1Tier.isNotEmpty) {
-          final hint = tierId.isNotEmpty ? tierId : g1Tier;
-          final lower = hint.toLowerCase();
+          final lower = '${tierId.toLowerCase()} ${g1Tier.toLowerCase()}';
           if (lower.contains('ultra')) {
             plan = 'Google AI Ultra';
             isPro = true;
           } else if (lower.contains('pro')) {
             plan = 'Google AI Pro';
+            isPro = true;
+          } else if (lower.contains('plus')) {
+            plan = 'Google AI Plus';
             isPro = true;
           } else if (lower.contains('enterprise')) {
             plan = 'Enterprise';
@@ -303,12 +308,7 @@ class AccountController {
         } else if (authValid || us?['pro'] == true) {
           plan = planInfoName;
           final planLower = plan.toLowerCase();
-          isPro =
-              us?['pro'] == true ||
-              planLower.contains('ultra') ||
-              planLower.contains('pro') ||
-              planLower.contains('enterprise') ||
-              planLower.contains('team');
+          isPro = us?['pro'] == true || isPaidHint(planLower);
         }
         final rawModelCfg = us?['cascadeModelConfigData'];
         if (rawModelCfg is Map<String, dynamic>) {

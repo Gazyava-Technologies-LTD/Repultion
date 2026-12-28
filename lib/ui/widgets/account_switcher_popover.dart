@@ -146,7 +146,10 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                               _planPill(
                                 context,
                                 badge,
-                                highlight: auth.isPro || activeAcct.isPro,
+                                highlight:
+                                    auth.isPro ||
+                                    activeAcct.isPro ||
+                                    badge == 'PLUS',
                                 maxWidth: math.min(84.0, constraints.maxWidth * 0.45),
                               ),
                             ],
@@ -628,7 +631,7 @@ class _AccountChoices extends StatelessWidget {
                 _planPill(
                   context,
                   badge,
-                  highlight: account.isPro,
+                  highlight: account.isPro || badge == 'PLUS',
                   selected: selected,
                   maxWidth: math.min(84.0, constraints.maxWidth * 0.45),
                 ),
@@ -763,6 +766,7 @@ Widget _planPill(
 String formatAccountTierSummary(List<AccountProfile> accounts) {
   var ultra = 0;
   var pro = 0;
+  var plus = 0;
   var ent = 0;
   var team = 0;
   for (final a in accounts) {
@@ -771,6 +775,8 @@ String formatAccountTierSummary(List<AccountProfile> accounts) {
         ultra++;
       case 'PRO':
         pro++;
+      case 'PLUS':
+        plus++;
       case 'ENT':
         ent++;
       case 'TEAM':
@@ -780,6 +786,7 @@ String formatAccountTierSummary(List<AccountProfile> accounts) {
   final parts = <String>[
     if (ultra > 0) '$ultra Ultra',
     if (pro > 0) '$pro Pro',
+    if (plus > 0) '$plus Plus',
     if (ent > 0) '$ent Ent',
     if (team > 0) '$team Team',
   ];

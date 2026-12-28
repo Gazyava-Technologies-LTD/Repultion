@@ -24,20 +24,41 @@ class AccountQuotaRings extends StatelessWidget {
 
   static double _scale(BuildContext context) =>
       MediaQuery.textScalerOf(context).scale(11) / 11;
+  static double _singleInlineWidth(BuildContext context) =>
+      (_diameter + _gap + _numberWidth) * _scale(context);
   static double inlineWidth(BuildContext context) =>
-      2 * (_diameter + _gap + _numberWidth) * _scale(context) + _spacing;
+      2 * _singleInlineWidth(context) + _spacing;
 
   @override
   Widget build(BuildContext context) {
     final now = clock.now();
+    final snapshot = this.snapshot;
+    final hasFiveHourBucket =
+        snapshot != null &&
+        snapshot.groups.any(
+          (g) => g.buckets.any((b) => b.canonicalWindow == '5h'),
+        );
+    final hasWeeklyBucket =
+        snapshot != null &&
+        snapshot.groups.any(
+          (g) => g.buckets.any((b) => b.canonicalWindow == 'weekly'),
+        );
+    // Free / Starter and Google AI Plus plans only have a weekly (7d) quota
+    // bucket; omit the 5h ring when the snapshot explicitly reports only weekly
+    // buckets so the UI does not show a misleading "5h — No data" gauge.
+    final showFiveHourRing =
+        snapshot == null || hasFiveHourBucket || !hasWeeklyBucket;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final stacked = constraints.maxWidth < inlineWidth(context);
+        final requiredWidth = showFiveHourRing
+            ? inlineWidth(context)
+            : _singleInlineWidth(context);
+        final stacked = constraints.maxWidth < requiredWidth;
         return Wrap(
           spacing: stacked ? 16 : _spacing,
           runSpacing: 4,
           children: [
-            _ring(context, now, stacked, weekly: false),
+            if (showFiveHourRing) _ring(context, now, stacked, weekly: false),
             _ring(context, now, stacked, weekly: true),
           ],
         );
@@ -66,7 +87,7 @@ class AccountQuotaRings extends StatelessWidget {
           if (snapshot != null)
             for (final group in snapshot.groups)
               for (final bucket in group.buckets)
-                if (bucket.window.trim().toLowerCase() == window &&
+                if (bucket.canonicalWindow == window &&
                     bucket.remainingFraction.isFinite &&
                     (bucket.resetTime?.isAfter(now) ?? true))
                   (group: group.displayName, bucket: bucket),
