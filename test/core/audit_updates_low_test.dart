@@ -435,6 +435,15 @@ exit 1
         String releaseExists = '0',
       }) async {
         if (ghLog.existsSync()) ghLog.deleteSync();
+        final version = releaseTag.startsWith('v')
+            ? releaseTag.substring(1)
+            : releaseTag;
+        final archAsset = File(
+          p.join(repoPath, 'dist', 'repultion-bin-$version-1-x86_64.pkg.tar.zst'),
+        );
+        if (!archAsset.existsSync()) {
+          archAsset.writeAsStringSync('data');
+        }
         final res = await Process.run(
           'bash',
           [scriptFile.path],
@@ -472,10 +481,10 @@ exit 1
       );
       expect(okRes.gh, contains('release create v0.2.10'));
       expect(okRes.gh, contains('repultion-gentoo.zip'));
-      expect(
-        File(p.join(repo1, 'dist', 'SHA256SUMS')).readAsStringSync(),
-        contains('  repultion-gentoo.zip'),
-      );
+      expect(okRes.gh, contains('repultion-bin-0.2.10-1-x86_64.pkg.tar.zst'));
+      final sums = File(p.join(repo1, 'dist', 'SHA256SUMS')).readAsStringSync();
+      expect(sums, contains('  repultion-gentoo.zip'));
+      expect(sums, contains('  repultion-bin-0.2.10-1-x86_64.pkg.tar.zst'));
 
       // 2. Latest tag v0.2.10 already points to main HEAD, stale tag v0.2.9 must skip.
       await Process.run('git', ['tag', 'v0.2.10', c2],
