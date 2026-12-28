@@ -33,6 +33,13 @@ class _DesktopAuditBackend extends FakeNativeBackend {
        );
 
   int shutdownCalls = 0;
+  final List<({String kind, double volume})> playedSounds = [];
+
+  @override
+  bool playNotificationSound(String kind, {double volume = 1.0}) {
+    playedSounds.add((kind: kind, volume: volume));
+    return true;
+  }
 
   @override
   void shutdown() {
@@ -378,7 +385,7 @@ void main() {
       'completed turn while unfocused triggers native OS notification without top banner',
       () async {
         debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-        final sent = <({String title, String body})>[];
+        final sent = <({String title, String body, bool silent})>[];
         final session = ServerSession()
           ..settings = const ClientSettings(notifyTaskComplete: true);
         final desktop = DesktopService(
@@ -390,8 +397,12 @@ void main() {
           reportUserError: (_, _, _, [_]) {},
           readInTray: () => false,
           readWindowFocused: () => false,
-          showTrayNotification: ({required title, required body}) async {
-            sent.add((title: title, body: body));
+          showTrayNotification: ({
+            required title,
+            required body,
+            bool silent = true,
+          }) async {
+            sent.add((title: title, body: body, silent: silent));
           },
         );
         addTearDown(() {
@@ -405,7 +416,9 @@ void main() {
         );
         await pumpEventQueue();
 
-        expect(sent, [(title: 'Repultion', body: 'Agent completed response')]);
+        expect(sent, [
+          (title: 'Repultion', body: 'Agent completed response', silent: true),
+        ]);
         expect(desktop.inAppNotice, isNull);
       },
     );
@@ -445,6 +458,7 @@ void main() {
           expect(call.arguments, {
             'title': 'Repultion',
             'body': 'Agent completed response',
+            'silent': true,
           });
         } finally {
           ctrl.dispose();
@@ -1047,6 +1061,206 @@ void main() {
         expect(flutterSource, contains('static_cast<size_t>(INT_MAX)'));
         expect(flutterSource, contains('if (written <= 0) return {};'));
         expect(flutterSource, contains('Expected string title'));
+      },
+    );
+
+    test(
+      'notifySound plays Antigravity cascadeDone/actionRequired with silent OS toast',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        final backend = _DesktopAuditBackend();
+        final sent = <({String title, String body, bool silent})>[];
+        final session = ServerSession()
+          ..settings = const ClientSettings(
+            notifyTaskComplete: true,
+            notifyPermissionPrompt: true,
+            notifySound: true,
+          );
+        final settings = _FakeSettingsController()
+          ..geminiUserSettings = const GeminiUserSettings(agentSoundVolume: 65);
+        final desktop = DesktopService(
+          backend: backend,
+          session: session,
+          notify: (_, {bool shellVisible = false}) {},
+          settings: settings,
+          reportCaught: (_, _, [_, _ = '']) {},
+          reportUserError: (_, _, _, [_]) {},
+          readInTray: () => false,
+          readWindowFocused: () => false,
+          showTrayNotification: ({
+            required title,
+            required body,
+            bool silent = true,
+          }) async {
+            sent.add((title: title, body: body, silent: silent));
+          },
+        );
+        addTearDown(() {
+          desktop.cancelNotice();
+          debugDefaultTargetPlatformOverride = null;
+        });
+
+        desktop.triggerNotification(
+          isPermission: false,
+          message: 'Agent completed response',
+        );
+        desktop.triggerNotification(
+          isPermission: true,
+          message: 'Agent is waiting for your confirmation',
+        );
+        await pumpEventQueue();
+
+        expect(backend.playedSounds, [
+          (kind: 'cascadeDone', volume: 0.65),
+          (kind: 'actionRequired', volume: 0.65),
+        ]);
+        expect(sent.every((n) => n.silent), isTrue);
+      },
+    );
+
+    test(
+      'focused in-view completion suppresses both sound and OS notification',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        final backend = _DesktopAuditBackend();
+        final sent = <({String title, String body, bool silent})>[];
+        final session = ServerSession()
+          ..settings = const ClientSettings(
+            notifyTaskComplete: true,
+            notifySound: true,
+          );
+        final desktop = DesktopService(
+          backend: backend,
+          session: session,
+          notify: (_, {bool shellVisible = false}) {},
+          settings: _FakeSettingsController(),
+          reportCaught: (_, _, [_, _ = '']) {},
+          reportUserError: (_, _, _, [_]) {},
+          readInTray: () => false,
+          readWindowFocused: () => true,
+          showTrayNotification: ({
+            required title,
+            required body,
+            bool silent = true,
+          }) async {
+            sent.add((title: title, body: body, silent: silent));
+          },
+        );
+        addTearDown(() {
+          desktop.cancelNotice();
+          debugDefaultTargetPlatformOverride = null;
+        });
+
+        desktop.triggerNotification(
+          isPermission: false,
+          message: 'Agent completed response',
+          isConversationInView: true,
+        );
+        await pumpEventQueue();
+
+        expect(backend.playedSounds, isEmpty);
+        expect(sent, isEmpty);
+        expect(desktop.inAppNotice, isNull);
+      },
+    );
+
+    testWidgets(
+      'idle transition with running background task or user cancellation does not notify',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        final backend = _DesktopAuditBackend(serverState: 'running');
+        final ctrl = _DesktopAuditController(backend: backend);
+        final trayCalls = <MethodCall>[];
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel('agy_client/tray'),
+          (call) async {
+            trayCalls.add(call);
+            return null;
+          },
+        );
+        try {
+          await ctrl.initialize();
+          ctrl.updateClientSettings(ctrl.settings.copyWith(notifySound: true));
+          ctrl.setActiveCascadeId('conv-1');
+          ctrl.setInTray(true);
+
+          // Case 1: background task still running when agent goes idle.
+          backend.enqueueEvent(
+            CoreEvent(
+              type: 'streamMessage',
+              raw: {
+                'streamId': 'agent_state',
+                'payload': {
+                  'update': {
+                    'conversationId': 'conv-1',
+                    'backgroundTasksUpdate': {
+                      'backgroundTasks': [
+                        {
+                          'taskSnapshot': {
+                            'taskId': 't-1',
+                            'toolSummary': 'Run build',
+                          },
+                          'status': 'RUNNING',
+                        },
+                      ],
+                    },
+                    'mainTrajectoryUpdate': {
+                      'fullyIdle': false,
+                      'status': 'CASCADE_RUN_STATUS_RUNNING',
+                    },
+                  },
+                },
+              },
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 10));
+          expect(ctrl.activeBackgroundTaskCount, 1);
+          backend.emitAgentRunState('conv-1', fullyIdle: true);
+          await tester.pump(const Duration(milliseconds: 10));
+
+          expect(backend.playedSounds, isEmpty);
+          expect(
+            trayCalls.where((c) => c.method == 'showNotification'),
+            isEmpty,
+          );
+
+          // Clear task and simulate user cancel.
+          backend.enqueueEvent(
+            CoreEvent(
+              type: 'streamMessage',
+              raw: {
+                'streamId': 'agent_state',
+                'payload': {
+                  'update': {
+                    'conversationId': 'conv-1',
+                    'backgroundTasksUpdate': {'backgroundTasks': []},
+                    'mainTrajectoryUpdate': {
+                      'fullyIdle': false,
+                      'status': 'CASCADE_RUN_STATUS_RUNNING',
+                    },
+                  },
+                },
+              },
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 10));
+          expect(ctrl.activeBackgroundTaskCount, 0);
+          final cancelFuture = ctrl.cancelActiveCascade();
+          await tester.pump(const Duration(milliseconds: 10));
+          backend.emitAgentRunState('conv-1', fullyIdle: true);
+          await tester.pump(const Duration(milliseconds: 10));
+          await tester.pump(const Duration(milliseconds: 10));
+          await cancelFuture;
+
+          expect(backend.playedSounds, isEmpty);
+          expect(
+            trayCalls.where((c) => c.method == 'showNotification'),
+            isEmpty,
+          );
+        } finally {
+          ctrl.dispose();
+          debugDefaultTargetPlatformOverride = null;
+        }
       },
     );
   });

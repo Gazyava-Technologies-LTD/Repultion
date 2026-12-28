@@ -364,12 +364,7 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
           dir = parent;
         }
       }
-      final cmd = buildRevealInFileManagerCommand(
-        target,
-        isDirectory: openAsDir,
-      );
-      if (cmd == null) return;
-      await startDetachedProcess(cmd.executable, cmd.arguments);
+      await revealPathInFileManager(target, isDirectory: openAsDir);
     } catch (e, st) {
       reportCaughtError('REVEAL_FILE', e, st);
     }

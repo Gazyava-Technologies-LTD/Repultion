@@ -15,6 +15,7 @@ mixin ShellNavigation {
   String? focusedPluginId;
   String? focusedSidecarId;
   String? focusedSidecarViewPath;
+  String? focusedBackgroundTaskId;
   FocusedMcpApp? focusedMcpApp;
   bool settingsOpen = false;
   bool searchOpen = false;
@@ -38,6 +39,7 @@ mixin ShellNavigation {
   void toggleSidebarSearch();
   Future<void> openSettings({bool openAccount = false});
   void openInspectorTab(InspectorTab tab);
+  void openBackgroundTask(String? taskId);
   void openReviewForFile(String uri);
   void openCustomization(String dirOrId);
   void openSidecarPanel(String sidecarId, String viewPath);

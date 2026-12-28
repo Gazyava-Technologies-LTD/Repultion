@@ -1,0 +1,578 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/agy_controller.dart';
+import '../../../core/models.dart';
+import '../../../l10n/strings.dart';
+import '../../design/design.dart';
+import '../../theme.dart' show kCodeFontFamily;
+
+/// Side-panel viewer matching Antigravity 2.0's `Background Task Output`
+/// view: command header, numbered monospace log output, and a collapsible
+/// right-hand `Background Tasks` list.
+class InspectorBackgroundTasksTab extends StatefulWidget {
+  const InspectorBackgroundTasksTab({
+    super.key,
+    required this.controller,
+    this.focusedTaskId,
+  });
+
+  final AgyController controller;
+  final String? focusedTaskId;
+
+  @override
+  State<InspectorBackgroundTasksTab> createState() =>
+      _InspectorBackgroundTasksTabState();
+}
+
+class _InspectorBackgroundTasksTabState
+    extends State<InspectorBackgroundTasksTab> {
+  static const double _kTaskListWidth = 215.0;
+  static const double _kWideBreakpoint = 520.0;
+
+  final ScrollController _scrollCtrl = ScrollController();
+  Timer? _pollTimer;
+  String? _selectedTaskId;
+  String _output = '';
+  bool _loading = false;
+  bool _showTaskListNarrow = false;
+  bool _showJumpToBottom = false;
+  int _readSeq = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedTaskId = widget.focusedTaskId;
+    _scrollCtrl.addListener(_onScroll);
+    widget.controller.conversationChanges.addListener(_onConversationChanged);
+    _syncSelectionAndPoll();
+  }
+
+  @override
+  void didUpdateWidget(covariant InspectorBackgroundTasksTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.conversationChanges.removeListener(
+        _onConversationChanged,
+      );
+      widget.controller.conversationChanges.addListener(_onConversationChanged);
+      _selectedTaskId = widget.focusedTaskId;
+      _output = '';
+      _syncSelectionAndPoll();
+      return;
+    }
+    if (widget.focusedTaskId != oldWidget.focusedTaskId &&
+        widget.focusedTaskId != null &&
+        widget.focusedTaskId!.isNotEmpty) {
+      _selectedTaskId = widget.focusedTaskId;
+      _output = '';
+      _syncSelectionAndPoll();
+    }
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    widget.controller.conversationChanges.removeListener(_onConversationChanged);
+    _scrollCtrl.removeListener(_onScroll);
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scrollCtrl.hasClients) return;
+    final pos = _scrollCtrl.position;
+    final nearBottom = (pos.maxScrollExtent - pos.pixels) < 64;
+    if (_showJumpToBottom == nearBottom && mounted) {
+      setState(() => _showJumpToBottom = !nearBottom);
+    }
+  }
+
+  void _onConversationChanged() {
+    if (!mounted) return;
+    final prevId = _selectedTaskId;
+    final selected = _resolveSelected(widget.controller.activeBackgroundTasks);
+    if (selected?.id != prevId) {
+      setState(() {
+        _selectedTaskId = selected?.id;
+        _output = '';
+      });
+    } else {
+      setState(() {});
+    }
+    _configurePollTimer(selected);
+  }
+
+  BackgroundTaskItem? _resolveSelected(List<BackgroundTaskItem> tasks) {
+    if (tasks.isEmpty) return null;
+    final want = _selectedTaskId;
+    if (want != null && want.isNotEmpty) {
+      for (final t in tasks) {
+        if (t.id == want) return t;
+      }
+    }
+    for (final t in tasks) {
+      if (t.isRunning) return t;
+    }
+    return tasks.first;
+  }
+
+  void _syncSelectionAndPoll() {
+    final tasks = widget.controller.activeBackgroundTasks;
+    final selected = _resolveSelected(tasks);
+    _selectedTaskId = selected?.id;
+    _configurePollTimer(selected);
+    if (selected != null) {
+      unawaited(_fetchOutput(selected));
+    }
+  }
+
+  void _configurePollTimer(BackgroundTaskItem? selected) {
+    final shouldPoll = selected != null && selected.isRunning;
+    if (!shouldPoll) {
+      _pollTimer?.cancel();
+      _pollTimer = null;
+      return;
+    }
+    _pollTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) {
+        _pollTimer?.cancel();
+        _pollTimer = null;
+        return;
+      }
+      final current = _resolveSelected(widget.controller.activeBackgroundTasks);
+      if (current == null || !current.isRunning) {
+        _pollTimer?.cancel();
+        _pollTimer = null;
+        return;
+      }
+      unawaited(_fetchOutput(current, silent: true));
+    });
+  }
+
+  Future<void> _fetchOutput(
+    BackgroundTaskItem task, {
+    bool silent = false,
+  }) async {
+    final seq = ++_readSeq;
+    final wasNearBottom =
+        !_scrollCtrl.hasClients ||
+        (_scrollCtrl.position.maxScrollExtent - _scrollCtrl.position.pixels) <
+            64;
+    if (!silent && mounted) {
+      setState(() => _loading = true);
+    }
+    final next = await widget.controller.readBackgroundTaskOutput(task);
+    if (!mounted || seq != _readSeq || _selectedTaskId != task.id) return;
+    setState(() {
+      _output = next;
+      _loading = false;
+    });
+    if (wasNearBottom && _scrollCtrl.hasClients) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scrollCtrl.hasClients) return;
+        _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
+      });
+    }
+  }
+
+  void _selectTask(BackgroundTaskItem task) {
+    if (_selectedTaskId == task.id) {
+      if (_showTaskListNarrow) {
+        setState(() => _showTaskListNarrow = false);
+      }
+      return;
+    }
+    setState(() {
+      _selectedTaskId = task.id;
+      _output = '';
+      _showJumpToBottom = false;
+      _showTaskListNarrow = false;
+    });
+    _configurePollTimer(task);
+    unawaited(_fetchOutput(task));
+  }
+
+  void _scrollToBottom() {
+    if (!_scrollCtrl.hasClients) return;
+    _scrollCtrl.animateTo(
+      _scrollCtrl.position.maxScrollExtent,
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : ExpressiveMotion.durationFast,
+      curve: ExpressiveMotion.emphasizedDecelerate,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tasks = widget.controller.activeBackgroundTasks;
+    final selected = _resolveSelected(tasks);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isWide = constraints.maxWidth >= _kWideBreakpoint;
+        final scheme = Theme.of(context).colorScheme;
+        final outputPane = _buildOutputPane(
+          context,
+          selected,
+          isWide: isWide,
+          hasTasks: tasks.isNotEmpty,
+        );
+        final listPane = _buildTaskListPane(context, tasks, selected);
+
+        if (isWide) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(child: outputPane),
+              VerticalDivider(
+                width: 1,
+                thickness: 1,
+                color: scheme.outlineVariant.withValues(alpha: 0.45),
+              ),
+              SizedBox(width: _kTaskListWidth, child: listPane),
+            ],
+          );
+        }
+
+        return Stack(
+          children: [
+            Positioned.fill(child: outputPane),
+            if (_showTaskListNarrow) ...[
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onTap: () => setState(() => _showTaskListNarrow = false),
+                ),
+              ),
+              Positioned(
+                top: 0,
+                bottom: 0,
+                right: 0,
+                width: _kTaskListWidth.clamp(160.0, constraints.maxWidth),
+                child: Material(
+                  color: scheme.surfaceContainerLow,
+                  elevation: 3,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      border: Border(
+                        left: BorderSide(
+                          color: scheme.outlineVariant.withValues(alpha: 0.55),
+                        ),
+                      ),
+                    ),
+                    child: listPane,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildOutputPane(
+    BuildContext context,
+    BackgroundTaskItem? selected, {
+    required bool isWide,
+    required bool hasTasks,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final codeSize = widget.controller.settings.codeFontSize.clamp(11.0, 18.0);
+
+    if (selected == null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            context.tr('No background tasks recorded yet.'),
+            textAlign: TextAlign.center,
+            style: textTheme.bodyMedium?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      );
+    }
+
+    final lines = _output.isEmpty ? const <String>[] : _output.split('\n');
+    final gutterWidth = (lines.length.toString().length * 8.0 + 18.0).clamp(
+      34.0,
+      72.0,
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerLow,
+            border: Border(
+              bottom: BorderSide(
+                color: scheme.outlineVariant.withValues(alpha: 0.45),
+              ),
+            ),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: SelectableText(
+                  selected.displayCommand,
+                  maxLines: 2,
+                  style: textTheme.bodySmall?.copyWith(
+                    fontFamily: kCodeFontFamily,
+                    fontWeight: FontWeight.w600,
+                    color: scheme.onSurface,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: context.tr('Copy command'),
+                visualDensity: VisualDensity.compact,
+                iconSize: 16,
+                onPressed: () {
+                  unawaited(
+                    Clipboard.setData(
+                      ClipboardData(text: selected.displayCommand),
+                    ),
+                  );
+                },
+                icon: Icon(
+                  Icons.content_copy_rounded,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              IconButton(
+                tooltip: context.tr('Refresh'),
+                visualDensity: VisualDensity.compact,
+                iconSize: 16,
+                onPressed: () => unawaited(_fetchOutput(selected)),
+                icon: Icon(
+                  Icons.refresh_rounded,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              if (!isWide && hasTasks)
+                IconButton(
+                  tooltip: _showTaskListNarrow
+                      ? context.tr('Hide task list')
+                      : context.tr('Show task list'),
+                  visualDensity: VisualDensity.compact,
+                  iconSize: 16,
+                  onPressed: () => setState(
+                    () => _showTaskListNarrow = !_showTaskListNarrow,
+                  ),
+                  icon: Icon(
+                    Icons.list_rounded,
+                    color: _showTaskListNarrow
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant,
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: Stack(
+            children: [
+              if (lines.isEmpty)
+                Center(
+                  child: Text(
+                    _loading || selected.isRunning
+                        ? context.tr('Waiting for output…')
+                        : context.tr('Empty log'),
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                )
+              else
+                SelectionArea(
+                  child: ListView.builder(
+                    controller: _scrollCtrl,
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    itemCount: lines.length,
+                    itemBuilder: (context, index) {
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 12),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SizedBox(
+                              width: gutterWidth,
+                              child: Padding(
+                                padding: const EdgeInsets.only(right: 10),
+                                child: Text(
+                                  '${index + 1}',
+                                  textAlign: TextAlign.right,
+                                  style: TextStyle(
+                                    fontFamily: kCodeFontFamily,
+                                    fontSize: codeSize - 1,
+                                    height: 1.45,
+                                    color: scheme.onSurfaceVariant.withValues(
+                                      alpha: 0.55,
+                                    ),
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              child: Text(
+                                lines[index],
+                                style: TextStyle(
+                                  fontFamily: kCodeFontFamily,
+                                  fontSize: codeSize - 0.5,
+                                  height: 1.45,
+                                  color: scheme.onSurface,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              if (_showJumpToBottom && lines.isNotEmpty)
+                Positioned(
+                  right: 14,
+                  bottom: 12,
+                  child: FilledButton.tonalIcon(
+                    onPressed: _scrollToBottom,
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                    ),
+                    icon: const Icon(Icons.arrow_downward_rounded, size: 14),
+                    label: Text(
+                      context.tr('Jump to bottom'),
+                      style: textTheme.labelSmall,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTaskListPane(
+    BuildContext context,
+    List<BackgroundTaskItem> tasks,
+    BackgroundTaskItem? selected,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+          child: Text(
+            context.tr('Background Tasks'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: textTheme.labelMedium?.copyWith(
+              color: scheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        Expanded(
+          child: tasks.isEmpty
+              ? Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  child: Text(
+                    context.tr('No background tasks recorded yet.'),
+                    style: textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+                  itemCount: tasks.length,
+                  itemBuilder: (context, index) {
+                    final task = tasks[index];
+                    final isSelected = selected?.id == task.id;
+                    final fg = isSelected
+                        ? scheme.onSecondaryContainer
+                        : scheme.onSurface;
+                    final iconColor = task.isFailed
+                        ? scheme.error
+                        : (task.isRunning
+                              ? scheme.primary
+                              : (isSelected
+                                    ? scheme.onSecondaryContainer
+                                    : scheme.onSurfaceVariant));
+                    final iconData = task.isTimer
+                        ? Icons.timer_outlined
+                        : (task.isFailed
+                              ? Icons.cancel_outlined
+                              : Icons.terminal_rounded);
+
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 2),
+                      child: Material(
+                        color: isSelected
+                            ? scheme.secondaryContainer
+                            : Colors.transparent,
+                        borderRadius: ExpressiveShape.radius(
+                          ExpressiveShape.small,
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: () => _selectTask(task),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 6,
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(iconData, size: 14, color: iconColor),
+                                const SizedBox(width: 7),
+                                Expanded(
+                                  child: Text(
+                                    task.displayTitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: textTheme.labelMedium?.copyWith(
+                                      color: fg,
+                                      fontWeight: isSelected
+                                          ? FontWeight.w600
+                                          : FontWeight.w400,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+}

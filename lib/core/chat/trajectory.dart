@@ -931,6 +931,66 @@ class TrajectoryController {
             .where((d) => !d.isNoop)
             .toList();
       }
+      final bgTasksUpd = switch (update['backgroundTasksUpdate'] ??
+          update['background_tasks_update']) {
+        final Map<String, dynamic> m => m,
+        _ => null,
+      };
+      if (bgTasksUpd != null) {
+        final rawList = (bgTasksUpd['backgroundTasks'] ??
+                bgTasksUpd['background_tasks']) as List<dynamic>? ??
+            const <dynamic>[];
+        final rawIndices = bgTasksUpd['indices'] as List<dynamic>?;
+        final totalLen =
+            ((bgTasksUpd['totalLength'] ?? bgTasksUpd['total_length']) as num?)
+                ?.toInt();
+        _state.activeBackgroundTasksRaw = applySparseIndexedList(
+          current: _state.activeBackgroundTasksRaw,
+          incoming: rawList,
+          indices: rawIndices,
+          totalLength: totalLen,
+          parse: (raw) => raw is Map<String, dynamic>
+              ? BackgroundTaskItem.fromRunningProto(raw)
+              : null,
+        );
+        _state.activeHasLiveBackgroundTasksUpdate = true;
+      }
+      final accSectionsUpd = switch (update['accumulatedSectionsUpdate'] ??
+          update['accumulated_sections_update']) {
+        final Map<String, dynamic> m => m,
+        _ => null,
+      };
+      if (accSectionsUpd != null) {
+        final rawSections = (accSectionsUpd['accumulatedSections'] ??
+                accSectionsUpd['accumulated_sections']) as List<dynamic>? ??
+            const <dynamic>[];
+        for (final sec in rawSections) {
+          if (sec is! Map<String, dynamic>) continue;
+          if (sec['key']?.toString() != 'background_tasks') continue;
+          final rawItems = sec['items'] as List<dynamic>? ?? const <dynamic>[];
+          final parsedItems = [
+            for (final item in rawItems)
+              if (item is Map<String, dynamic>)
+                BackgroundTaskItem.fromAccumulatedItem(item),
+          ];
+          final rawIndices = sec['indices'] as List<dynamic>?;
+          if (rawIndices != null && rawIndices.isNotEmpty) {
+            final totalLen =
+                ((sec['totalLength'] ?? sec['total_length']) as num?)?.toInt();
+            _state.activeAccumulatedBackgroundTasks = applySparseIndexedList(
+              current: _state.activeAccumulatedBackgroundTasks,
+              incoming: rawItems,
+              indices: rawIndices,
+              totalLength: totalLen,
+              parse: (raw) => raw is Map<String, dynamic>
+                  ? BackgroundTaskItem.fromAccumulatedItem(raw)
+                  : null,
+            );
+          } else {
+            _state.activeAccumulatedBackgroundTasks = parsedItems;
+          }
+        }
+      }
       final detailed = ConversationState.runStateDetailed(
         runStatus,
         fullyIdle,
@@ -949,9 +1009,9 @@ class TrajectoryController {
         );
         if (state.idle) {
           _state.activeExecutionStatus = '';
-          if (wasBusy &&
-              !(_queue.messageQueues[activeId]?.pendingTurns.isNotEmpty ==
-                  true)) {
+          final hasPendingTurns =
+              _queue.messageQueues[activeId]?.pendingTurns.isNotEmpty == true;
+          if (wasBusy && !hasPendingTurns) {
             unawaited(loadGeneratorMetadata(activeId));
             unawaited(_refreshConversations());
             if (_readActiveIsCloud()) {
@@ -964,12 +1024,54 @@ class TrajectoryController {
                 ),
               );
             }
-            _desktop.triggerNotification(
-              isPermission: false,
-              message: 'Agent completed response',
+            final summary = _state.summaryFor(activeId);
+            final userCancelled = _state.userCancelledCascadeIds.remove(
+              activeId,
             );
+            final termReason =
+                summary?.latestExecutorTerminationReason.toUpperCase() ?? '';
+            final isCanceledByReason = termReason.contains('USER_CANCELED') ||
+                termReason.contains('USER_CANCELLED');
+            final hasRunningTasks =
+                _state.activeRunningBackgroundTasks.isNotEmpty ||
+                _state.activeBackgroundTaskCount > 0;
+            final hasRunningSubagents = summary?.hasRunningSubagents == true;
+            final stillNotFullyIdle =
+                fullyIdle == false ||
+                (fullyIdle != true && summary?.notFullyIdle == true);
+            final isSubagent = summary?.isSubagent == true;
+            final isSideQuestion =
+                activeId == _state.splitCascadeId &&
+                _state.splitIsSideQuestion;
+            final lastIdxCount = _state.activeStepsByIndex.isEmpty
+                ? -1
+                : _state.activeStepsByIndex.keys.last + 1;
+            final summaryCount = summary?.stepCount ?? 0;
+            final stepMarker = lastIdxCount >= 0
+                ? (summaryCount > lastIdxCount ? summaryCount : lastIdxCount)
+                : (summaryCount > 0 ? summaryCount : -1);
+            final lastNotified = _state.lastNotifiedCompletionStepCount[activeId];
+            final isDuplicate = lastNotified != null &&
+                (stepMarker == -1 || stepMarker <= lastNotified);
+            if (!wasLoading &&
+                !userCancelled &&
+                !isCanceledByReason &&
+                !hasRunningTasks &&
+                !hasRunningSubagents &&
+                !stillNotFullyIdle &&
+                !isSubagent &&
+                !isSideQuestion &&
+                !isDuplicate) {
+              _state.lastNotifiedCompletionStepCount[activeId] = stepMarker;
+              _desktop.triggerNotification(
+                isPermission: false,
+                message: 'Agent completed response',
+                isConversationInView: true,
+              );
+            }
           }
         } else {
+          _state.userCancelledCascadeIds.remove(activeId);
           _cancelCloudIdleRetry();
         }
       }

@@ -297,6 +297,13 @@ class ConversationState {
   final Map<String, ({int maxStep, StepTokenUsage usage})> genCallUsage = {};
   final Map<String, ({String status, bool idle})> conversationRunStates = {};
   final Set<String> inferredNotFullyIdleRunIds = {};
+  final Set<String> userCancelledCascadeIds = {};
+  final Map<String, int> lastNotifiedCompletionStepCount = {};
+  final Set<String> activeTrackedNotFullyIdleIds = {};
+  final Set<String> seededSummaryStreamIds = {};
+  List<BackgroundTaskItem> activeBackgroundTasksRaw = const [];
+  bool activeHasLiveBackgroundTasksUpdate = false;
+  List<BackgroundTaskItem> activeAccumulatedBackgroundTasks = const [];
   bool activeOpenElsewhere = false;
   bool openElsewhereDismissed = false;
 
@@ -423,8 +430,102 @@ class ConversationState {
   (String?, ({String status, bool idle})) get splitSummaryState =>
       (listedSummary(splitCascadeId)?.title, stateFor(splitCascadeId));
 
-  int get activeBackgroundTaskCount =>
-      _readActiveConversationSummary()?.backgroundTaskCount ?? 0;
+  /// Currently running background tasks for the active conversation.
+  List<BackgroundTaskItem> get activeRunningBackgroundTasks {
+    if (activeHasLiveBackgroundTasksUpdate) {
+      return activeBackgroundTasksRaw
+          .where((t) => t.isRunning)
+          .toList(growable: false);
+    }
+    return [
+      for (final step in activeStepsByIndex.values)
+        if (step.kind == ChatStepKind.runCommand && step.isRunning)
+          BackgroundTaskItem.fromStep(step),
+    ];
+  }
+
+  /// Combined list of background tasks (running + recorded) for the active
+  /// conversation, deduplicated by id/stepIndex with running entries first.
+  List<BackgroundTaskItem> get activeBackgroundTasks {
+    final byId = <String, BackgroundTaskItem>{};
+    final stepKeys = <int, String>{};
+
+    void upsert(BackgroundTaskItem item, {required bool preferNew}) {
+      String? existingKey;
+      if (byId.containsKey(item.id)) {
+        existingKey = item.id;
+      } else if (item.stepIndex >= 0 && stepKeys.containsKey(item.stepIndex)) {
+        existingKey = stepKeys[item.stepIndex];
+      }
+      if (existingKey == null) {
+        byId[item.id] = item;
+        if (item.stepIndex >= 0) stepKeys[item.stepIndex] = item.id;
+        return;
+      }
+      final prev = byId[existingKey]!;
+      if (preferNew) {
+        byId[existingKey] = item.copyWith(
+          label: item.label.trim().isNotEmpty ? item.label : prev.label,
+          command: item.command.trim().isNotEmpty ? item.command : prev.command,
+          logUri: item.logUri.trim().isNotEmpty ? item.logUri : prev.logUri,
+          inlineOutput: item.inlineOutput.isNotEmpty
+              ? item.inlineOutput
+              : prev.inlineOutput,
+          stepIndex: item.stepIndex >= 0 ? item.stepIndex : prev.stepIndex,
+          toolName: item.toolName.isNotEmpty ? item.toolName : prev.toolName,
+          exitCode: item.exitCode ?? prev.exitCode,
+        );
+      } else {
+        byId[existingKey] = prev.copyWith(
+          label: prev.label.trim().isNotEmpty ? prev.label : item.label,
+          command: prev.command.trim().isNotEmpty ? prev.command : item.command,
+          logUri: prev.logUri.trim().isNotEmpty ? prev.logUri : item.logUri,
+          inlineOutput: prev.inlineOutput.isNotEmpty
+              ? prev.inlineOutput
+              : item.inlineOutput,
+          stepIndex: prev.stepIndex >= 0 ? prev.stepIndex : item.stepIndex,
+          toolName: prev.toolName.isNotEmpty ? prev.toolName : item.toolName,
+          exitCode: prev.exitCode ?? item.exitCode,
+        );
+      }
+    }
+
+    for (final t in activeBackgroundTasksRaw) {
+      upsert(t, preferNew: true);
+    }
+    for (final t in activeAccumulatedBackgroundTasks) {
+      upsert(t, preferNew: false);
+    }
+    for (final step in activeStepsByIndex.values) {
+      if (step.kind == ChatStepKind.runCommand ||
+          step.rawType.toUpperCase().contains('SCHEDULE')) {
+        upsert(BackgroundTaskItem.fromStep(step), preferNew: false);
+      }
+    }
+
+    final list = byId.values.toList();
+    list.sort((a, b) {
+      if (a.isRunning != b.isRunning) return a.isRunning ? -1 : 1;
+      if (a.stepIndex != b.stepIndex && a.stepIndex >= 0 && b.stepIndex >= 0) {
+        return b.stepIndex.compareTo(a.stepIndex);
+      }
+      return 0;
+    });
+    return List.unmodifiable(list);
+  }
+
+  void clearActiveBackgroundTasks() {
+    activeBackgroundTasksRaw = const [];
+    activeHasLiveBackgroundTasksUpdate = false;
+    activeAccumulatedBackgroundTasks = const [];
+  }
+
+  int get activeBackgroundTaskCount {
+    if (activeHasLiveBackgroundTasksUpdate) {
+      return activeBackgroundTasksRaw.where((t) => t.isRunning).length;
+    }
+    return _readActiveConversationSummary()?.backgroundTaskCount ?? 0;
+  }
 
   bool get activeHasRunningSubagents =>
       _readActiveConversationSummary()?.hasRunningSubagents ?? false;
@@ -1035,6 +1136,11 @@ class ConversationState {
     messageFeedback.clear();
     conversationRunStates.clear();
     inferredNotFullyIdleRunIds.clear();
+    userCancelledCascadeIds.clear();
+    lastNotifiedCompletionStepCount.clear();
+    activeTrackedNotFullyIdleIds.clear();
+    seededSummaryStreamIds.clear();
+    clearActiveBackgroundTasks();
     activeExecutionStatus = '';
     activeOpenElsewhere = false;
     openElsewhereDismissed = false;

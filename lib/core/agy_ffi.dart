@@ -127,12 +127,16 @@ abstract class AgyCoreBackend {
   VoiceModeState stopVoiceMode() => const VoiceModeState();
   VoiceModeState setVoiceModeMuted(bool muted) => const VoiceModeState();
   VoiceModeState setVoiceModeSpeed(double speed) => const VoiceModeState();
+  bool playNotificationSound(String kind, {double volume = 1.0}) => false;
   bool removeProfileDir(String profileId) => false;
   void shutdown();
 }
 
 typedef _FreeStrNative = Void Function(Pointer<Utf8>);
 typedef _FreeStrDart = void Function(Pointer<Utf8>);
+
+typedef _PlaySoundNative = Pointer<Utf8> Function(Pointer<Utf8>, Double);
+typedef _PlaySoundDart = Pointer<Utf8> Function(Pointer<Utf8>, double);
 
 typedef _NoArgNative = Pointer<Utf8> Function();
 typedef _NoArgDart = Pointer<Utf8> Function();
@@ -262,6 +266,12 @@ class AgyCoreFfi extends AgyCoreBackend {
         'agy_core_voice_mode_set_speed',
       );
     }
+    if (_lib.providesSymbol('agy_core_play_notification_sound')) {
+      _playNotificationSound =
+          _lib.lookupFunction<_PlaySoundNative, _PlaySoundDart>(
+        'agy_core_play_notification_sound',
+      );
+    }
     if (_lib.providesSymbol('agy_core_remove_profile_dir')) {
       _removeProfileDir = _lib.lookupFunction<_Str1Native, _Str1Dart>(
         'agy_core_remove_profile_dir',
@@ -310,6 +320,7 @@ class AgyCoreFfi extends AgyCoreBackend {
   _NoArgDart? _voiceModeStop;
   _Str1Dart? _voiceModeSetMuted;
   _Str1Dart? _voiceModeSetSpeed;
+  _PlaySoundDart? _playNotificationSound;
   _Str1Dart? _removeProfileDir;
   late final _NoArgDart _shutdown;
 
@@ -888,6 +899,20 @@ class AgyCoreFfi extends AgyCoreBackend {
     if (fn == null) return const VoiceModeState();
     final data = _call1(fn, jsonEncode({'speed': speed}));
     return VoiceModeState.fromJson((data as Map<String, dynamic>?) ?? const {});
+  }
+
+  @override
+  bool playNotificationSound(String kind, {double volume = 1.0}) {
+    final fn = _playNotificationSound;
+    if (fn == null) return false;
+    final ptr = kind.toNativeUtf8();
+    try {
+      return _consume(fn(ptr, volume.clamp(0.0, 1.0))) == true;
+    } catch (_) {
+      return false;
+    } finally {
+      calloc.free(ptr);
+    }
   }
 
   @override

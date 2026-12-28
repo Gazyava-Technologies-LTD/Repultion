@@ -235,12 +235,17 @@ class SplitChatController {
       _state.sideQuestionEntries.insert(0, (cascadeId: newId, title: label));
       if (parentId != null && parentId.isNotEmpty) {
         _state.sideQuestionParentIds[newId] = parentId;
-        if (lastStepIndex >= 0) {
-          _state.sideQuestionForkStepCounts[newId] = lastStepIndex + 1;
-        }
       }
       if (_state.splitSelectionRevision == selection) {
         await _callOpenSplitConversation(newId, isSideQuestion: true);
+        // Record the forked trajectory's actual initial step count before
+        // sending the side question; parent `lastStepIndex + 1` can be larger
+        // than the forked trajectory when language_server prunes/compacts steps.
+        if (_state.splitCascadeId == newId &&
+            _state.splitStepsByIndex.isNotEmpty) {
+          _state.sideQuestionForkStepCounts[newId] =
+              _state.splitStepsByIndex.keys.last + 1;
+        }
       } else {
         _notify({ChangeSlice.splitConversation});
       }

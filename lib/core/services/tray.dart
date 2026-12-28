@@ -108,7 +108,12 @@ class TrayLifecycle {
   Future<void> showNotification({
     required String title,
     required String body,
-  }) => _invoke('showNotification', {'title': title, 'body': body});
+    bool silent = true,
+  }) => _invoke('showNotification', {
+    'title': title,
+    'body': body,
+    'silent': silent,
+  });
 
   Future<void> setMenuLanguage(String language) => _invoke('setMenuLabels', [
     translate(language, 'Open Repultion'),

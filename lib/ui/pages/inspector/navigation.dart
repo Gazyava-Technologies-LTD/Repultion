@@ -13,7 +13,16 @@ import 'previews.dart';
 
 export 'review_cache.dart' show reviewPathKey;
 
-enum InspectorTab { overview, swarm, files, diffs, git, terminal, sidecars }
+enum InspectorTab {
+  overview,
+  swarm,
+  files,
+  diffs,
+  git,
+  terminal,
+  backgroundTasks,
+  sidecars,
+}
 
 abstract interface class OverviewHost {
   ReviewDiffStore get diffs;
@@ -41,6 +50,7 @@ abstract interface class OverviewHost {
   void Function()? get onOpenPlugins;
   void Function(String)? get onOpenSideQuestion;
   void Function()? get onNewSideQuestion;
+  void Function(String? taskId)? get onOpenBackgroundTask;
 }
 
 mixin InspectorSession implements OverviewHost {

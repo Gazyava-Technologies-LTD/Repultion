@@ -94,6 +94,7 @@ class MainWorkspace extends StatelessWidget {
                       inspectorTab: shell.inspectorTab,
                       overviewOpen: shell.overviewOpen,
                       onOpenInspectorTab: shell.openInspectorTab,
+                      onOpenBackgroundTask: shell.openBackgroundTask,
                       onOpenReviewFile: shell.openReviewForFile,
                       onOpenPlugins: () => shell.updateShell(() {
                         shell.overviewOpen = false;
@@ -198,6 +199,7 @@ class MainWorkspace extends StatelessWidget {
                                   );
                                   shell.openInspectorTab(tab);
                                 },
+                                onOpenBackgroundTask: shell.openBackgroundTask,
                                 onClose: () => shell.updateShell(
                                   () => shell.overviewOpen = false,
                                 ),
@@ -318,6 +320,8 @@ class InspectorWorkspace extends StatelessWidget {
               focusDiffUri: shell.focusDiffUri,
               focusedSidecarId: shell.focusedSidecarId,
               focusedViewPath: shell.focusedSidecarViewPath,
+              focusedBackgroundTaskId: shell.focusedBackgroundTaskId,
+              onOpenBackgroundTask: shell.openBackgroundTask,
               focusedMcpApp:
                   shell.focusedMcpApp?.sessionKey ==
                           shell.mcpAppSessionKey(ctrl)

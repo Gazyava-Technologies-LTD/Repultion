@@ -277,9 +277,9 @@ class ComposerAttachments extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final labelScale = MediaQuery.textScalerOf(context).scale(9) / 9;
-    final tileSize = 52.0 + 12 * (labelScale - 1).clamp(0.0, 1.5);
+    final tileHeight = 64.0 + 12 * (labelScale - 1).clamp(0.0, 1.5);
     return SizedBox(
-      height: tileSize,
+      height: tileHeight,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: attachments.length,
@@ -287,7 +287,7 @@ class ComposerAttachments extends StatelessWidget {
         itemBuilder: (context, i) => _attachmentThumbnail(
           context,
           attachments[i],
-          tileSize,
+          tileHeight,
           () => onRemove(i),
         ),
       ),
@@ -297,14 +297,23 @@ class ComposerAttachments extends StatelessWidget {
   Widget _attachmentThumbnail(
     BuildContext context,
     PendingAttachment att,
-    double size,
+    double tileHeight,
     VoidCallback onRemove,
   ) {
     final scheme = Theme.of(context).colorScheme;
     final ext = p.extension(att.name).replaceFirst('.', '').toUpperCase();
+    final imgBytes = att.isImage ? decodeAttachmentBase64Cached(att) : null;
+    final dims = imgBytes != null ? readImageDimensions(imgBytes) : null;
+    final tileWidth = (att.isImage && dims != null && dims.height > 0)
+        ? (tileHeight * (dims.width / dims.height)).clamp(
+            tileHeight * 0.85,
+            tileHeight * 1.85,
+          )
+        : tileHeight;
 
-    return SizedBox.square(
-      dimension: size,
+    return SizedBox(
+      width: tileWidth,
+      height: tileHeight,
       child: Stack(
         clipBehavior: Clip.none,
         children: [
@@ -312,11 +321,10 @@ class ComposerAttachments extends StatelessWidget {
             top: 4,
             right: 4,
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(11),
+              borderRadius: BorderRadius.circular(10),
               child: att.isImage
                   ? Builder(
                       builder: (context) {
-                        final imgBytes = decodeAttachmentBase64Cached(att);
                         if (imgBytes == null) {
                           return Tooltip(
                             message: att.name,
@@ -330,39 +338,57 @@ class ComposerAttachments extends StatelessWidget {
                             ),
                           );
                         }
+                        final cache = thumbnailCacheExtent(
+                          imgBytes,
+                          tileHeight,
+                          MediaQuery.devicePixelRatioOf(context),
+                        );
                         return Semantics(
                           button: true,
                           child: Tooltip(
                             message: context.tr('Preview {0}', [att.name]),
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                Image.memory(
-                                  imgBytes,
-                                  fit: BoxFit.cover,
-                                  cacheHeight: boundedImageCachePxForDpr(
-                                    size - 4,
-                                    MediaQuery.devicePixelRatioOf(context),
-                                  ),
-                                  gaplessPlayback: true,
-                                  errorBuilder: (_, _, _) => Container(
-                                    color: scheme.surfaceContainerHigh,
-                                    child: Icon(
-                                      Icons.broken_image_outlined,
-                                      size: 18,
-                                      color: scheme.onSurfaceVariant,
-                                    ),
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: scheme.surfaceContainerLowest,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: scheme.outlineVariant.withValues(
+                                    alpha: 0.45,
                                   ),
                                 ),
-                                Positioned.fill(
-                                  child: Material(
-                                    type: MaterialType.transparency,
-                                    child: InkWell(
-                                      onTap: () => onPreview(context, att),
+                              ),
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.all(2),
+                                    child: Image.memory(
+                                      imgBytes,
+                                      fit: BoxFit.contain,
+                                      filterQuality: FilterQuality.medium,
+                                      cacheWidth: cache.cacheWidth,
+                                      cacheHeight: cache.cacheHeight,
+                                      gaplessPlayback: true,
+                                      errorBuilder: (_, _, _) => Container(
+                                        color: scheme.surfaceContainerHigh,
+                                        child: Icon(
+                                          Icons.broken_image_outlined,
+                                          size: 18,
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ],
+                                  Positioned.fill(
+                                    child: Material(
+                                      type: MaterialType.transparency,
+                                      child: InkWell(
+                                        onTap: () => onPreview(context, att),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         );

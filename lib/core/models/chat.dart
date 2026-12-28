@@ -320,26 +320,48 @@ class ChatStep {
   /// True for the server-inserted ephemeral boundary separating inherited
   /// parent-conversation history from a `/btw` side question.
   bool get isSideQuestionBoundary {
+    if (isExplicitSideQuestionBoundary) return true;
     if (!rawType.toUpperCase().contains('EPHEMERAL')) return false;
-    final eph = raw['ephemeralMessage'];
+    final eph = raw['ephemeralMessage'] ?? raw['ephemeral_message'];
     if (eph is! Map) return false;
-    final ephMeta = eph['metadata'];
-    if (ephMeta is Map &&
-        (ephMeta.containsKey('side_question_boundary') ||
-            ephMeta.containsKey('sideQuestionBoundary'))) {
-      return true;
-    }
     final content = (eph['content']?.toString() ?? '').toLowerCase();
-    return content.contains('side question');
+    return content.contains('side question') ||
+        content.contains('parent conversation');
   }
 
   /// True for steps cloned from a parent conversation via `forkFrom`.
-  bool get isInheritedFromFork {
+  ///
+  /// When [cascadeId] or [trajectoryId] of the current conversation is provided,
+  /// self-referencing `sourceTrajectoryStepInfo` metadata (or an empty map) is
+  /// not treated as inherited from a parent conversation.
+  bool isInheritedFromForkFor({String? cascadeId, String? trajectoryId}) {
     final meta = raw['metadata'];
-    return meta is Map &&
-        (meta['sourceTrajectoryStepInfo'] != null ||
-            meta['source_trajectory_step_info'] != null);
+    if (meta is! Map) return false;
+    final info =
+        meta['sourceTrajectoryStepInfo'] ?? meta['source_trajectory_step_info'];
+    if (info is! Map || info.isEmpty) return false;
+    final srcCascade =
+        (info['cascadeId'] ?? info['cascade_id'])?.toString().trim() ?? '';
+    final srcTrajectory =
+        (info['trajectoryId'] ?? info['trajectory_id'])?.toString().trim() ??
+        '';
+    final curCascade = cascadeId?.trim() ?? '';
+    final curTrajectory = trajectoryId?.trim() ?? '';
+    if (curCascade.isNotEmpty &&
+        srcCascade.isNotEmpty &&
+        srcCascade == curCascade) {
+      return false;
+    }
+    if (curTrajectory.isNotEmpty &&
+        srcTrajectory.isNotEmpty &&
+        srcTrajectory == curTrajectory) {
+      return false;
+    }
+    return true;
   }
+
+  /// True for steps cloned from a parent conversation via `forkFrom`.
+  bool get isInheritedFromFork => isInheritedFromForkFor();
 
   /// Parent cascadeId recorded on a forked step, if available.
   String? get forkSourceCascadeId {
@@ -356,7 +378,7 @@ class ChatStep {
   /// `side_question_boundary` metadata flag (not heuristic content matching).
   bool get isExplicitSideQuestionBoundary {
     if (!rawType.toUpperCase().contains('EPHEMERAL')) return false;
-    final eph = raw['ephemeralMessage'];
+    final eph = raw['ephemeralMessage'] ?? raw['ephemeral_message'];
     if (eph is! Map) return false;
     final ephMeta = eph['metadata'];
     return ephMeta is Map &&

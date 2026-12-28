@@ -1853,4 +1853,13 @@ const russian = <String, String>{
   'Voice mode speed': 'Скорость голосового режима',
   'Voice mode voice': 'Голос в голосовом режиме',
   'Worked time': 'Время работы',
+  'Play Antigravity notification sounds for alerts (synced with config.json).':
+      'Воспроизводить звуки уведомлений Antigravity для оповещений (синхронизировано с config.json).',
+  'Agent finished: {0}': 'Агент завершил: {0}',
+  'Background Task Output': 'Вывод фоновой задачи',
+  'Empty log': 'Пустой журнал',
+  'Waiting for output…': 'Ожидание вывода…',
+  'Hide task list': 'Скрыть список задач',
+  'Show task list': 'Показать список задач',
+  'Jump to bottom': 'В конец',
 };

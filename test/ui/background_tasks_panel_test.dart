@@ -1,0 +1,326 @@
+import 'dart:io';
+
+import 'package:agy_client/core/agy_ffi.dart';
+import 'package:agy_client/core/models.dart';
+import 'package:agy_client/ui/pages/chat_page.dart';
+import 'package:agy_client/ui/pages/inspector/background_tasks.dart';
+import 'package:agy_client/ui/pages/inspector/navigation.dart';
+import 'package:agy_client/ui/pages/inspector/overview.dart';
+import 'package:agy_client/ui/theme.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+
+import '../helpers/test_controller.dart';
+
+class _BgTaskController extends HermeticTestController {
+  _BgTaskController() : super(backend: MockAgyCoreBackend());
+
+  final Map<String, String> mockOutputs = {};
+
+  void setActiveChatState({
+    required String cascadeId,
+    required List<ChatStep> steps,
+    List<BackgroundTaskItem> runningTasks = const [],
+    List<BackgroundTaskItem> accumulatedTasks = const [],
+    bool hasLiveBgUpdate = true,
+    String runStatus = 'CASCADE_RUN_STATUS_IDLE',
+    bool idle = true,
+  }) {
+    conversationState.activeCascadeId = cascadeId;
+    conversationState.activeStepsByIndex
+      ..clear()
+      ..addEntries([for (final s in steps) MapEntry(s.index, s)]);
+    conversationState.invalidateSteps(split: false);
+    conversationState.activeBackgroundTasksRaw = runningTasks;
+    conversationState.activeAccumulatedBackgroundTasks = accumulatedTasks;
+    conversationState.activeHasLiveBackgroundTasksUpdate = hasLiveBgUpdate;
+    conversationState.setRunState(cascadeId, (status: runStatus, idle: idle));
+    notifyListeners();
+  }
+
+  @override
+  Future<String> readBackgroundTaskOutput(BackgroundTaskItem task) async {
+    final override = mockOutputs[task.id];
+    if (override != null) return override;
+    return super.readBackgroundTaskOutput(task);
+  }
+
+  @override
+  Future<void> refreshConversations() async {}
+  @override
+  Future<void> refreshServerSettings() async {}
+  @override
+  Future<void> refreshAuthAndProfile() async {}
+  @override
+  Future<void> refreshModels() async {}
+  @override
+  Future<void> refreshWorkspaces() async {}
+  @override
+  Future<void> refreshMcpServers() async {}
+  @override
+  Future<void> refreshCustomizations() async {}
+  @override
+  Future<void> refreshPlugins() async {}
+  @override
+  Future<void> refreshTerminals() async {}
+  @override
+  Future<void> refreshTriggersAndSidecars() async {}
+  @override
+  Future<void> refreshRemotes() async {}
+  @override
+  Future<void> refreshPluginUpdates() async {}
+  @override
+  Future<void> checkBackendUpdates({bool silent = false}) async {}
+  @override
+  Future<void> refreshActiveDiffs() async {}
+}
+
+Widget _wrap(Widget child) => MaterialApp(
+  theme: buildAgyTheme(
+    seedColor: const Color(0xFF1A73E8),
+    brightness: Brightness.dark,
+  ),
+  home: Scaffold(body: child),
+);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('BackgroundTaskItem parsing & sparse updates', () {
+    test('fromRunningProto parses taskSnapshot fields', () {
+      final item = BackgroundTaskItem.fromRunningProto({
+        'taskSnapshot': {
+          'taskId': 'task-1',
+          'stepIndex': 7,
+          'toolSummary': 'Watch build CI',
+          'description': 'gh run watch 1234',
+          'toolName': 'run_command',
+          'logUri': 'file:///tmp/task-1.log',
+        },
+        'status': 'RUNNING',
+      });
+      expect(item.id, 'task-1');
+      expect(item.stepIndex, 7);
+      expect(item.displayTitle, 'Watch build CI');
+      expect(item.displayCommand, 'gh run watch 1234');
+      expect(item.logUri, 'file:///tmp/task-1.log');
+      expect(item.isRunning, isTrue);
+      expect(item.isFailed, isFalse);
+    });
+
+    test('fromAccumulatedItem parses renderInfo taskView fields', () {
+      final item = BackgroundTaskItem.fromAccumulatedItem({
+        'id': 'task-2',
+        'renderInfo': {
+          'label': '3m timer',
+          'icon': 'timer',
+          'content': {
+            'taskView': {
+              'header': 'sleep 180',
+              'logUri': 'file:///tmp/task-2.log',
+            },
+          },
+        },
+      });
+      expect(item.id, 'task-2');
+      expect(item.displayTitle, '3m timer');
+      expect(item.displayCommand, 'sleep 180');
+      expect(item.isTimer, isTrue);
+      expect(item.isRunning, isFalse);
+    });
+
+    test('applySparseIndexedList merges sparse indices cleanly', () {
+      final initial = [
+        const BackgroundTaskItem(id: 'a', label: 'A', isRunning: true),
+        const BackgroundTaskItem(id: 'b', label: 'B', isRunning: true),
+      ];
+      final updated = applySparseIndexedList<BackgroundTaskItem>(
+        current: initial,
+        incoming: [
+          {'taskId': 'c', 'toolSummary': 'C', 'status': 'RUNNING'},
+        ],
+        indices: [2],
+        totalLength: 3,
+        parse: (raw) => raw is Map<String, dynamic>
+            ? BackgroundTaskItem.fromRunningProto(raw)
+            : null,
+      );
+      expect(updated.map((e) => e.id).toList(), ['a', 'b', 'c']);
+    });
+  });
+
+  group('Background task UI & side panel', () {
+    testWidgets(
+      'inline "1 task running" link appears without giant spinner and opens side panel',
+      (tester) async {
+        final ctrl = _BgTaskController();
+        addTearDown(ctrl.dispose);
+        ctrl.setActiveChatState(
+          cascadeId: 'c1',
+          steps: const [
+            ChatStep(
+              index: 0,
+              kind: ChatStepKind.userInput,
+              rawType: 'USER_INPUT',
+              status: 'DONE',
+              title: 'User',
+              text: 'Watch CI',
+            ),
+            ChatStep(
+              index: 1,
+              kind: ChatStepKind.plannerResponse,
+              rawType: 'PLANNER_RESPONSE',
+              status: 'DONE',
+              title: 'Assistant',
+              text: 'Monitoring the workflow run now.',
+            ),
+          ],
+          runningTasks: const [
+            BackgroundTaskItem(
+              id: 'task-ci',
+              label: 'Watch CI run',
+              command: 'gh run watch 123',
+              isRunning: true,
+            ),
+          ],
+        );
+
+        String? openedTaskId;
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          _wrap(
+            ChatPage(
+              controller: ctrl,
+              sidebarCollapsed: false,
+              onToggleSidebar: () {},
+              inspectorOpen: false,
+              inspectorTab: InspectorTab.files,
+              onOpenInspectorTab: (_) {},
+              onOpenBackgroundTask: (id) => openedTaskId = id,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('1 task running'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('composer_working_indicator')),
+          findsNothing,
+        );
+
+        await tester.tap(find.byKey(const ValueKey('inline_running_tasks_link')));
+        await tester.pump();
+        expect(openedTaskId, 'task-ci');
+      },
+    );
+
+    testWidgets(
+      'InspectorBackgroundTasksTab renders temp log file output and switches tasks',
+      (tester) async {
+        final tmp = Directory.systemTemp.createTempSync('agy_bg_test_');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+        final logFile = File(p.join(tmp.path, 'build.log'))
+          ..writeAsStringSync('line one\nline two');
+
+        final ctrl = _BgTaskController();
+        addTearDown(ctrl.dispose);
+        ctrl.mockOutputs['t-done'] = 'done output line';
+        ctrl.setActiveChatState(
+          cascadeId: 'c1',
+          steps: const [],
+          runningTasks: [
+            BackgroundTaskItem(
+              id: 't-run',
+              label: 'Run build',
+              command: 'flutter build',
+              logUri: logFile.uri.toString(),
+              isRunning: false,
+            ),
+          ],
+          accumulatedTasks: const [
+            BackgroundTaskItem(
+              id: 't-done',
+              label: 'Verify clippy',
+              command: 'cargo clippy',
+              isRunning: false,
+            ),
+          ],
+        );
+
+        tester.view.physicalSize = const Size(900, 600);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          _wrap(
+            InspectorBackgroundTasksTab(
+              controller: ctrl,
+              focusedTaskId: 't-run',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('flutter build'), findsOneWidget);
+        expect(find.text('line one'), findsOneWidget);
+        expect(find.text('line two'), findsOneWidget);
+        expect(find.text('Background Tasks'), findsOneWidget);
+        expect(find.text('Run build'), findsOneWidget);
+        expect(find.text('Verify clippy'), findsOneWidget);
+
+        await tester.tap(find.text('Verify clippy'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('cargo clippy'), findsOneWidget);
+        expect(find.text('done output line'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Overview Background Tasks item tap opens side panel instead of AlertDialog',
+      (tester) async {
+        final ctrl = _BgTaskController();
+        addTearDown(ctrl.dispose);
+        ctrl.setActiveChatState(
+          cascadeId: 'c1',
+          steps: const [],
+          accumulatedTasks: const [
+            BackgroundTaskItem(
+              id: 't-ov',
+              label: 'Build Arch package',
+              command: 'makepkg -s',
+              isRunning: false,
+            ),
+          ],
+        );
+
+        String? openedTaskId;
+        await tester.pumpWidget(
+          _wrap(
+            OverviewFloatingOverlay(
+              controller: ctrl,
+              onOpenTab: (_) {},
+              onClose: () {},
+              onOpenBackgroundTask: (id) => openedTaskId = id,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Background Tasks'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Build Arch package'));
+        await tester.pumpAndSettle();
+
+        expect(openedTaskId, 't-ov');
+        expect(find.byType(AlertDialog), findsNothing);
+      },
+    );
+  });
+}

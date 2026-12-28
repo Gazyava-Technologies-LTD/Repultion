@@ -70,10 +70,8 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _openInExplorer(String fsPath) async {
-    final cmd = buildRevealInFileManagerCommand(fsPath, isDirectory: true);
-    if (cmd == null) return;
     try {
-      await startDetachedProcess(cmd.executable, cmd.arguments);
+      await revealPathInFileManager(fsPath, isDirectory: true);
     } catch (e) {
       reportCaughtError('REVEAL_FILE', e);
     }

@@ -308,6 +308,7 @@ class GeminiUserSettings {
     this.remoteControlEnabled = false,
     this.remoteControlHostname = '',
     this.enableSoundsForSpecialEvents = false,
+    this.agentSoundVolume = 100,
     this.enableTerminalSandbox = false,
     this.nonWorkspaceFileAccessPolicy = 'AGENT_SETTING_POLICY_ASK',
     this.internetAccessPolicy = 'AGENT_SETTING_POLICY_ASK',
@@ -320,6 +321,7 @@ class GeminiUserSettings {
   final bool remoteControlEnabled;
   final String remoteControlHostname;
   final bool enableSoundsForSpecialEvents;
+  final int agentSoundVolume;
   final bool enableTerminalSandbox;
   final String nonWorkspaceFileAccessPolicy;
   final String internetAccessPolicy;
@@ -332,6 +334,7 @@ class GeminiUserSettings {
     bool? remoteControlEnabled,
     String? remoteControlHostname,
     bool? enableSoundsForSpecialEvents,
+    int? agentSoundVolume,
     bool? enableTerminalSandbox,
     String? nonWorkspaceFileAccessPolicy,
     String? internetAccessPolicy,
@@ -346,6 +349,8 @@ class GeminiUserSettings {
             remoteControlHostname ?? this.remoteControlHostname,
         enableSoundsForSpecialEvents:
             enableSoundsForSpecialEvents ?? this.enableSoundsForSpecialEvents,
+        agentSoundVolume:
+            (agentSoundVolume ?? this.agentSoundVolume).clamp(0, 100),
         enableTerminalSandbox:
             enableTerminalSandbox ?? this.enableTerminalSandbox,
         nonWorkspaceFileAccessPolicy:
@@ -363,6 +368,8 @@ class GeminiUserSettings {
         remoteControlHostname: json['remoteControlHostname'] as String? ?? '',
         enableSoundsForSpecialEvents:
             json['enableSoundsForSpecialEvents'] as bool? ?? false,
+        agentSoundVolume:
+            ((json['agentSoundVolume'] as num?)?.toInt() ?? 100).clamp(0, 100),
         enableTerminalSandbox: json['enableTerminalSandbox'] as bool? ?? false,
         nonWorkspaceFileAccessPolicy:
             json['nonWorkspaceFileAccessPolicy'] as String? ??
@@ -387,6 +394,7 @@ class GeminiUserSettings {
         if (remoteControlHostname.isNotEmpty)
           'remoteControlHostname': remoteControlHostname,
         'enableSoundsForSpecialEvents': enableSoundsForSpecialEvents,
+        'agentSoundVolume': agentSoundVolume.clamp(0, 100),
         'enableTerminalSandbox': enableTerminalSandbox,
         'nonWorkspaceFileAccessPolicy': nonWorkspaceFileAccessPolicy,
         'internetAccessPolicy': internetAccessPolicy,

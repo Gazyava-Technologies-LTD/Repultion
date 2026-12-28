@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 
 import '../agy_ffi.dart';
 import '../models.dart';
+import '../services/desktop.dart';
 import '../session.dart';
 import 'queue.dart';
 import 'state.dart';
@@ -19,6 +20,7 @@ class ConversationHistory {
     required this._reportCaught,
     required this._readActiveConversationSummary,
     required this._notify,
+    this._desktop,
   });
 
   final ServerSession _session;
@@ -28,6 +30,7 @@ class ConversationHistory {
   final ReportCaught _reportCaught;
   final ConversationSummary? Function() _readActiveConversationSummary;
   final NotifyChanges _notify;
+  final DesktopService? _desktop;
 
   ({int request, Set<String> deleted, Set<String> updated})? _activeRefresh;
 
@@ -709,6 +712,7 @@ class ConversationHistory {
       final removedIds = <String>{};
       var changed = false;
 
+      final isInitialSeed = _state.seededSummaryStreamIds.add(streamId);
       if (updates is Map<String, dynamic>) {
         updates.forEach((id, val) {
           if (val is Map<String, dynamic>) {
@@ -763,6 +767,55 @@ class ConversationHistory {
                 if (hasPending &&
                     _queue.messageQueues[id]?.pendingTurns.isNotEmpty != true) {
                   slices.add(ChangeSlice.sidebar);
+                }
+              }
+            }
+            // Mirror Antigravity Cgb: notify background completion only on a
+            // true notFullyIdle/running -> fully idle transition (skipping
+            // initial stream seed, hidden/subagent/side-question items,
+            // cancellations, and conversations still running background tasks).
+            final isSideQuestion =
+                _state.sideQuestionEntries.any((e) => e.cascadeId == id) ||
+                _state.sideQuestionParentIds.containsKey(id);
+            final eligibleForCompletionNotify =
+                !parsed.isHiddenFromSidebar &&
+                !parsed.isSubagent &&
+                !isSideQuestion;
+            if (eligibleForCompletionNotify) {
+              final busyNow =
+                  parsed.notFullyIdle ||
+                  parsed.isRunning ||
+                  parsed.isWaitingForUser ||
+                  parsed.backgroundTaskCount > 0 ||
+                  parsed.hasRunningSubagents;
+              if (busyNow) {
+                _state.activeTrackedNotFullyIdleIds.add(id);
+                if (parsed.isRunning) {
+                  _state.userCancelledCascadeIds.remove(id);
+                }
+              } else if (_state.activeTrackedNotFullyIdleIds.remove(id) &&
+                  !isInitialSeed) {
+                final userCancelled = _state.userCancelledCascadeIds.remove(id);
+                final termUpper =
+                    parsed.latestExecutorTerminationReason.toUpperCase();
+                final cancelledByReason =
+                    termUpper.contains('USER_CANCELED') ||
+                    termUpper.contains('USER_CANCELLED');
+                final lastNotified =
+                    _state.lastNotifiedCompletionStepCount[id];
+                final isDuplicate =
+                    lastNotified != null && parsed.stepCount <= lastNotified;
+                if (!userCancelled && !cancelledByReason && !isDuplicate) {
+                  _state.lastNotifiedCompletionStepCount[id] = parsed.stepCount;
+                  final isActive = id == _state.activeCascadeId;
+                  _desktop?.triggerNotification(
+                    isPermission: false,
+                    message: isActive
+                        ? 'Agent completed response'
+                        : 'Agent finished: {0}',
+                    messageArgs: isActive ? const [] : [parsed.title],
+                    isConversationInView: isActive,
+                  );
                 }
               }
             }

@@ -98,7 +98,9 @@ Widget buildNotificationsPage(BuildContext context, AgyController ctrl) {
           switchTile(
             context,
             title: context.tr('Notification sounds'),
-            subtitle: context.tr('Play a system chime for alerts (synced with config.json).'),
+            subtitle: context.tr(
+              'Play Antigravity notification sounds for alerts (synced with config.json).',
+            ),
             value: settings.notifySound,
             onChanged: (v) {
               ctrl.updateClientSettings(settings.copyWith(notifySound: v));

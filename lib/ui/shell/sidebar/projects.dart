@@ -31,7 +31,7 @@ class SidebarProjects extends StatefulWidget {
 }
 
 class _SidebarProjectsState extends State<SidebarProjects> {
-  static const int _initialConversationLimit = 15;
+  static const int _initialConversationLimit = 5;
   final Set<String> _expandedProjectLists = {};
   String? _lastAccountId;
 
@@ -219,7 +219,8 @@ class _SidebarProjectsState extends State<SidebarProjects> {
 
     final expanded =
         query.isNotEmpty || shell.expandedProjects.contains(proj.id);
-    final showAll = _expandedProjectLists.contains(proj.id);
+    final showAll =
+        query.isNotEmpty || _expandedProjectLists.contains(proj.id);
     final visibleConvs = showAll
         ? matchingConvs
         : matchingConvs.take(_initialConversationLimit).toList();
@@ -234,6 +235,9 @@ class _SidebarProjectsState extends State<SidebarProjects> {
         conversationCount: matchingConvs.length,
         onToggleExpand: () {
           final willExpand = !shell.expandedProjects.contains(proj.id);
+          if (!willExpand && _expandedProjectLists.contains(proj.id)) {
+            setState(() => _expandedProjectLists.remove(proj.id));
+          }
           shell.updateShell(() {
             if (willExpand) {
               shell.expandedProjects.add(proj.id);
@@ -329,23 +333,30 @@ class _SidebarProjectsState extends State<SidebarProjects> {
                         padding: const EdgeInsets.only(left: 14),
                         child: SidebarChatTile(shell, ctrl, c),
                       ),
-                    if (remaining > 0)
+                    if (query.isEmpty &&
+                        matchingConvs.length > _initialConversationLimit)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(34, 2, 10, 4),
                         child: Align(
                           alignment: Alignment.centerLeft,
                           child: InkWell(
                             borderRadius: BorderRadius.circular(6),
-                            onTap: () => setState(
-                              () => _expandedProjectLists.add(proj.id),
-                            ),
+                            onTap: () => setState(() {
+                              if (showAll) {
+                                _expandedProjectLists.remove(proj.id);
+                              } else {
+                                _expandedProjectLists.add(proj.id);
+                              }
+                            }),
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 6,
                                 vertical: 3,
                               ),
                               child: Text(
-                                context.tr('Show {0} more', [remaining]),
+                                showAll
+                                    ? context.tr('Show less')
+                                    : context.tr('Show {0} more', [remaining]),
                                 style: Theme.of(context).textTheme.labelSmall
                                     ?.copyWith(
                                       color: scheme.primary,

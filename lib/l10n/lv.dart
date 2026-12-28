@@ -1557,4 +1557,13 @@ const latvian = <String, String>{
   'Voice mode speed': 'Balss režīma ātrums',
   'Voice mode voice': 'Balss režīma balss',
   'Worked time': 'Darba laiks',
+  'Play Antigravity notification sounds for alerts (synced with config.json).':
+      'Atskaņot Antigravity paziņojumu skaņas brīdinājumiem (sinhronizēts ar config.json).',
+  'Agent finished: {0}': 'Aģents pabeidza: {0}',
+  'Background Task Output': 'Fona uzdevuma izvade',
+  'Empty log': 'Tukšs žurnāls',
+  'Waiting for output…': 'Gaida izvadi…',
+  'Hide task list': 'Slēpt uzdevumu sarakstu',
+  'Show task list': 'Rādīt uzdevumu sarakstu',
+  'Jump to bottom': 'Pāriet uz apakšu',
 };

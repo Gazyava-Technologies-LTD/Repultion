@@ -112,30 +112,137 @@ class _SplitChatPaneState extends State<SplitChatPane> {
 ///
 /// Optimistic steps (`index < 0`) are always classified as own steps.
 /// Resolution order:
-/// 1. `metadata.sourceTrajectoryStepInfo` (`isInheritedFromFork`),
-/// 2. Recorded [forkStepCount] captured when the side question was forked,
-/// 3. Ephemeral boundary marker: if the first visible step after the boundary
-///    is a non-user step (the agent's reply), the boundary arrived *after* the
-///    first side question, so the last `userInput` before the boundary starts
-///    the own history; otherwise steps before the boundary are inherited (this
-///    handles both boundary-before-question and empty forks from Overview).
+/// 1. Explicit server `side_question_boundary` ephemeral step (emitted once by
+///    `CascadeManager.New` between the cloned parent history and the side
+///    question; takes precedence so self-referencing provenance or a fork
+///    length mismatch can never swallow own side-question steps),
+/// 2. Parent `metadata.sourceTrajectoryStepInfo` (`isInheritedFromForkFor`),
+/// 3. Recorded [forkStepCount] captured from the forked trajectory before
+///    sending the side question,
+/// 4. Heuristic ephemeral boundary marker.
 @visibleForTesting
 ({List<ChatStep> inherited, List<ChatStep> own}) partitionSideQuestionSteps(
   List<ChatStep> allSteps,
   List<ChatStep> visibleSteps, {
   int? forkStepCount,
+  String? currentCascadeId,
+  String? currentTrajectoryId,
 }) {
+  bool isKnownInherited(ChatStep s) => s.isInheritedFromForkFor(
+    cascadeId: currentCascadeId,
+    trajectoryId: currentTrajectoryId,
+  );
+
+  ({List<ChatStep> inherited, List<ChatStep> own}) partitionAtBoundary(
+    int boundaryIdx,
+  ) {
+    ChatStep? firstAfterBoundary;
+    ChatStep? lastBeforeBoundary;
+    var hasOptimisticStep = false;
+    for (final s in visibleSteps) {
+      if (s.index < 0) {
+        hasOptimisticStep = true;
+        continue;
+      }
+      if (s.index < boundaryIdx) {
+        if (lastBeforeBoundary == null || s.index > lastBeforeBoundary.index) {
+          lastBeforeBoundary = s;
+        }
+      } else if (s.index > boundaryIdx) {
+        if (firstAfterBoundary == null || s.index < firstAfterBoundary.index) {
+          firstAfterBoundary = s;
+        }
+      }
+    }
+
+    final lastBeforeIsKnownInherited =
+        lastBeforeBoundary != null &&
+        (isKnownInherited(lastBeforeBoundary) ||
+            (forkStepCount != null &&
+                forkStepCount > 0 &&
+                lastBeforeBoundary.index < forkStepCount));
+
+    // Boundary arrived AFTER the first side question when:
+    // - the first visible step after the boundary is a non-user step (agent reply/tool), OR
+    // - nothing visible arrived after the boundary yet, no optimistic step is pending,
+    //   and the step immediately before the boundary is a non-inherited user question.
+    final boundaryAfterFirstQuestion =
+        (firstAfterBoundary != null &&
+            firstAfterBoundary.kind != ChatStepKind.userInput) ||
+        (firstAfterBoundary == null &&
+            !hasOptimisticStep &&
+            !lastBeforeIsKnownInherited &&
+            lastBeforeBoundary != null &&
+            lastBeforeBoundary.kind == ChatStepKind.userInput &&
+            visibleSteps.any(
+              (s) => s.index >= 0 && s.index < lastBeforeBoundary!.index,
+            ));
+
+    if (boundaryAfterFirstQuestion) {
+      var questionIdx = -1;
+      for (final s in visibleSteps) {
+        if (s.index >= 0 &&
+            s.index < boundaryIdx &&
+            s.kind == ChatStepKind.userInput &&
+            !isKnownInherited(s) &&
+            s.index > questionIdx) {
+          questionIdx = s.index;
+        }
+      }
+      if (questionIdx >= 0) {
+        final inherited = <ChatStep>[];
+        final own = <ChatStep>[];
+        for (final s in visibleSteps) {
+          if (s.index >= 0 && s.index < questionIdx) {
+            inherited.add(s);
+          } else {
+            own.add(s);
+          }
+        }
+        return (inherited: inherited, own: own);
+      }
+    }
+
+    final inherited = <ChatStep>[];
+    final own = <ChatStep>[];
+    for (final s in visibleSteps) {
+      if (s.index >= 0 && s.index < boundaryIdx) {
+        inherited.add(s);
+      } else {
+        own.add(s);
+      }
+    }
+    return (inherited: inherited, own: own);
+  }
+
   var lastForkIdx = -1;
+  var firstExplicitBoundary = -1;
+  var firstHeuristicBoundary = -1;
   for (final s in allSteps) {
-    if (s.index >= 0 && s.isInheritedFromFork && s.index > lastForkIdx) {
+    if (s.index < 0) continue;
+    if (isKnownInherited(s) && s.index > lastForkIdx) {
       lastForkIdx = s.index;
     }
+    if (s.isExplicitSideQuestionBoundary) {
+      if (firstExplicitBoundary < 0 || s.index < firstExplicitBoundary) {
+        firstExplicitBoundary = s.index;
+      }
+    } else if (s.isSideQuestionBoundary) {
+      if (firstHeuristicBoundary < 0 || s.index < firstHeuristicBoundary) {
+        firstHeuristicBoundary = s.index;
+      }
+    }
   }
+
+  if (firstExplicitBoundary >= 0) {
+    return partitionAtBoundary(firstExplicitBoundary);
+  }
+
   if (lastForkIdx >= 0) {
     final inherited = <ChatStep>[];
     final own = <ChatStep>[];
     for (final s in visibleSteps) {
-      if (s.index >= 0 && (s.isInheritedFromFork || s.index <= lastForkIdx)) {
+      if (s.index >= 0 && (isKnownInherited(s) || s.index <= lastForkIdx)) {
         inherited.add(s);
       } else {
         own.add(s);
@@ -157,90 +264,11 @@ class _SplitChatPaneState extends State<SplitChatPane> {
     return (inherited: inherited, own: own);
   }
 
-  var firstExplicitBoundary = -1;
-  var firstHeuristicBoundary = -1;
-  for (final s in allSteps) {
-    if (s.index < 0) continue;
-    if (s.isExplicitSideQuestionBoundary) {
-      if (firstExplicitBoundary < 0 || s.index < firstExplicitBoundary) {
-        firstExplicitBoundary = s.index;
-      }
-    } else if (s.isSideQuestionBoundary) {
-      if (firstHeuristicBoundary < 0 || s.index < firstHeuristicBoundary) {
-        firstHeuristicBoundary = s.index;
-      }
-    }
-  }
-  final boundaryIdx = firstExplicitBoundary >= 0
-      ? firstExplicitBoundary
-      : firstHeuristicBoundary;
-  if (boundaryIdx < 0) {
-    return (inherited: const <ChatStep>[], own: visibleSteps);
+  if (firstHeuristicBoundary >= 0) {
+    return partitionAtBoundary(firstHeuristicBoundary);
   }
 
-  ChatStep? firstAfterBoundary;
-  ChatStep? lastBeforeBoundary;
-  for (final s in visibleSteps) {
-    if (s.index < 0) continue;
-    if (s.index < boundaryIdx) {
-      if (lastBeforeBoundary == null || s.index > lastBeforeBoundary.index) {
-        lastBeforeBoundary = s;
-      }
-    } else if (s.index > boundaryIdx) {
-      if (firstAfterBoundary == null || s.index < firstAfterBoundary.index) {
-        firstAfterBoundary = s;
-      }
-    }
-  }
-
-  // Boundary arrived AFTER the first side question when:
-  // - the first visible step after the boundary is a non-user step (agent reply), OR
-  // - nothing visible arrived after the boundary yet and the step immediately
-  //   before the boundary is a user question following earlier inherited steps.
-  final boundaryAfterFirstQuestion =
-      (firstAfterBoundary != null &&
-          firstAfterBoundary.kind != ChatStepKind.userInput) ||
-      (firstAfterBoundary == null &&
-          lastBeforeBoundary != null &&
-          lastBeforeBoundary.kind == ChatStepKind.userInput &&
-          visibleSteps.any(
-            (s) => s.index >= 0 && s.index < lastBeforeBoundary!.index,
-          ));
-
-  if (boundaryAfterFirstQuestion) {
-    var questionIdx = -1;
-    for (final s in visibleSteps) {
-      if (s.index >= 0 &&
-          s.index < boundaryIdx &&
-          s.kind == ChatStepKind.userInput &&
-          s.index > questionIdx) {
-        questionIdx = s.index;
-      }
-    }
-    if (questionIdx >= 0) {
-      final inherited = <ChatStep>[];
-      final own = <ChatStep>[];
-      for (final s in visibleSteps) {
-        if (s.index >= 0 && s.index < questionIdx) {
-          inherited.add(s);
-        } else {
-          own.add(s);
-        }
-      }
-      return (inherited: inherited, own: own);
-    }
-  }
-
-  final inherited = <ChatStep>[];
-  final own = <ChatStep>[];
-  for (final s in visibleSteps) {
-    if (s.index >= 0 && s.index < boundaryIdx) {
-      inherited.add(s);
-    } else {
-      own.add(s);
-    }
-  }
-  return (inherited: inherited, own: own);
+  return (inherited: const <ChatStep>[], own: visibleSteps);
 }
 
 String _resolveSideQuestionHeaderTitle(
@@ -307,6 +335,8 @@ void _insertSideQuestionToMain(
       ctrl.splitSteps,
       ctrl.splitVisibleSteps,
       forkStepCount: ctrl.sideQuestionForkStepCountFor(cid),
+      currentCascadeId: cid,
+      currentTrajectoryId: ctrl.knownTrajectoryIdFor(cid),
     ).own;
     snippetSource = _latestSplitReplySnippet(ownSteps);
   }
@@ -420,6 +450,7 @@ class _SplitHistory extends StatefulWidget {
 
 class _SplitHistoryState extends State<_SplitHistory> {
   final _scrollController = SmoothScrollController(keepScrollOffset: false);
+  List<ChatStep>? _cachedAllSteps;
   List<ChatStep>? _cachedSteps;
   bool _cachedShowInherited = false;
   int _cachedInheritedCount = 0;
@@ -522,13 +553,16 @@ class _SplitHistoryState extends State<_SplitHistory> {
       _lastHistoryCascadeId = cascadeId;
       _showInheritedContext = false;
     }
+    final allSteps = ctrl.splitSteps;
     final visible = ctrl.splitVisibleSteps;
     final isSideQuestion = ctrl.splitIsSideQuestion;
     final partitioned = isSideQuestion
         ? partitionSideQuestionSteps(
-            ctrl.splitSteps,
+            allSteps,
             visible,
             forkStepCount: ctrl.sideQuestionForkStepCountFor(cascadeId),
+            currentCascadeId: cascadeId,
+            currentTrajectoryId: ctrl.knownTrajectoryIdFor(cascadeId),
           )
         : (inherited: const <ChatStep>[], own: visible);
     final inheritedVisible = partitioned.inherited;
@@ -551,10 +585,12 @@ class _SplitHistoryState extends State<_SplitHistory> {
       }
     }
 
-    if (!identical(_cachedSteps, visible) ||
+    if (!identical(_cachedAllSteps, allSteps) ||
+        !identical(_cachedSteps, visible) ||
         _cachedShowInherited != _showInheritedContext ||
         _cachedInheritedCount != inheritedVisible.length ||
         _cachedIsSideQuestion != isSideQuestion) {
+      _cachedAllSteps = allSteps;
       _cachedSteps = visible;
       _cachedShowInherited = _showInheritedContext;
       _cachedInheritedCount = inheritedVisible.length;

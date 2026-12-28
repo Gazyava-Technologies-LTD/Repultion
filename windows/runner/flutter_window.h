@@ -48,7 +48,8 @@ class FlutterWindow : public Win32Window {
   void HideToTray();
   void ShowFromTray();
   void ShowTrayContextMenu();
-  bool ShowTrayNotification(const std::string& title, const std::string& body);
+  bool ShowTrayNotification(const std::string& title, const std::string& body,
+                            bool silent = true);
   void RequestQuitFromTray();
   void ForceDestroyWindow();
 

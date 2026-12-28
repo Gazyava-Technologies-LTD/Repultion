@@ -1,6 +1,7 @@
 export 'models/account.dart';
 export 'models/attachment.dart';
 export 'models/backend.dart';
+export 'models/background_task.dart';
 export 'models/chat.dart';
 export 'models/conversation.dart';
 export 'models/errors.dart';

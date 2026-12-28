@@ -2,6 +2,7 @@
 
 #include <flutter/method_result_functions.h>
 #include <shellapi.h>
+#include <shlobj.h>
 
 #include <climits>
 #include <cwchar>
@@ -178,8 +179,62 @@ bool FlutterWindow::OnCreate() {
             result->Error("INVALID_ARGS", "Expected non-empty body");
             return;
           }
-          const bool shown = ShowTrayNotification(title, body);
+          bool silent = true;
+          auto silent_it = args->find(flutter::EncodableValue("silent"));
+          if (silent_it != args->end()) {
+            if (const auto* b = std::get_if<bool>(&silent_it->second)) {
+              silent = *b;
+            }
+          }
+          const bool shown = ShowTrayNotification(title, body, silent);
           result->Success(flutter::EncodableValue(shown));
+        } else if (call.method_name() == "revealInFileManager") {
+          const auto* args =
+              std::get_if<flutter::EncodableMap>(call.arguments());
+          if (args == nullptr) {
+            result->Error("INVALID_ARGS", "Expected reveal map");
+            return;
+          }
+          std::string path;
+          auto path_it = args->find(flutter::EncodableValue("path"));
+          if (path_it != args->end()) {
+            if (const auto* s = std::get_if<std::string>(&path_it->second)) {
+              path = *s;
+            }
+          }
+          if (path.empty()) {
+            result->Error("INVALID_ARGS", "Expected non-empty path");
+            return;
+          }
+          bool is_directory = false;
+          auto dir_it = args->find(flutter::EncodableValue("isDirectory"));
+          if (dir_it != args->end()) {
+            if (const auto* b = std::get_if<bool>(&dir_it->second)) {
+              is_directory = *b;
+            }
+          }
+          const std::wstring wpath = Utf8ToWide(path);
+          if (wpath.empty()) {
+            result->Success(flutter::EncodableValue(false));
+            return;
+          }
+          if (is_directory) {
+            const HINSTANCE res = ShellExecuteW(
+                nullptr, L"open", wpath.c_str(), nullptr, nullptr,
+                SW_SHOWNORMAL);
+            result->Success(flutter::EncodableValue(
+                reinterpret_cast<INT_PTR>(res) > 32));
+          } else {
+            PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(wpath.c_str());
+            if (pidl == nullptr) {
+              result->Success(flutter::EncodableValue(false));
+              return;
+            }
+            const HRESULT hr =
+                SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
+            ILFree(pidl);
+            result->Success(flutter::EncodableValue(SUCCEEDED(hr)));
+          }
         } else if (call.method_name() == "quitApp") {
           ForceDestroyWindow();
           result->Success();
@@ -309,7 +364,8 @@ void FlutterWindow::ShowTrayContextMenu() {
 }
 
 bool FlutterWindow::ShowTrayNotification(const std::string& title,
-                                         const std::string& body) {
+                                         const std::string& body,
+                                         bool silent) {
   if (!GetHandle() || body.empty()) return false;
   if (!tray_icon_added_) {
     CreateTrayIcon();
@@ -320,7 +376,7 @@ bool FlutterWindow::ShowTrayNotification(const std::string& title,
   nid.hWnd = GetHandle();
   nid.uID = 1;
   nid.uFlags = NIF_INFO;
-  nid.dwInfoFlags = NIIF_INFO;
+  nid.dwInfoFlags = silent ? (NIIF_INFO | NIIF_NOSOUND) : NIIF_INFO;
   CopyTruncatedWide(nid.szInfoTitle,
                     Utf8ToWide(title.empty() ? "Repultion" : title));
   CopyTruncatedWide(nid.szInfo, Utf8ToWide(body));

@@ -550,7 +550,27 @@ Host dev@192.168.1.50 bastion.example.com:2222
         isMacOS: false,
       ),
       'explorer.exe',
-      [r'/select,C:\work\a&b.txt'],
+      ['/select,', r'C:\work\a&b.txt'],
+    );
+    _expectCommand(
+      buildRevealInFileManagerCommand(
+        r'C:\Users\dev\realness 2.3.apk',
+        isDirectory: false,
+        isWindows: true,
+        isMacOS: false,
+      ),
+      'explorer.exe',
+      ['/select,', r'C:\Users\dev\realness 2.3.apk'],
+    );
+    _expectCommand(
+      buildRevealInFileManagerCommand(
+        'file:///C:/Users/dev/realness%202.3.apk',
+        isDirectory: false,
+        isWindows: true,
+        isMacOS: false,
+      ),
+      'explorer.exe',
+      ['/select,', r'C:\Users\dev\realness 2.3.apk'],
     );
 
     expect(isSafeWslDistroName('Ubuntu-24.04'), isTrue);

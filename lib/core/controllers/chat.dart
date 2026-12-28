@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import '../agy_ffi.dart' show kLanguageServerService;
@@ -431,6 +433,7 @@ class ChatController {
     _state.genCallUsage.clear();
     _state.diffRequest++;
     _state.activeDiffs = const [];
+    _state.clearActiveBackgroundTasks();
     _state.activeOpenElsewhere = false;
     _state.openElsewhereDismissed = false;
     _state.activeContextUsage = null;
@@ -567,6 +570,7 @@ class ChatController {
     _state.genCallUsage.clear();
     _state.diffRequest++;
     _state.activeDiffs = const [];
+    _state.clearActiveBackgroundTasks();
     _state.activeOpenElsewhere = false;
     _state.openElsewhereDismissed = false;
     _state.activeContextUsage = null;
@@ -978,6 +982,7 @@ class ChatController {
   Future<void> cancelActiveCascade() async {
     final id = _state.activeCascadeId;
     if (id == null || !_session.serverStatus.isRunning) return;
+    _state.userCancelledCascadeIds.add(id);
     final context = _session.serverContext;
     try {
       await _rpc('CancelCascadeInvocation', {'cascadeId': id});
@@ -1296,6 +1301,60 @@ class ChatController {
     }
   }
 
+  static const int _maxBackgroundLogBytes = 512 * 1024;
+
+  /// Reads the latest log output for [task], preferring a local file tail
+  /// (<= 512 KB), then server `ReadFile`, then step / inline output.
+  Future<String> readBackgroundTaskOutput(BackgroundTaskItem task) async {
+    final localPath = task.localLogPath;
+    if (localPath != null && localPath.isNotEmpty) {
+      try {
+        final file = File(localPath);
+        if (file.existsSync()) {
+          final raf = file.openSync(mode: FileMode.read);
+          try {
+            final len = raf.lengthSync();
+            if (len > _maxBackgroundLogBytes) {
+              raf.setPositionSync(len - _maxBackgroundLogBytes);
+            }
+            final bytes = raf.readSync(
+              len > _maxBackgroundLogBytes ? _maxBackgroundLogBytes : len,
+            );
+            return utf8.decode(bytes, allowMalformed: true);
+          } finally {
+            raf.closeSync();
+          }
+        }
+      } catch (_) {
+        // Fall through to RPC / inline output.
+      }
+    }
+
+    final uri = task.logUri.trim();
+    if (uri.isNotEmpty && _session.serverStatus.isRunning) {
+      try {
+        final resp = await _rpc('ReadFile', {
+          'uri': uri,
+          'userInitiated': true,
+        });
+        final content = resp['content'] ?? resp['text'];
+        if (content is String && content.isNotEmpty) {
+          return content;
+        }
+      } catch (_) {
+        // Fall through to step / inline output.
+      }
+    }
+
+    if (task.stepIndex >= 0) {
+      final step = _state.activeStepsByIndex[task.stepIndex];
+      if (step != null && step.codeOrOutput.isNotEmpty) {
+        return step.codeOrOutput;
+      }
+    }
+    return task.inlineOutput;
+  }
+
   Future<void> refreshActiveDiffs() async {
     final id = _state.activeCascadeId;
     if (id == null || !_session.serverStatus.isRunning) return;
@@ -1343,6 +1402,11 @@ class ChatController {
     _state.activeCascadeId = null;
     _state.conversationRunStates.clear();
     _state.inferredNotFullyIdleRunIds.clear();
+    _state.userCancelledCascadeIds.clear();
+    _state.lastNotifiedCompletionStepCount.clear();
+    _state.activeTrackedNotFullyIdleIds.clear();
+    _state.seededSummaryStreamIds.clear();
+    _state.clearActiveBackgroundTasks();
     _state.loadingConversation = false;
     _state.busy = false;
     _state.sideQuestionEntries.clear();

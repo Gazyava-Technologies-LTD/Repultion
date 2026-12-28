@@ -24,6 +24,7 @@ import '../widgets/file_icon.dart';
 import '../widgets/plugin_chat_widgets.dart';
 import '../widgets/sidecar_panel.dart';
 import '../widgets/swarm_panel.dart';
+import 'inspector/background_tasks.dart';
 import 'inspector/diff_store.dart';
 import 'inspector/files.dart';
 import 'inspector/git.dart';
@@ -50,6 +51,7 @@ class InspectorPanel extends StatefulWidget {
     this.focusDiffUri,
     this.focusedSidecarId,
     this.focusedViewPath,
+    this.focusedBackgroundTaskId,
     this.focusedMcpApp,
     this.isExpandedWidth = false,
     this.onToggleExpandWidth,
@@ -57,6 +59,7 @@ class InspectorPanel extends StatefulWidget {
     this.onOpenPlugin,
     this.onOpenSideQuestion,
     this.onNewSideQuestion,
+    this.onOpenBackgroundTask,
     this.isTerminalVisible,
     this.debugComputeReviewDiff,
   });
@@ -68,6 +71,7 @@ class InspectorPanel extends StatefulWidget {
   final String? focusDiffUri;
   final String? focusedSidecarId;
   final String? focusedViewPath;
+  final String? focusedBackgroundTaskId;
   final FocusedMcpApp? focusedMcpApp;
   final bool isExpandedWidth;
   final VoidCallback? onToggleExpandWidth;
@@ -75,6 +79,7 @@ class InspectorPanel extends StatefulWidget {
   final ValueChanged<String>? onOpenPlugin;
   final ValueChanged<String>? onOpenSideQuestion;
   final VoidCallback? onNewSideQuestion;
+  final ValueChanged<String?>? onOpenBackgroundTask;
   final bool Function()? isTerminalVisible;
   @visibleForTesting
   final Future<ComputedDiff> Function(String, String)? debugComputeReviewDiff;
@@ -105,6 +110,9 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   void Function()? get onOpenPlugins => widget.onOpenPlugins;
   @override
   void Function()? get onNewSideQuestion => widget.onNewSideQuestion;
+  @override
+  void Function(String? taskId)? get onOpenBackgroundTask =>
+      widget.onOpenBackgroundTask;
   @override
   bool Function()? get isTerminalVisible => widget.isTerminalVisible;
   @override
@@ -462,13 +470,8 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
         );
       }
     } else if (action == 'reveal') {
-      final cmd = buildRevealInFileManagerCommand(
-        fsPath,
-        isDirectory: entry.isDirectory,
-      );
-      if (cmd == null) return;
       try {
-        await startDetachedProcess(cmd.executable, cmd.arguments);
+        await revealPathInFileManager(fsPath, isDirectory: entry.isDirectory);
       } catch (e) {
         reportCaughtError('REVEAL_FILE', e);
       }
@@ -583,6 +586,10 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
                     this,
                     terminalViewRevision,
                   ),
+                  InspectorTab.backgroundTasks => InspectorBackgroundTasksTab(
+                    controller: ctrl,
+                    focusedTaskId: widget.focusedBackgroundTaskId,
+                  ),
                   InspectorTab.sidecars => NativeSidecarsPanel(
                     controller: ctrl,
                     focusedSidecarId: widget.focusedSidecarId,
@@ -684,6 +691,10 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       InspectorTab.diffs => (Icons.difference_outlined, context.tr('Review')),
       InspectorTab.git => (Icons.commit_rounded, 'Git'),
       InspectorTab.terminal => (Icons.terminal_rounded, context.tr('Terminal')),
+      InspectorTab.backgroundTasks => (
+        Icons.terminal_rounded,
+        context.tr('Background Task Output'),
+      ),
       InspectorTab.sidecars => (Icons.devices_other_rounded, context.tr('Sidecars')),
     };
 

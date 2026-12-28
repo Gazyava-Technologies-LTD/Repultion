@@ -124,6 +124,8 @@ class _FakeShellNavigation with ShellNavigation {
   @override
   void openInspectorTab(InspectorTab tab) {}
   @override
+  void openBackgroundTask(String? taskId) {}
+  @override
   void openReviewForFile(String uri) {}
   @override
   void openCustomization(String dirOrId) {}
@@ -430,15 +432,22 @@ void main() {
     expect(find.text('Archived Chat'), findsNothing);
     expect(find.text('Subagent Chat'), findsNothing);
     expect(find.text('Internal Chat'), findsNothing);
-    expect(find.text('Chat 14'), findsOneWidget);
-    expect(find.text('Chat 15'), findsNothing);
-    expect(find.text('Show 3 more'), findsOneWidget);
+    expect(find.text('Chat 4'), findsOneWidget);
+    expect(find.text('Chat 5'), findsNothing);
+    expect(find.text('Show 13 more'), findsOneWidget);
 
-    await tester.tap(find.text('Show 3 more'));
+    await tester.tap(find.text('Show 13 more'));
     await tester.pumpAndSettle();
 
     expect(find.text('Chat 17'), findsOneWidget);
-    expect(find.text('Show 3 more'), findsNothing);
+    expect(find.text('Show 13 more'), findsNothing);
+    expect(find.text('Show less'), findsOneWidget);
+
+    await tester.tap(find.text('Show less'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Chat 5'), findsNothing);
+    expect(find.text('Show 13 more'), findsOneWidget);
   });
 
   testWidgets('palette hides archived and internal items and keeps a file quota', (

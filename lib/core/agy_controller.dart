@@ -58,6 +58,7 @@ export 'services/desktop.dart'
         buildExternalUrlFallbackCommand,
         buildExternalFileOpenCommand,
         buildRevealInFileManagerCommand,
+        revealPathInFileManager,
         isSafeWslDistroName,
         buildWslTerminalCommand,
         kExecutableFileExtensions,
@@ -833,6 +834,7 @@ class AgyController extends ControllerNotifications
     reportCaught: _reportCaught,
     readActiveConversationSummary: () => activeConversationSummary,
     notify: _notify,
+    desktop: desktopService,
   );
 
   @override

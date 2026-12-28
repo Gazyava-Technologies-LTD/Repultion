@@ -139,14 +139,20 @@ class AccountQuotaRings extends StatelessWidget {
         context.tr('{0} · No data', [title])
       else
         context.tr('{0} · {1} left{2}', [title, value, primaryQualifier]),
-      for (final limit in orderedLimits)
-        [
+      for (final limit in orderedLimits) ...() {
+        final header = [
           if (limit.group.trim().isNotEmpty) limit.group.trim(),
           if (limits.length > 1)
             context.tr('{0} left', [_percent(limit.bucket.remainingFraction)]),
-          if (limit.bucket.resetTime != null)
-            limit.bucket.resetCombinedLabel(context.uiLanguage),
-        ].join(' · '),
+        ].join(' · ');
+        final reset = limit.bucket.resetTime != null
+            ? limit.bucket.resetCombinedLabel(context.uiLanguage)
+            : '';
+        return [
+          if (header.isNotEmpty) header,
+          if (reset.isNotEmpty) (header.isNotEmpty ? '  $reset' : reset),
+        ];
+      }(),
       if (snapshot == null && !selected)
         context.tr('Click Refresh or switch to this account to check its limits.'),
       if (updated != null)

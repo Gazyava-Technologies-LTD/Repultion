@@ -482,6 +482,33 @@ impl AgyService {
         self.voice_mode.set_playback_speed(&self.events, speed)
     }
 
+    pub fn play_notification_sound(&self, kind: &str, volume: f64) -> bool {
+        let data_dir = resolve_data_dir(lock_or_recover(&self.data_dir).as_deref());
+        let (base_url, running_bin) = {
+            let s = lock_or_recover(&self.server);
+            (
+                s.status.base_url.clone(),
+                s.status.binary_path.as_deref().map(PathBuf::from),
+            )
+        };
+        let binary_path = running_bin
+            .or_else(|| {
+                lock_or_recover(&self.settings)
+                    .language_server_path
+                    .as_deref()
+                    .map(PathBuf::from)
+            })
+            .or_else(|| self.discover_binary().map(PathBuf::from));
+        crate::sound::play_notification_sound_async(
+            kind.to_string(),
+            volume,
+            data_dir,
+            base_url,
+            binary_path,
+            self.rt.handle().clone(),
+        )
+    }
+
     /// Non-blocking snapshot used by the native UI-freeze watchdog.
     /// Uses `try_lock` everywhere so a mutex deadlock is reported instead of hanging the watchdog.
     pub fn diagnostic_snapshot(&self) -> String {

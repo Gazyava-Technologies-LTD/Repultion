@@ -34,12 +34,16 @@ class ChatComposer extends StatefulWidget {
     required this.onOpenPlugins,
     required this.onSend,
     this.onOpenSettings,
+    this.onOpenBackgroundTask,
+    this.hasInlineRunningTaskLink = false,
   });
 
   final AgyController controller;
   final bool isEmptyDraft;
   final VoidCallback onOpenPlugins;
   final VoidCallback? onOpenSettings;
+  final ValueChanged<String?>? onOpenBackgroundTask;
+  final bool hasInlineRunningTaskLink;
   final Future<void> Function(String, List<PendingAttachment>) onSend;
 
   @override
@@ -1337,40 +1341,13 @@ class ChatComposerState extends State<ChatComposer> {
         McpSignInPrompts(controller: ctrl),
         for (final message in ctrl.queuedMessages)
           buildQueuedMessage(context, ctrl, message),
-        if (ctrl.activeIsRunning)
-          Padding(
-            padding: const EdgeInsets.only(left: 10, bottom: 8),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                const AgyExpressiveLoadingIndicator(
-                  key: ValueKey('composer_working_indicator'),
-                  size: 22,
-                  contained: true,
-                ),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: Text(
-                    ctrl.activeExecutionStatus.isNotEmpty
-                        ? ctrl.activeExecutionStatus
-                        : (!ctrl.activeGenerating &&
-                              ctrl.activeBackgroundTaskCount > 0)
-                        ? context.tr(ctrl.activeBackgroundTaskCount == 1 ? '{0} task running' : '{0} tasks running', [ctrl.activeBackgroundTaskCount])
-                        : (!ctrl.activeGenerating &&
-                              ctrl.activeHasRunningSubagents)
-                        ? context.tr('Subagent running…')
-                        : context.tr('Working…'),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
+        if (ctrl.activeIsRunning &&
+            (ctrl.activeGenerating ||
+                ctrl.activeExecutionStatus.isNotEmpty ||
+                ctrl.activeHasRunningSubagents ||
+                (ctrl.activeBackgroundTaskCount > 0 &&
+                    !widget.hasInlineRunningTaskLink)))
+          _buildComposerStatusStrip(context, ctrl),
         ComposerVoiceModeBar(controller: ctrl),
         ComposerVoiceStrip(
           controller: ctrl,
@@ -1410,6 +1387,74 @@ class ChatComposerState extends State<ChatComposer> {
           ),
       ],
     );
+  }
+
+  Widget _buildComposerStatusStrip(BuildContext context, AgyController ctrl) {
+    final scheme = Theme.of(context).colorScheme;
+    final onlyBgTasks =
+        !ctrl.activeGenerating &&
+        ctrl.activeExecutionStatus.isEmpty &&
+        ctrl.activeBackgroundTaskCount > 0;
+    final statusText = ctrl.activeExecutionStatus.isNotEmpty
+        ? ctrl.activeExecutionStatus
+        : (!ctrl.activeGenerating && ctrl.activeBackgroundTaskCount > 0)
+        ? context.tr(
+            ctrl.activeBackgroundTaskCount == 1
+                ? '{0} task running'
+                : '{0} tasks running',
+            [ctrl.activeBackgroundTaskCount],
+          )
+        : (!ctrl.activeGenerating && ctrl.activeHasRunningSubagents)
+        ? context.tr('Subagent running…')
+        : context.tr('Working…');
+
+    final row = Padding(
+      padding: const EdgeInsets.only(left: 10, bottom: 8, right: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (onlyBgTasks)
+            AgyFourDotSpinner(
+              key: const ValueKey('composer_bg_task_spinner'),
+              size: 14,
+              color: scheme.primary,
+            )
+          else
+            const AgyExpressiveLoadingIndicator(
+              key: ValueKey('composer_working_indicator'),
+              size: 22,
+              contained: true,
+            ),
+          const SizedBox(width: 9),
+          Flexible(
+            child: Text(
+              statusText,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (onlyBgTasks && widget.onOpenBackgroundTask != null) {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => widget.onOpenBackgroundTask?.call(
+            ctrl.activeRunningBackgroundTasks.firstOrNull?.id,
+          ),
+          child: row,
+        ),
+      );
+    }
+    return row;
   }
 
   Widget _buildComposerCard(
@@ -1767,10 +1812,11 @@ class ChatComposerState extends State<ChatComposer> {
                         child: Image.memory(
                           bytes,
                           fit: BoxFit.contain,
+                          filterQuality: FilterQuality.medium,
                           cacheWidth: boundedImageCachePxForDpr(
-                            1920,
+                            2560,
                             MediaQuery.devicePixelRatioOf(dialogCtx),
-                            maxPx: 2560,
+                            maxPx: 4096,
                           ),
                           errorBuilder: (_, _, _) => Column(
                             mainAxisSize: MainAxisSize.min,

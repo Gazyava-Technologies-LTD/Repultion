@@ -7,11 +7,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
-import '../../theme.dart' show kCodeFontFamily;
 import '../../widgets/agy_animated_size.dart';
 import '../../widgets/chat_step_card.dart' show ElapsedDurationLabel;
 import '../../widgets/code_syntax.dart';
-import '../../widgets/dialog_lifecycle.dart';
 import '../../widgets/file_icon.dart';
 
 import 'diff_store.dart';
@@ -97,6 +95,7 @@ class OverviewFloatingOverlay extends StatefulWidget {
     this.onOpenPlugins,
     this.onOpenSideQuestion,
     this.onNewSideQuestion,
+    this.onOpenBackgroundTask,
   });
 
   final AgyController controller;
@@ -105,6 +104,7 @@ class OverviewFloatingOverlay extends StatefulWidget {
   final VoidCallback? onOpenPlugins;
   final ValueChanged<String>? onOpenSideQuestion;
   final VoidCallback? onNewSideQuestion;
+  final ValueChanged<String?>? onOpenBackgroundTask;
 
   @override
   State<OverviewFloatingOverlay> createState() =>
@@ -154,6 +154,9 @@ class _OverviewFloatingOverlayState extends State<OverviewFloatingOverlay>
   void Function(String)? get onOpenSideQuestion => widget.onOpenSideQuestion;
   @override
   void Function()? get onNewSideQuestion => widget.onNewSideQuestion;
+  @override
+  void Function(String? taskId)? get onOpenBackgroundTask =>
+      widget.onOpenBackgroundTask;
 
   @override
   void updatePanel(VoidCallback update) {
@@ -333,16 +336,17 @@ class InspectorOverviewTab extends StatelessWidget {
       }
     }
 
-    // Collect Background Tasks (all runCommand steps with a toolSummary or running).
-    final bgTasks = steps
-        .where(
-          (s) =>
-              s.kind == ChatStepKind.runCommand &&
-              (s.isRunning || (s.title.isNotEmpty && s.title != 'Run Command')),
-        )
-        .toList()
-        .reversed
-        .toList();
+    // Collect Background Tasks (live background tasks merged with recorded steps).
+    final liveBgTasks = ctrl.activeBackgroundTasks;
+    final bgTasks = liveBgTasks.isNotEmpty
+        ? liveBgTasks
+        : [
+            for (final s in steps.reversed)
+              if (s.kind == ChatStepKind.runCommand &&
+                  (s.isRunning ||
+                      (s.title.isNotEmpty && s.title != 'Run Command')))
+                BackgroundTaskItem.fromStep(s),
+          ];
 
     // Collect /goal turns in this conversation.
     final goals = <({int stepIndex, String title, bool active})>[];
@@ -1009,7 +1013,7 @@ class InspectorOverviewTab extends StatelessWidget {
 
   Widget _tasksAndGoals(
     BuildContext context,
-    List<ChatStep> bgTasks,
+    List<BackgroundTaskItem> bgTasks,
     List<({int stepIndex, String title, bool active})> goals,
     List<ChatStep> artifacts,
   ) {
@@ -1036,7 +1040,10 @@ class InspectorOverviewTab extends StatelessWidget {
     );
   }
 
-  List<Widget> _backgroundTasks(BuildContext context, List<ChatStep> bgTasks) {
+  List<Widget> _backgroundTasks(
+    BuildContext context,
+    List<BackgroundTaskItem> bgTasks,
+  ) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final limit = state.bgTasksShowAll ? bgTasks.length : 15;
@@ -1075,34 +1082,14 @@ class InspectorOverviewTab extends StatelessWidget {
                             InkWell(
                               borderRadius: BorderRadius.circular(8),
                               onTap: () {
-                                showManagedDialog<void>(
-                                  context: context,
-                                  builder: (dCtx) => AlertDialog(
-                                    title: Text(task.title),
-                                    content: SizedBox(
-                                      width: 520,
-                                      height: 320,
-                                      child: SingleChildScrollView(
-                                        child: SelectableText(
-                                          task.codeOrOutput.isNotEmpty
-                                              ? task.codeOrOutput
-                                              : task.text,
-                                          style: const TextStyle(
-                                            fontFamily: kCodeFontFamily,
-                                            fontSize: 12,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                    actions: [
-                                      TextButton(
-                                        onPressed: () =>
-                                            Navigator.of(dCtx).pop(),
-                                        child: Text(dCtx.tr('Close')),
-                                      ),
-                                    ],
-                                  ),
-                                );
+                                final openTask = state.onOpenBackgroundTask;
+                                if (openTask != null) {
+                                  openTask(task.id);
+                                } else {
+                                  state.onTabChanged(
+                                    InspectorTab.backgroundTasks,
+                                  );
+                                }
                               },
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(
@@ -1122,20 +1109,20 @@ class InspectorOverviewTab extends StatelessWidget {
                                       )
                                     else
                                       Icon(
-                                        Icons.terminal_rounded,
+                                        task.isTimer
+                                            ? Icons.timer_outlined
+                                            : (task.isFailed
+                                                  ? Icons.cancel_outlined
+                                                  : Icons.terminal_rounded),
                                         size: 14,
-                                        color:
-                                            task.exitCode != null &&
-                                                task.exitCode != 0
+                                        color: task.isFailed
                                             ? scheme.error
                                             : scheme.onSurfaceVariant,
                                       ),
                                     const SizedBox(width: 8),
                                     Expanded(
                                       child: Text(
-                                        task.title != 'Run Command'
-                                            ? task.title
-                                            : task.text,
+                                        task.displayTitle,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: textTheme.bodySmall?.copyWith(

@@ -76,6 +76,11 @@ mixin ChatApi {
     return conversationState.sideQuestionForkStepCounts[cascadeId];
   }
 
+  String? knownTrajectoryIdFor(String? cascadeId) {
+    if (cascadeId == null || cascadeId.isEmpty) return null;
+    return conversationState.knownTrajectoryIdFor(cascadeId);
+  }
+
   bool isConversationActiveForFilter(ConversationSummary item) =>
       messageQueue.isConversationActiveForFilter(item);
 
@@ -107,6 +112,15 @@ mixin ChatApi {
 
   int get activeBackgroundTaskCount =>
       conversationState.activeBackgroundTaskCount;
+
+  List<BackgroundTaskItem> get activeBackgroundTasks =>
+      conversationState.activeBackgroundTasks;
+
+  List<BackgroundTaskItem> get activeRunningBackgroundTasks =>
+      conversationState.activeRunningBackgroundTasks;
+
+  Future<String> readBackgroundTaskOutput(BackgroundTaskItem task) =>
+      chatController.readBackgroundTaskOutput(task);
 
   bool get activeHasRunningSubagents =>
       conversationState.activeHasRunningSubagents;

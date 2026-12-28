@@ -261,6 +261,10 @@ void main() {
       expect(message, contains(percentage));
       expect(message, contains(group.displayName));
       expect(message, contains(group.buckets[index].resetRelativeLabel));
+      expect(
+        message,
+        contains('${group.displayName}\n  ${group.buckets[index].resetAbsoluteLabel('en')}'),
+      );
     }
 
     await tester.tap(_textIn(_row(_secondary), '70%'));
