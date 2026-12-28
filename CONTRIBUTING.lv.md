@@ -8,7 +8,7 @@ Paldies par līdzdalību! Šie norādījumi attiecas uz visa projekta izmaiņām
 
 1. Izlasiet [arhitektūras pārskatu](docs/ARCHITECTURE.lv.md) un [būvēšanas pamācību](docs/DEVELOPMENT.lv.md).
 2. Krāsām un komponentiem izmantojiet `lib/ui/theme.dart` un `lib/ui/design/` (`DynamicSchemeVariant.tonalSpot`). Ievērojiet Antigravity izkārtojumu un nepārslogojiet saskarni.
-3. Nemainiet ārējos izpildfailus Antigravity instalācijas mapē. Nepievienojiet Git lokālos failus (`backend/`, `language_server*`). Vienīgais pašreizējais izņēmums ir **Reģiona labojums (eksperimentāls)** failā `rust/src/region_fix.rs`. Tas atbalsta x86-64 `language_server` bināros failus sistēmā Windows (PE64) un Linux (ELF64), pirms rakstīšanas pieprasa datu mapi un saglabā rezerves kopijas ierakstus pa ceļiem failā `alpha_gate_backup.json`, nepārrakstot citu versiju rezerves kopijas. Pirms šīs darbības paplašināšanas saņemiet atsevišķu piekrišanu.
+3. Nepievienojiet Git lokālos failus (`backend/`, `language_server*`).
 
 ## Pārbaudes pirms izmaiņu pieprasījuma
 
