@@ -386,7 +386,9 @@ class ChatController {
         'CASCADE_COMMANDS_AUTO_EXECUTION_OFF',
       _ => 'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO',
     };
+    final planModel = model?.validPlanModelEnum;
     final plannerConfig = <String, dynamic>{
+      'planModel': ?planModel,
       if (model != null) 'requestedModel': model.toModelOrAliasJson(),
       'supportsLatexRendering': true,
       'conversational': {

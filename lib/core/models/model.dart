@@ -49,6 +49,21 @@ class ModelOption {
   String get familyName => familyAndVariant.$1;
   String get variantLabel => familyAndVariant.$2;
 
+  /// Valid proto `Model` enum value for `CascadePlannerConfig.planModel`, or
+  /// `null` when unspecified/absent.
+  Object? get validPlanModelEnum {
+    final v = modelEnum;
+    if (v == null) return null;
+    if (v is num) return v != 0 ? v : null;
+    final s = v.toString().trim();
+    if (s.isEmpty) return null;
+    final upper = s.toUpperCase();
+    if (upper == 'MODEL_UNSPECIFIED' || upper == '0' || upper == 'UNSPECIFIED') {
+      return null;
+    }
+    return v;
+  }
+
   Map<String, dynamic> toModelOrAliasJson() {
     if (modelEnum != null) {
       return {'model': modelEnum};
@@ -61,8 +76,8 @@ class ModelOption {
 
   factory ModelOption.fromJson(Map<String, dynamic> json, {DateTime? now}) {
     final moa = json['modelOrAlias'] as Map<String, dynamic>?;
-    final modelEnum = moa?['model'];
-    final alias = moa?['alias'];
+    final modelEnum = moa?['model'] ?? json['model'];
+    final alias = moa?['alias'] ?? json['alias'];
     final modelId = (json['modelId'] as String?)?.isNotEmpty == true
         ? json['modelId'] as String
         : (modelEnum?.toString() ?? alias?.toString() ?? json['label']?.toString() ?? '');

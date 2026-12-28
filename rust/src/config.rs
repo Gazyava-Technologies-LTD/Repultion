@@ -1,5 +1,5 @@
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -1326,6 +1326,103 @@ pub fn acquire_profile_lease(data_dir: &Path, profile_id: &str) -> io::Result<Op
     }
 }
 
+const MAX_ASAR_HEADER_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_PACKAGE_JSON_BYTES: u64 = 256 * 1024;
+
+fn parse_version_from_asar(asar_path: &Path) -> Option<String> {
+    let mut file = File::open(asar_path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    if file_len < 16 {
+        return None;
+    }
+    let mut prefix = [0u8; 16];
+    file.read_exact(&mut prefix).ok()?;
+    let header_total_size = u32::from_le_bytes(prefix[4..8].try_into().ok()?) as u64;
+    let json_len = u32::from_le_bytes(prefix[12..16].try_into().ok()?) as u64;
+    if json_len == 0
+        || json_len > MAX_ASAR_HEADER_BYTES
+        || 16u64.checked_add(json_len)? > file_len
+        || 8u64.checked_add(header_total_size)? > file_len
+    {
+        return None;
+    }
+    let mut header_bytes = vec![0u8; usize::try_from(json_len).ok()?];
+    file.read_exact(&mut header_bytes).ok()?;
+    let header: Value = serde_json::from_slice(&header_bytes).ok()?;
+    let pkg = header.get("files")?.get("package.json")?;
+    let offset = pkg
+        .get("offset")
+        .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()))?;
+    let size = pkg.get("size")?.as_u64()?;
+    if size == 0 || size > MAX_PACKAGE_JSON_BYTES {
+        return None;
+    }
+    let data_offset = 8u64.checked_add(header_total_size)?.checked_add(offset)?;
+    if data_offset.checked_add(size)? > file_len {
+        return None;
+    }
+    file.seek(SeekFrom::Start(data_offset)).ok()?;
+    let mut pkg_bytes = vec![0u8; usize::try_from(size).ok()?];
+    file.read_exact(&mut pkg_bytes).ok()?;
+    let pkg_json: Value = serde_json::from_slice(&pkg_bytes).ok()?;
+    let version = pkg_json.get("version")?.as_str()?.trim();
+    (!version.is_empty()).then(|| version.to_string())
+}
+
+fn parse_version_from_info_plist(plist_path: &Path) -> Option<String> {
+    let text = fs::read_to_string(plist_path).ok()?;
+    let key = "<key>CFBundleShortVersionString</key>";
+    let after_key = &text[text.find(key)? + key.len()..];
+    let open = "<string>";
+    let after_open = &after_key[after_key.find(open)? + open.len()..];
+    let end = after_open.find("</string>")?;
+    let version = after_open[..end].trim();
+    (!version.is_empty()).then(|| version.to_string())
+}
+
+/// Detects the Antigravity version associated with a `language_server` binary
+/// (`version.txt`, Electron `app.asar`, unpacked `app/package.json`, or macOS `Info.plist`)
+/// so `--override_ide_version` matches the actual binary being launched.
+pub fn detect_ide_version_for_binary(binary_path: &Path) -> Option<String> {
+    let bin_dir = binary_path.parent()?;
+
+    // 0. AgyClient-managed standalone backend metadata: <dir>/version.txt
+    if let Ok(raw) = fs::read_to_string(bin_dir.join("version.txt")) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+
+    if let Some(resources_dir) = bin_dir.parent() {
+        // 1. Standard Electron packaged app: <App>/resources/app.asar -> package.json
+        if let Some(version) = parse_version_from_asar(&resources_dir.join("app.asar")) {
+            return Some(version);
+        }
+
+        // 2. Unpacked Electron app: <App>/resources/app/package.json
+        if let Ok(raw) = fs::read_to_string(resources_dir.join("app").join("package.json")) {
+            if let Ok(json) = serde_json::from_str::<Value>(&raw) {
+                if let Some(version) = json.get("version").and_then(Value::as_str) {
+                    let trimmed = version.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_string());
+                    }
+                }
+            }
+        }
+
+        // 3. macOS app bundle: Antigravity.app/Contents/Info.plist
+        if let Some(contents_dir) = resources_dir.parent() {
+            if let Some(version) = parse_version_from_info_plist(&contents_dir.join("Info.plist")) {
+                return Some(version);
+            }
+        }
+    }
+
+    None
+}
+
 /// Builds the exact base CLI arguments expected by standalone `language_server`.
 pub fn build_ls_args(
     ide_version: &str,
@@ -1401,6 +1498,91 @@ mod tests {
 
         let enabled = build_ls_args_with_sidecars("2.39.0", 0, "antigravity", None, true);
         assert!(enabled.contains(&"--enable_sidecars".to_string()));
+    }
+
+    #[test]
+    fn detects_ide_version_from_version_txt_asar_package_json_and_plist() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. version.txt next to binary takes precedence.
+        let managed = dir.path().join("managed").join("2.43.1");
+        fs::create_dir_all(&managed).unwrap();
+        let managed_bin = managed.join("language_server.exe");
+        fs::write(&managed_bin, b"").unwrap();
+        fs::write(managed.join("version.txt"), "2.43.1\n").unwrap();
+        assert_eq!(
+            detect_ide_version_for_binary(&managed_bin).as_deref(),
+            Some("2.43.1")
+        );
+
+        // 2. Electron app.asar in parent resources dir.
+        let electron_res = dir.path().join("electron").join("resources");
+        let electron_bin = electron_res.join("bin").join("language_server.exe");
+        fs::create_dir_all(electron_bin.parent().unwrap()).unwrap();
+        fs::write(&electron_bin, b"").unwrap();
+        let pkg = br#"{"name":"antigravity","version":"2.44.0"}"#;
+        let header_json = format!(
+            r#"{{"files":{{"package.json":{{"size":{},"offset":"0"}}}}}}"#,
+            pkg.len()
+        );
+        let header_bytes = header_json.as_bytes();
+        let pad = (4 - (header_bytes.len() % 4)) % 4;
+        let string_size = header_bytes.len() as u32;
+        let object_size = string_size + pad as u32 + 4;
+        let total_size = object_size + 4;
+        let mut asar = Vec::new();
+        asar.extend_from_slice(&4u32.to_le_bytes());
+        asar.extend_from_slice(&total_size.to_le_bytes());
+        asar.extend_from_slice(&object_size.to_le_bytes());
+        asar.extend_from_slice(&string_size.to_le_bytes());
+        asar.extend_from_slice(header_bytes);
+        asar.resize(asar.len() + pad, 0);
+        asar.extend_from_slice(pkg);
+        fs::write(electron_res.join("app.asar"), &asar).unwrap();
+        assert_eq!(
+            detect_ide_version_for_binary(&electron_bin).as_deref(),
+            Some("2.44.0")
+        );
+
+        // 3. Unpacked resources/app/package.json.
+        let unpacked_res = dir.path().join("unpacked").join("resources");
+        let unpacked_bin = unpacked_res.join("bin").join("language_server");
+        fs::create_dir_all(unpacked_bin.parent().unwrap()).unwrap();
+        fs::create_dir_all(unpacked_res.join("app")).unwrap();
+        fs::write(&unpacked_bin, b"").unwrap();
+        fs::write(
+            unpacked_res.join("app").join("package.json"),
+            r#"{"version":"2.42.5"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            detect_ide_version_for_binary(&unpacked_bin).as_deref(),
+            Some("2.42.5")
+        );
+
+        // 4. macOS Info.plist fallback.
+        let mac_contents = dir.path().join("Antigravity.app").join("Contents");
+        let mac_bin = mac_contents
+            .join("Resources")
+            .join("bin")
+            .join("language_server");
+        fs::create_dir_all(mac_bin.parent().unwrap()).unwrap();
+        fs::write(&mac_bin, b"").unwrap();
+        fs::write(
+            mac_contents.join("Info.plist"),
+            "<plist><dict><key>CFBundleShortVersionString</key><string>2.45.1</string></dict></plist>",
+        )
+        .unwrap();
+        assert_eq!(
+            detect_ide_version_for_binary(&mac_bin).as_deref(),
+            Some("2.45.1")
+        );
+
+        // 5. Bare binary without version metadata returns None.
+        let bare_bin = dir.path().join("bare").join("language_server");
+        fs::create_dir_all(bare_bin.parent().unwrap()).unwrap();
+        fs::write(&bare_bin, b"").unwrap();
+        assert_eq!(detect_ide_version_for_binary(&bare_bin), None);
     }
 
     #[test]

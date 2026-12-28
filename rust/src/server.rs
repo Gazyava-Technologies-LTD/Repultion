@@ -1682,8 +1682,12 @@ where
         None
     };
 
+    let detected_ide_version = crate::config::detect_ide_version_for_binary(&binary_path);
+    let ide_version = detected_ide_version
+        .as_deref()
+        .unwrap_or(DEFAULT_IDE_VERSION);
     let args = build_ls_args_with_sidecars(
-        DEFAULT_IDE_VERSION,
+        ide_version,
         0,
         &data_dir_name,
         native_gemini_str.as_deref(),

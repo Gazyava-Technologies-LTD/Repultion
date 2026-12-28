@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import '../agy_ffi.dart';
 import '../chat/state.dart';
@@ -27,6 +28,8 @@ class StreamSubscriptions {
   final TrajectoryController _trajectory;
   final bool Function(String profileId)? _isPoolRoutePrimary;
   final _watches = <String, void Function()>{};
+  final _activeWatchSpecs =
+      <String, ({int context, String service, String method, String bodyJson})>{};
   final _streamGenerations = <String, int>{};
   int _nextStreamGeneration = 0;
   final _reconnectTimers = <String, Timer>{};
@@ -75,6 +78,7 @@ class StreamSubscriptions {
       return;
     }
     final err = event.raw['error']?.toString();
+    _activeWatchSpecs.remove(streamId);
     final custom = _customStreamListeners.remove(streamId);
     if (custom != null) {
       custom.onClose?.call(err);
@@ -218,20 +222,44 @@ class StreamSubscriptions {
     String id,
     String service,
     String method,
-    Map<String, dynamic> body,
-  ) {
+    Map<String, dynamic> body, {
+    bool force = false,
+  }) {
+    final effectiveService = _session.resolveServiceForRpc(service, method);
+    final spec = (
+      context: _session.serverContext,
+      service: effectiveService,
+      method: method,
+      bodyJson: jsonEncode(body),
+    );
+    // Avoid tearing down and restarting an already-live identical stream
+    // (which causes `wsasend: An established connection was aborted` on the
+    // language_server side when re-selecting the same chat or restoring watches).
+    if (!force &&
+        _watches.containsKey(id) &&
+        !_reconnectTimers.containsKey(id) &&
+        _activeWatchSpecs[id] == spec) {
+      return;
+    }
     _reconnectTimers.remove(id)?.cancel();
     _retryDelays.remove(id);
     void subscribe() {
       _streamGenerations[id] = ++_nextStreamGeneration;
-      final effectiveService = _session.resolveServiceForRpc(service, method);
-      _backend.startStream(id, effectiveService, method, body);
+      final resolvedService = _session.resolveServiceForRpc(service, method);
+      _activeWatchSpecs[id] = (
+        context: _session.serverContext,
+        service: resolvedService,
+        method: method,
+        bodyJson: spec.bodyJson,
+      );
+      _backend.startStream(id, resolvedService, method, body);
     }
 
     _watches[id] = subscribe;
     try {
       subscribe();
     } catch (error) {
+      _activeWatchSpecs.remove(id);
       _appendLog('[stream] $id failed: $error');
       _retryWatch(id);
     }
@@ -256,6 +284,7 @@ class StreamSubscriptions {
     _reconnectTimers.remove(id)?.cancel();
     _retryDelays.remove(id);
     _watches.remove(id);
+    _activeWatchSpecs.remove(id);
     _backend.stopStream(id);
   }
 
@@ -269,6 +298,7 @@ class StreamSubscriptions {
     _reconnectTimers.clear();
     _retryDelays.clear();
     _watches.clear();
+    _activeWatchSpecs.clear();
   }
 
   void _retryWatch(String id) {

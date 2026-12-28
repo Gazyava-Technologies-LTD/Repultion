@@ -1056,7 +1056,13 @@ class PluginController {
   }) async {
     if (_session.disposed || !_session.serverStatus.isRunning) return;
     final model = _readSelectedModelOption();
-    if (model == null) {
+    final hasModelSpecifier =
+        model != null &&
+        !model.disabled &&
+        (model.validPlanModelEnum != null ||
+            model.alias != null ||
+            model.id.trim().isNotEmpty);
+    if (!hasModelSpecifier) {
       if (clearOnError) {
         _slashCommandsRequest++;
         _inFlightSlashConfigKey = null;
