@@ -1,6 +1,6 @@
 use crate::config::{
     apply_prevent_sleep, discover_language_server_binary_in, load_settings,
-    load_settings_recovering, save_settings, ClientSettings,
+    load_settings_recovering, resolve_data_dir, save_settings, ClientSettings,
 };
 use crate::connect::MAX_CONNECT_FRAME_BYTES;
 use crate::error::{CoreError, CoreResult};
@@ -370,11 +370,15 @@ impl AgyService {
     pub fn get_alpha_gate_status(&self) -> crate::region_fix::AlphaGateStatus {
         let settings = self.get_settings();
         let data_dir = lock_or_recover(&self.data_dir).clone();
+        let resolved_data_dir = resolve_data_dir(data_dir.as_deref());
         let binary = discover_language_server_binary_in(
             settings.language_server_path.as_deref(),
             settings.managed_backends_dir.as_deref(),
         );
-        crate::region_fix::inspect_alpha_gate_status(binary.as_deref(), data_dir.as_deref())
+        crate::region_fix::inspect_alpha_gate_status(
+            binary.as_deref(),
+            Some(resolved_data_dir.as_path()),
+        )
     }
 
     pub fn voice_status(&self) -> crate::voice::VoiceStatus {
