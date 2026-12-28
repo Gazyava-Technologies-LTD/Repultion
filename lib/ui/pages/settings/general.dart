@@ -746,23 +746,11 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
       subtitle: matchedPreset != null
           ? '${context.tr('Assistant voice used in two-way Voice mode sessions.')} · ${context.tr(matchedPreset.tone)}'
           : context.tr('Assistant voice used in two-way Voice mode sessions.'),
-      action: Row(
-        mainAxisSize: MainAxisSize.min,
+      action: Wrap(
+        spacing: 4,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          if (canPreview)
-            Tooltip(
-              message: context.tr('Preview voice'),
-              child: IconButton(
-                key: const ValueKey('voice_preset_preview_button'),
-                visualDensity: VisualDensity.compact,
-                onPressed: () => ctrl.previewVoicePreset(current),
-                icon: Icon(
-                  Icons.volume_up_outlined,
-                  size: 18,
-                  color: scheme.primary,
-                ),
-              ),
-            ),
           _buildMenuButton<String>(
             context,
             label: label,
@@ -811,6 +799,20 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
                 ),
             ],
           ),
+          if (canPreview)
+            Tooltip(
+              message: context.tr('Preview voice'),
+              child: IconButton(
+                key: const ValueKey('voice_preset_preview_button'),
+                visualDensity: VisualDensity.compact,
+                onPressed: () => ctrl.previewVoicePreset(current),
+                icon: Icon(
+                  Icons.volume_up_outlined,
+                  size: 18,
+                  color: scheme.primary,
+                ),
+              ),
+            ),
         ],
       ),
     );

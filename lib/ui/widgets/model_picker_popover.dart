@@ -33,6 +33,7 @@ class ModelPickerButton extends StatefulWidget {
     this.lockedModelLabel,
     this.orchestratorExecutor,
     this.onSelectOrchestratorExecutor,
+    this.showBestOfNToggle = false,
     this.bestOfNEnabled = false,
     this.bestOfNModels = const [],
     this.onToggleBestOfN,
@@ -55,6 +56,7 @@ class ModelPickerButton extends StatefulWidget {
   final String? lockedModelLabel;
   final ModelOption? orchestratorExecutor;
   final ValueChanged<ModelOption?>? onSelectOrchestratorExecutor;
+  final bool showBestOfNToggle;
   final bool bestOfNEnabled;
   final List<ModelOption> bestOfNModels;
   final ValueChanged<bool>? onToggleBestOfN;
@@ -517,7 +519,8 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (widget.onToggleBestOfN != null &&
+                  if ((widget.showBestOfNToggle || widget.bestOfNEnabled) &&
+                      widget.onToggleBestOfN != null &&
                       widget.models.where((m) => !m.disabled).length >= 2) ...[
                     _buildBestOfNToggleRow(context),
                     Divider(

@@ -235,6 +235,7 @@ void main() {
                 models: models,
                 selected: models.first,
                 quotaGroups: const [],
+                showBestOfNToggle: true,
                 bestOfNEnabled: bestOfN,
                 bestOfNModels: picked,
                 onToggleBestOfN: (v) => setState(() => bestOfN = v),
@@ -266,5 +267,34 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('best_of_n_toggle')), findsOneWidget);
     expect(picked, hasLength(1));
+
+    // By default (showBestOfNToggle=false, bestOfNEnabled=false), the Best of N
+    // toggle stays hidden inside the picker just like official Antigravity 2.0.
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAgyTheme(
+          seedColor: Colors.blue,
+          brightness: Brightness.dark,
+        ),
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomLeft,
+            child: ModelPickerButton(
+              models: models,
+              selected: models.first,
+              quotaGroups: const [],
+              bestOfNEnabled: false,
+              bestOfNModels: picked,
+              onToggleBestOfN: (_) {},
+              onToggleBestOfNModel: (_) {},
+              onSelected: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Model Alpha'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('best_of_n_toggle')), findsNothing);
   });
 }
