@@ -725,26 +725,92 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
     ClientSettings settings,
   ) {
     final current = settings.voiceModeVoice;
-    final label =
-        kVoiceModeVoices
-            .where((entry) => entry.$1 == current)
-            .map((entry) => entry.$2)
-            .firstOrNull ??
-        current;
+    final currentLower = current.trim().toLowerCase();
+    final matchedPreset = kVoiceModePresets
+        .where(
+          (p) =>
+              p.name.toLowerCase() ==
+              (currentLower.isEmpty ? 'fola' : currentLower),
+        )
+        .firstOrNull;
+    final label = current.trim().isEmpty
+        ? context.tr('Default (Fola)')
+        : (matchedPreset?.name ?? current);
+    final canPreview = isOfficialVoicePreset(current);
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+
     return settingTile(
       context,
       title: context.tr('Voice mode voice'),
-      subtitle: context.tr('Assistant voice used in two-way Voice mode sessions.'),
-      action: _buildMenuButton<String>(
-        context,
-        label: label,
-        initialValue: current,
-        onSelected: (v) => ctrl.updateClientSettings(
-          ctrl.settings.copyWith(voiceModeVoice: v),
-        ),
-        items: [
-          for (final entry in kVoiceModeVoices)
-            PopupMenuItem<String>(value: entry.$1, child: Text(entry.$2)),
+      subtitle: matchedPreset != null
+          ? '${context.tr('Assistant voice used in two-way Voice mode sessions.')} · ${context.tr(matchedPreset.tone)}'
+          : context.tr('Assistant voice used in two-way Voice mode sessions.'),
+      action: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (canPreview)
+            Tooltip(
+              message: context.tr('Preview voice'),
+              child: IconButton(
+                key: const ValueKey('voice_preset_preview_button'),
+                visualDensity: VisualDensity.compact,
+                onPressed: () => ctrl.previewVoicePreset(current),
+                icon: Icon(
+                  Icons.volume_up_outlined,
+                  size: 18,
+                  color: scheme.primary,
+                ),
+              ),
+            ),
+          _buildMenuButton<String>(
+            context,
+            label: label,
+            initialValue: current,
+            onSelected: (v) {
+              ctrl.updateClientSettings(
+                ctrl.settings.copyWith(voiceModeVoice: v),
+              );
+              if (isOfficialVoicePreset(v)) {
+                ctrl.previewVoicePreset(v);
+              }
+            },
+            items: [
+              PopupMenuItem<String>(
+                value: '',
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(context.tr('Default (Fola)')),
+                    Text(
+                      context.tr('Clear and friendly'),
+                      style: textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              for (final preset in kVoiceModePresets)
+                PopupMenuItem<String>(
+                  value: preset.name,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(preset.name),
+                      Text(
+                        context.tr(preset.tone),
+                        style: textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
         ],
       ),
     );

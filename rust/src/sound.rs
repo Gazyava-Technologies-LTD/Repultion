@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,19 +9,39 @@ const MIN_VALID_SOUND_BYTES: usize = 1024;
 const SOUND_COOLDOWN_MS: u64 = 2000;
 const MAX_ZIP_SEARCH_AFTER_NAME: usize = 16 * 1024 * 1024;
 
+const OFFICIAL_VOICE_PRESETS: &[&str] = &[
+    "arlo", "cleo", "finn", "fola", "gero", "lora", "neno", "olin", "tari",
+];
+
 static LAST_PLAY_EPOCH_MS: AtomicU64 = AtomicU64::new(0);
 #[cfg(target_os = "windows")]
 static MCI_ALIAS_SEQ: AtomicU64 = AtomicU64::new(1);
 static TMP_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// Maps a logical notification sound kind to the filename embedded in
-/// Antigravity's `language_server` UI bundle.
-pub fn sound_filename_for_kind(kind: &str) -> Option<&'static str> {
+/// Maps a logical notification sound kind or voice preview (`voice:<name>:<1..3>`)
+/// to the relative entry path embedded in Antigravity's `language_server` UI bundle.
+pub fn sound_filename_for_kind(kind: &str) -> Option<Cow<'static, str>> {
     match kind {
-        "cascadeDone" => Some("antigravityCascadeDone.mp3"),
-        "actionRequired" => Some("antigravityActionRequired.mp3"),
-        _ => None,
+        "cascadeDone" => Some(Cow::Borrowed("antigravityCascadeDone.mp3")),
+        "actionRequired" => Some(Cow::Borrowed("antigravityActionRequired.mp3")),
+        _ => {
+            let rest = kind.strip_prefix("voice:")?;
+            let (raw_name, raw_idx) = rest.split_once(':')?;
+            let name = raw_name.trim().to_ascii_lowercase();
+            if !OFFICIAL_VOICE_PRESETS.contains(&name.as_str()) {
+                return None;
+            }
+            let sample: u8 = raw_idx.trim().parse().ok()?;
+            if !(1..=3).contains(&sample) {
+                return None;
+            }
+            Some(Cow::Owned(format!("voices/{name}_{sample}.mp3")))
+        }
     }
+}
+
+fn is_voice_preview_kind(kind: &str) -> bool {
+    kind.starts_with("voice:")
 }
 
 /// Checks whether bytes look like a valid MP3 stream (ID3v2 header or MPEG frame sync).
@@ -236,7 +257,7 @@ pub fn resolve_sound_file(
     rt_handle: Option<&tokio::runtime::Handle>,
 ) -> Option<PathBuf> {
     let filename = sound_filename_for_kind(kind)?;
-    let cached = cache_path_for(data_dir, filename);
+    let cached = cache_path_for(data_dir, &filename);
     if let Ok(meta) = fs::metadata(&cached) {
         if meta.is_file() && meta.len() >= MIN_VALID_SOUND_BYTES as u64 {
             if let Ok(head) = fs::read(&cached) {
@@ -250,7 +271,7 @@ pub fn resolve_sound_file(
     if let Some(bin) = binary_path {
         if bin.is_file() {
             if let Ok(data) = fs::read(bin) {
-                if let Some(bytes) = extract_embedded_zip_entry(&data, filename) {
+                if let Some(bytes) = extract_embedded_zip_entry(&data, &filename) {
                     if bytes.len() >= MIN_VALID_SOUND_BYTES && is_valid_mp3_bytes(&bytes) {
                         return write_cache_atomic(&cached, &bytes);
                     }
@@ -260,7 +281,7 @@ pub fn resolve_sound_file(
     }
 
     if let (Some(url), Some(handle)) = (base_url, rt_handle) {
-        if let Some(bytes) = fetch_sound_from_http(url, filename, handle) {
+        if let Some(bytes) = fetch_sound_from_http(url, &filename, handle) {
             if bytes.len() >= MIN_VALID_SOUND_BYTES && is_valid_mp3_bytes(&bytes) {
                 return write_cache_atomic(&cached, &bytes);
             }
@@ -361,7 +382,7 @@ pub fn play_notification_sound_async(
     if volume <= 0.0 || !volume.is_finite() {
         return false;
     }
-    if !try_acquire_cooldown() {
+    if !is_voice_preview_kind(&kind) && !try_acquire_cooldown() {
         return false;
     }
     let spawned = std::thread::Builder::new()
@@ -496,5 +517,27 @@ mod tests {
         assert!(resolve_sound_file("unknownKind", tmp.path(), None, Some(&fake_bin), None).is_none());
         assert!(!is_valid_mp3_bytes(b"NOT_MP3"));
         assert!(is_valid_mp3_bytes(&[0xFF, 0xFB, 0x90, 0x64]));
+    }
+
+    #[test]
+    fn resolves_official_voice_preset_preview_and_rejects_invalid_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut mp3 = b"ID3\x04\x00\x00\x00\x00\x00\x00".to_vec();
+        mp3.resize(1600, 0x33);
+        let zip = build_synthetic_zip(&[("voices/arlo_2.mp3", &mp3, 8)]);
+        let fake_bin = tmp.path().join("language_server.exe");
+        fs::write(&fake_bin, &zip).unwrap();
+
+        let resolved =
+            resolve_sound_file("voice:Arlo:2", tmp.path(), None, Some(&fake_bin), None)
+                .expect("should extract and cache voice preview");
+        assert!(resolved.ends_with(Path::new("voices").join("arlo_2.mp3")));
+        assert_eq!(fs::read(&resolved).unwrap(), mp3);
+
+        // Reject traversal, out-of-range sample index, and unknown voices.
+        assert!(sound_filename_for_kind("voice:../evil:1").is_none());
+        assert!(sound_filename_for_kind("voice:arlo:0").is_none());
+        assert!(sound_filename_for_kind("voice:arlo:4").is_none());
+        assert!(sound_filename_for_kind("voice:unknown:1").is_none());
     }
 }

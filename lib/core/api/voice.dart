@@ -73,5 +73,8 @@ mixin VoiceApi {
 
   void cycleVoiceModeSpeed() => voiceController.cycleVoiceModeSpeed();
 
+  bool previewVoicePreset(String voiceName) =>
+      voiceController.previewVoicePreset(voiceName);
+
   void dismissVoiceModeError() => voiceController.dismissVoiceModeError();
 }

@@ -596,4 +596,41 @@ void main() {
       expect(ctrl.getDraftText('conv-2'), '');
     },
   );
+
+  test('previewVoicePreset cycles through samples 1..3 and rejects unknown voices', () async {
+    final backend = _SoundRecordingBackend();
+    final ctrl = _VoiceTestController(backend);
+    addTearDown(ctrl.dispose);
+    await ctrl.initialize();
+
+    expect(ctrl.previewVoicePreset(''), isTrue);
+    expect(ctrl.previewVoicePreset('Fola'), isTrue);
+    expect(ctrl.previewVoicePreset('fola'), isTrue);
+    expect(ctrl.previewVoicePreset('Fola'), isTrue);
+    expect(ctrl.previewVoicePreset('Arlo'), isTrue);
+    expect(ctrl.previewVoicePreset('UnknownVoice'), isFalse);
+
+    expect(
+      backend.playedKinds,
+      [
+        'voice:fola:1',
+        'voice:fola:2',
+        'voice:fola:3',
+        'voice:fola:1',
+        'voice:arlo:1',
+      ],
+    );
+  });
+}
+
+class _SoundRecordingBackend extends FakeNativeBackend {
+  _SoundRecordingBackend() : super(serverState: 'running');
+
+  final List<String> playedKinds = [];
+
+  @override
+  bool playNotificationSound(String kind, {double volume = 1.0}) {
+    playedKinds.add(kind);
+    return true;
+  }
 }

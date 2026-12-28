@@ -660,6 +660,27 @@ class VoiceController {
     setVoiceModeSpeed(kVoiceModeSpeeds[nextIndex]);
   }
 
+  final Map<String, int> _voicePreviewCounters = {};
+
+  /// Plays one of the 3 official Antigravity 2.0 voice preview samples
+  /// (`voices/<name>_<1..3>.mp3`) embedded in `language_server`, cycling
+  /// through samples 1 -> 2 -> 3 on consecutive clicks.
+  bool previewVoicePreset(String voiceName) {
+    final trimmed = voiceName.trim();
+    final effective = trimmed.isEmpty ? 'Fola' : trimmed;
+    final lower = effective.toLowerCase();
+    if (!kVoiceModePresets.any((p) => p.name.toLowerCase() == lower)) {
+      return false;
+    }
+    final count = _voicePreviewCounters[lower] ?? 0;
+    final sample = (count % 3) + 1;
+    _voicePreviewCounters[lower] = count + 1;
+    return _backend.playNotificationSound(
+      'voice:$lower:$sample',
+      volume: 0.9,
+    );
+  }
+
   void dismissVoiceModeError() {
     if (voiceModeTransientError == null && voiceModeState.error == null) return;
     voiceModeTransientError = null;
