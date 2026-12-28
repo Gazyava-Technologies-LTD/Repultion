@@ -576,11 +576,9 @@ fn play_voice_preview_cancellable(
             continue;
         };
         let started = Instant::now();
-        let mut succeeded = false;
-        loop {
+        let succeeded = loop {
             if let Ok(Some(status)) = child.try_wait() {
-                succeeded = status.success();
-                break;
+                break status.success();
             }
             if started.elapsed() >= MAX_VOICE_PREVIEW_DURATION
                 || wait_cancelled(VOICE_PREVIEW_POLL_INTERVAL)
@@ -589,7 +587,7 @@ fn play_voice_preview_cancellable(
                 let _ = child.wait();
                 return;
             }
-        }
+        };
         if succeeded {
             break;
         }
