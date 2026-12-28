@@ -173,6 +173,9 @@ const latvian = <String, String>{
   'Attach workspace': 'Pievienot darbvietu',
   'Attachment exceeds 15 MB limit': 'Pielikums pārsniedz 15 MB ierobežojumu',
   'Auto': 'Automātiska',
+  'Executor model': 'Izpildītāja modelis',
+  'Executor model for plan & execute orchestration':
+      'Izpildītāja modelis plānošanas un izpildes orķestrācijai',
   'Auto-Split': 'Automātiski sadalīt',
   'Auto-failover': 'Automātiska pārslēgšanās',
   'Auto-failover: reassigning rate-limited slices to healthy nodes…':

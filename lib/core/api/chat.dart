@@ -51,6 +51,54 @@ mixin ChatApi {
   ModelOption? modelForConversation(String? cascadeId) =>
       conversationState.modelForConversation(cascadeId);
 
+  ModelOption? get activeOrchestratorExecutor =>
+      conversationState.orchestratorExecutorFor(activeCascadeId);
+
+  ModelOption? get splitOrchestratorExecutor =>
+      conversationState.orchestratorExecutorFor(splitCascadeId);
+
+  ({String reason, String? modelLabel})? get activeModelSelectorLock =>
+      conversationState.modelSelectorLockFor(activeCascadeId);
+
+  ({String reason, String? modelLabel})? get splitModelSelectorLock =>
+      conversationState.modelSelectorLockFor(splitCascadeId);
+
+  void selectOrchestratorExecutor(
+    ModelOption? executor, {
+    bool split = false,
+  }) {
+    final cid = split ? splitCascadeId : activeCascadeId;
+    conversationState.setOrchestratorExecutor(cid, executor);
+    chatController.notifyConversationSlices(
+      split: split,
+      cascadeId: cid,
+    );
+  }
+
+  void setModelSelectorLock(
+    String? cascadeId, {
+    required String reason,
+    String? modelLabel,
+  }) {
+    conversationState.setModelSelectorLock(
+      cascadeId,
+      reason: reason,
+      modelLabel: modelLabel,
+    );
+    chatController.notifyConversationSlices(
+      split: cascadeId != null && cascadeId == splitCascadeId,
+      cascadeId: cascadeId,
+    );
+  }
+
+  void clearModelSelectorLock(String? cascadeId) {
+    conversationState.clearModelSelectorLock(cascadeId);
+    chatController.notifyConversationSlices(
+      split: cascadeId != null && cascadeId == splitCascadeId,
+      cascadeId: cascadeId,
+    );
+  }
+
   ModelOption? get splitSelectedModel => conversationState.splitSelectedModel;
 
   /// Display label of the model currently executing the active conversation's

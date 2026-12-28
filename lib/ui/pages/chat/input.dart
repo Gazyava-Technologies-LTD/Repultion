@@ -1574,6 +1574,17 @@ class ChatComposerState extends State<ChatComposer> {
                             quotaGroups: ctrl.quotaGroups,
                             planName: ctrl.authStatus.planName,
                             refreshingQuota: ctrl.refreshingQuota,
+                            modelModes: ctrl.modelModes,
+                            activeModelModeId: ctrl.activeModelModeId,
+                            onSelectModelMode: (mode) =>
+                                ctrl.selectModelMode(mode),
+                            lockReason: ctrl.activeModelSelectorLock?.reason,
+                            lockedModelLabel:
+                                ctrl.activeModelSelectorLock?.modelLabel,
+                            orchestratorExecutor:
+                                ctrl.activeOrchestratorExecutor,
+                            onSelectOrchestratorExecutor: (exec) =>
+                                ctrl.selectOrchestratorExecutor(exec),
                             emptyLabel:
                                 (ctrl.serverStatus.isRunning &&
                                     ctrl.authChecked &&

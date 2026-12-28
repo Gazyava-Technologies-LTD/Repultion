@@ -1221,6 +1221,16 @@ class _SplitComposerState extends State<_SplitComposer> {
                           quotaGroups: ctrl.quotaGroups,
                           planName: ctrl.authStatus.planName,
                           refreshingQuota: ctrl.refreshingQuota,
+                          modelModes: ctrl.modelModes,
+                          activeModelModeId: ctrl.splitModelModeId,
+                          onSelectModelMode: (mode) =>
+                              ctrl.selectModelMode(mode, split: true),
+                          lockReason: ctrl.splitModelSelectorLock?.reason,
+                          lockedModelLabel:
+                              ctrl.splitModelSelectorLock?.modelLabel,
+                          orchestratorExecutor: ctrl.splitOrchestratorExecutor,
+                          onSelectOrchestratorExecutor: (exec) => ctrl
+                              .selectOrchestratorExecutor(exec, split: true),
                           onSelected: ctrl.selectSplitModel,
                           onRefreshQuota: () {
                             ctrl.refreshQuota(forceRefresh: true);

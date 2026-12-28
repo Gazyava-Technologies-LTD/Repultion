@@ -115,6 +115,7 @@ class AccountController {
   List<ModelOption> models = const [];
   List<ModelOption> remoteModels = const [];
   List<ModelModeOption> modelModes = const [];
+  Map<String, String> deprecatedModelReplacements = const {};
   String? _remoteSelectedModelId;
 
   List<ModelOption> modelsForScope({required bool isRemote}) =>
@@ -245,7 +246,10 @@ class AccountController {
 
   ModelOption? get selectedModelOption {
     if (models.isEmpty) return null;
-    final sel = _session.settings.selectedModel;
+    final rawSel = _session.settings.selectedModel;
+    final sel = (rawSel != null && rawSel.isNotEmpty)
+        ? (deprecatedModelReplacements[rawSel] ?? rawSel)
+        : rawSel;
     if (sel != null && sel.isNotEmpty) {
       for (final m in models) {
         if ((m.id == sel || m.label == sel) && !m.disabled) return m;
@@ -941,7 +945,28 @@ class AccountController {
       modelModes = modes
           .whereType<Map<String, dynamic>>()
           .map(ModelModeOption.fromJson)
+          .where((m) => m.id.isNotEmpty && m.displayName.isNotEmpty)
           .toList();
+    }
+    final rawDeprecated = payload['deprecatedModelReplacements'];
+    if (rawDeprecated is Map) {
+      final parsedMap = <String, String>{};
+      for (final entry in rawDeprecated.entries) {
+        final oldKey = entry.key.toString().trim();
+        final value = entry.value;
+        if (oldKey.isEmpty || value is! Map) continue;
+        final newId =
+            (value['newModelId'] ?? value['new_model_id'])?.toString().trim() ??
+            '';
+        if (newId.isNotEmpty) {
+          parsedMap[oldKey] = newId;
+        }
+      }
+      if (parsedMap.isNotEmpty) {
+        deprecatedModelReplacements = Map<String, String>.unmodifiable(
+          parsedMap,
+        );
+      }
     }
     return true;
   }
@@ -1058,6 +1083,7 @@ class AccountController {
     models = const [];
     remoteModels = const [];
     modelModes = const [];
+    deprecatedModelReplacements = const {};
     _remoteSelectedModelId = null;
   }
 

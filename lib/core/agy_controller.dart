@@ -430,6 +430,39 @@ class AgyController extends ControllerNotifications
     return (isRemote && remoteModels.isNotEmpty) ? remoteModels : models;
   }
 
+  String? get activeModelModeId =>
+      conversationState.activeModelModeIdFor(activeCascadeId, modelModes);
+
+  String? get splitModelModeId =>
+      conversationState.activeModelModeIdFor(splitCascadeId, modelModes);
+
+  void selectModelMode(ModelModeOption mode, {bool split = false}) {
+    final cid = split ? splitCascadeId : activeCascadeId;
+    final scoped = split ? splitModels : activeModels;
+    conversationState.conversationModelModes[(cid ?? '').trim()] = mode.id;
+    ModelOption? matched;
+    if (mode.defaultModelId.isNotEmpty) {
+      for (final m in scoped) {
+        if (!m.disabled &&
+            (m.id == mode.defaultModelId ||
+                m.modelEnum?.toString() == mode.defaultModelId ||
+                m.label == mode.defaultModelId)) {
+          matched = m;
+          break;
+        }
+      }
+    }
+    if (matched != null) {
+      if (split) {
+        selectSplitModel(matched);
+      } else {
+        selectModel(matched);
+      }
+    } else {
+      chatController.notifyConversationSlices(split: split, cascadeId: cid);
+    }
+  }
+
   bool get isKnowledgeLayout =>
       _session.settings.interfaceLayout == 'knowledge';
 

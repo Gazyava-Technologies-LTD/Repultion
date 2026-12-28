@@ -448,6 +448,9 @@ const russian = <String, String>{
   'Attach workspace': 'Подключить рабочую область',
   'Attachment exceeds 15 MB limit': 'Вложение превышает лимит 15 МБ',
   'Auto': 'Авто',
+  'Executor model': 'Модель-исполнитель',
+  'Executor model for plan & execute orchestration':
+      'Модель-исполнитель для оркестрации планирования и выполнения',
   'Auto-Split': 'Авторазбиение',
   'Auto-failover': 'Автопереключение',
   'Auto-failover: reassigning rate-limited slices to healthy nodes…':

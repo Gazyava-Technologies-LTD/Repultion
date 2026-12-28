@@ -26,6 +26,13 @@ class ModelPickerButton extends StatefulWidget {
     this.refreshingQuota = false,
     this.emptyLabel = 'Loading models…',
     this.onEmptyTap,
+    this.modelModes = const [],
+    this.activeModelModeId,
+    this.onSelectModelMode,
+    this.lockReason,
+    this.lockedModelLabel,
+    this.orchestratorExecutor,
+    this.onSelectOrchestratorExecutor,
   });
 
   final List<ModelOption> models;
@@ -37,6 +44,13 @@ class ModelPickerButton extends StatefulWidget {
   final bool refreshingQuota;
   final String emptyLabel;
   final VoidCallback? onEmptyTap;
+  final List<ModelModeOption> modelModes;
+  final String? activeModelModeId;
+  final ValueChanged<ModelModeOption>? onSelectModelMode;
+  final String? lockReason;
+  final String? lockedModelLabel;
+  final ModelOption? orchestratorExecutor;
+  final ValueChanged<ModelOption?>? onSelectOrchestratorExecutor;
 
   final bool compact;
 
@@ -106,7 +120,11 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
     }
   }
 
+  bool get _isLocked =>
+      widget.lockReason != null && widget.lockReason!.trim().isNotEmpty;
+
   void _togglePopover() {
+    if (_isLocked) return;
     if (widget.models.isEmpty && !_portalCtrl.isShowing) return;
     if (_portalCtrl.isShowing) {
       _closePopover();
@@ -141,8 +159,131 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final sel = widget.selected;
-    final family = sel?.familyName ?? context.tr(widget.emptyLabel);
-    final variant = sel?.variantLabel ?? '';
+    final locked = _isLocked;
+    final lockedLabel = widget.lockedModelLabel?.trim() ?? '';
+    final family = locked && lockedLabel.isNotEmpty
+        ? lockedLabel
+        : (sel?.familyName ?? context.tr(widget.emptyLabel));
+    final variant = locked && lockedLabel.isNotEmpty
+        ? ''
+        : (sel?.variantLabel ?? '');
+    final tooltipText = locked
+        ? widget.lockReason!.trim()
+        : (sel?.label ?? family);
+
+    Widget trigger = Material(
+      color: _portalCtrl.isShowing
+          ? scheme.surfaceContainerHigh
+          : Colors.transparent,
+      borderRadius: BorderRadius.circular(8),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: locked
+            ? null
+            : ((widget.models.isEmpty && !_portalCtrl.isShowing)
+                  ? (widget.onEmptyTap ?? widget.onRefreshQuota)
+                  : _togglePopover),
+        child: widget.compact
+            ? Tooltip(
+                message: tooltipText,
+                child: SizedBox.square(
+                  dimension: 32,
+                  child: Center(
+                    child: locked
+                        ? Icon(
+                            Icons.lock_outline_rounded,
+                            size: 15,
+                            color: scheme.onSurfaceVariant,
+                          )
+                        : (sel == null
+                              ? Icon(
+                                  Icons.auto_awesome_rounded,
+                                  size: 16,
+                                  color: scheme.primary,
+                                )
+                              : ModelProviderGlyph(
+                                  familyName: sel.familyName,
+                                  provider: sel.provider,
+                                  size: 16,
+                                )),
+                  ),
+                ),
+              )
+            : Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (sel != null) ...[
+                      ModelProviderGlyph(
+                        familyName: sel.familyName,
+                        provider: sel.provider,
+                        size: 16,
+                      ),
+                      const SizedBox(width: 7),
+                    ] else ...[
+                      Icon(
+                        Icons.auto_awesome_rounded,
+                        size: 15,
+                        color: scheme.primary,
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    Flexible(
+                      flex: 2,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 160),
+                        child: Text(
+                          family,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(
+                                fontWeight: FontWeight.w600,
+                                color: locked
+                                    ? scheme.onSurfaceVariant
+                                    : scheme.onSurface,
+                              ),
+                        ),
+                      ),
+                    ),
+                    if (variant.isNotEmpty) ...[
+                      const SizedBox(width: 5),
+                      Flexible(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 76),
+                          child: Text(
+                            variant,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelMedium
+                                ?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(width: 2),
+                    Icon(
+                      locked
+                          ? Icons.lock_outline_rounded
+                          : (_portalCtrl.isShowing
+                                ? Icons.keyboard_arrow_up_rounded
+                                : Icons.keyboard_arrow_down_rounded),
+                      size: locked ? 14 : 16,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ],
+                ),
+              ),
+      ),
+    );
+
+    if (locked && !widget.compact) {
+      trigger = Tooltip(message: tooltipText, child: trigger);
+    }
 
     return OverlayPortal.overlayChildLayoutBuilder(
       controller: _portalCtrl,
@@ -150,103 +291,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
         onDismiss: _closePopover,
         child: _buildOverlay(context, layoutInfo),
       ),
-      child: Material(
-        color: _portalCtrl.isShowing
-            ? scheme.surfaceContainerHigh
-            : Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: (widget.models.isEmpty && !_portalCtrl.isShowing)
-              ? (widget.onEmptyTap ?? widget.onRefreshQuota)
-              : _togglePopover,
-          child: widget.compact
-              ? Tooltip(
-                  message: sel?.label ?? family,
-                  child: SizedBox.square(
-                    dimension: 32,
-                    child: Center(
-                      child: sel == null
-                          ? Icon(
-                              Icons.auto_awesome_rounded,
-                              size: 16,
-                              color: scheme.primary,
-                            )
-                          : ModelProviderGlyph(
-                              familyName: sel.familyName,
-                              provider: sel.provider,
-                              size: 16,
-                            ),
-                    ),
-                  ),
-                )
-              : Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 8,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (sel != null) ...[
-                        ModelProviderGlyph(
-                          familyName: sel.familyName,
-                          provider: sel.provider,
-                          size: 16,
-                        ),
-                        const SizedBox(width: 7),
-                      ] else ...[
-                        Icon(
-                          Icons.auto_awesome_rounded,
-                          size: 15,
-                          color: scheme.primary,
-                        ),
-                        const SizedBox(width: 6),
-                      ],
-                      Flexible(
-                        flex: 2,
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 160),
-                          child: Text(
-                            family,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.labelMedium
-                                ?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                  color: scheme.onSurface,
-                                ),
-                          ),
-                        ),
-                      ),
-                      if (variant.isNotEmpty) ...[
-                        const SizedBox(width: 5),
-                        Flexible(
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 76),
-                            child: Text(
-                              variant,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.labelMedium
-                                  ?.copyWith(color: scheme.onSurfaceVariant),
-                            ),
-                          ),
-                        ),
-                      ],
-                      const SizedBox(width: 2),
-                      Icon(
-                        _portalCtrl.isShowing
-                            ? Icons.keyboard_arrow_up_rounded
-                            : Icons.keyboard_arrow_down_rounded,
-                        size: 16,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ],
-                  ),
-                ),
-        ),
-      ),
+      child: trigger,
     );
   }
 
@@ -452,7 +497,23 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (widget.modelModes.isNotEmpty &&
+                      widget.onSelectModelMode != null) ...[
+                    _buildModelModesBar(context),
+                    Divider(
+                      height: 10,
+                      color: scheme.outlineVariant.withValues(alpha: 0.4),
+                    ),
+                  ],
                   for (final group in groups) _buildFamilyRow(context, group),
+                  if (widget.selected?.isOrchestrator == true &&
+                      widget.onSelectOrchestratorExecutor != null) ...[
+                    Divider(
+                      height: 12,
+                      color: scheme.outlineVariant.withValues(alpha: 0.4),
+                    ),
+                    _buildOrchestratorExecutorPicker(context),
+                  ],
                 ],
               ),
             );
@@ -508,6 +569,148 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                 ? SingleChildScrollView(child: content)
                 : content;
           },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildModelModesBar(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Padding(
+      key: const ValueKey('model_modes_bar'),
+      padding: const EdgeInsets.fromLTRB(4, 2, 4, 4),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          for (final mode in widget.modelModes)
+            () {
+              final active = widget.activeModelModeId == mode.id;
+              final chip = Material(
+                color: active
+                    ? scheme.secondaryContainer
+                    : scheme.surfaceContainerHighest.withValues(alpha: 0.65),
+                shape: const StadiumBorder(),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  key: ValueKey('model_mode_${mode.id}'),
+                  onTap: () {
+                    widget.onSelectModelMode?.call(mode);
+                    _closePopover();
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    child: Text(
+                      mode.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.labelSmall?.copyWith(
+                        color: active
+                            ? scheme.onSecondaryContainer
+                            : scheme.onSurface,
+                        fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ),
+              );
+              return mode.description.isNotEmpty
+                  ? Tooltip(message: mode.description, child: chip)
+                  : chip;
+            }(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOrchestratorExecutorPicker(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final candidates = widget.models
+        .where((m) => !m.disabled && !m.isOrchestrator)
+        .toList();
+    if (candidates.isEmpty) return const SizedBox.shrink();
+    final current = widget.orchestratorExecutor;
+    return Padding(
+      key: const ValueKey('orchestrator_executor_section'),
+      padding: const EdgeInsets.fromLTRB(6, 2, 6, 4),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Tooltip(
+            message: context.tr('Executor model for plan & execute orchestration'),
+            child: Text(
+              context.tr('Executor model'),
+              style: textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            children: [
+              _executorChip(
+                context,
+                label: context.tr('Auto'),
+                selected: current == null,
+                onTap: () {
+                  widget.onSelectOrchestratorExecutor?.call(null);
+                  _closePopover();
+                },
+              ),
+              for (final candidate in candidates.take(6))
+                _executorChip(
+                  context,
+                  label: candidate.label,
+                  selected: current?.id == candidate.id,
+                  onTap: () {
+                    widget.onSelectOrchestratorExecutor?.call(candidate);
+                    _closePopover();
+                  },
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _executorChip(
+    BuildContext context, {
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: selected
+          ? scheme.secondaryContainer
+          : scheme.surfaceContainerHighest.withValues(alpha: 0.6),
+      shape: const StadiumBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: selected
+                  ? scheme.onSecondaryContainer
+                  : scheme.onSurfaceVariant,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            ),
+          ),
         ),
       ),
     );

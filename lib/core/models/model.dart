@@ -49,6 +49,15 @@ class ModelOption {
   String get familyName => familyAndVariant.$1;
   String get variantLabel => familyAndVariant.$2;
 
+  /// True when this option represents an Antigravity Orchestrator model
+  /// capable of delegating execution via `planExecuteConfig.executionModel`.
+  bool get isOrchestrator {
+    final lowerLabel = label.toLowerCase();
+    final lowerId = id.toLowerCase();
+    return lowerLabel.contains('orchestrator') ||
+        lowerId.contains('orchestrator');
+  }
+
   /// Valid proto `Model` enum value for `CascadePlannerConfig.planModel`, or
   /// `null` when unspecified/absent.
   Object? get validPlanModelEnum {

@@ -375,9 +375,21 @@ class ChatController {
     _callStartNewDraft(project: proj, preserveDraft: true);
   }
 
+  void notifyConversationSlices({required bool split, String? cascadeId}) {
+    final slices = <ChangeSlice>{
+      if (split) ChangeSlice.splitConversation else ChangeSlice.mainConversation,
+      if (cascadeId != null && cascadeId.isNotEmpty) ...[
+        if (_state.activeCascadeId == cascadeId) ChangeSlice.mainConversation,
+        if (_state.splitCascadeId == cascadeId) ChangeSlice.splitConversation,
+      ],
+    };
+    _notify(slices);
+  }
+
   Map<String, dynamic> buildMessageRequest({
     required bool isCloud,
     required ModelOption? model,
+    ModelOption? orchestratorExecutor,
   }) {
     final preset = _readEffectivePermissionPreset();
     final autoExecPolicy = switch (preset) {
@@ -387,9 +399,16 @@ class ChatController {
       _ => 'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO',
     };
     final planModel = model?.validPlanModelEnum;
+    final execModel = model?.isOrchestrator == true
+        ? (orchestratorExecutor ??
+              _state.orchestratorExecutorFor(_state.activeCascadeId))
+        : null;
+    final execEnum = execModel?.validPlanModelEnum;
     final plannerConfig = <String, dynamic>{
       'planModel': ?planModel,
       if (model != null) 'requestedModel': model.toModelOrAliasJson(),
+      if (execEnum != null)
+        'planExecuteConfig': {'executionModel': execEnum},
       'supportsLatexRendering': true,
       'conversational': {
         'plannerMode': 'CONVERSATIONAL_PLANNER_MODE_DEFAULT',
@@ -725,6 +744,7 @@ class ChatController {
         final trajId = extractTrajectoryId(resp);
         _state.recordTrajectoryId(id, trajId);
         _state.seedConversationModel(id, selModel);
+        _state.promoteDraftOrchestratorExecutor(id);
         final now = DateTime.now();
         final projectId =
             (proj != null &&

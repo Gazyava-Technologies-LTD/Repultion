@@ -283,6 +283,18 @@ class ConversationState {
   /// not misreport the running turn's model).
   final Map<String, String> runningModelLabels = {};
 
+  /// Per-conversation executor model chosen for Orchestrator `planExecute` mode
+  /// (`''` key stores the draft selection before a conversation ID exists).
+  final Map<String, ModelOption> conversationOrchestratorExecutors = {};
+
+  /// Per-conversation model selector locks (`reason` + optional pinned `modelLabel`),
+  /// mirroring Antigravity 2.0's `modelSelectorLock`.
+  final Map<String, ({String reason, String? modelLabel})> modelSelectorLocks =
+      {};
+
+  /// Active model mode preset ID per conversation (or `''` for draft).
+  final Map<String, String> conversationModelModes = {};
+
   final List<({String cascadeId, String title})> sideQuestionEntries = [];
   final Map<String, String> sideQuestionParentIds = {};
   final Map<String, int> sideQuestionForkStepCounts = {};
@@ -892,6 +904,9 @@ class ConversationState {
     conversationModelHints.remove(cascadeId);
     conversationModelPickSteps.remove(cascadeId);
     runningModelLabels.remove(cascadeId);
+    conversationOrchestratorExecutors.remove(cascadeId);
+    modelSelectorLocks.remove(cascadeId);
+    conversationModelModes.remove(cascadeId);
   }
 
   void clearAllConversationModelStates() {
@@ -899,7 +914,107 @@ class ConversationState {
     conversationModelHints.clear();
     conversationModelPickSteps.clear();
     runningModelLabels.clear();
+    conversationOrchestratorExecutors.clear();
+    modelSelectorLocks.clear();
+    conversationModelModes.clear();
     splitModelOverride = null;
+  }
+
+  ModelOption? orchestratorExecutorFor(String? cascadeId) {
+    final key = (cascadeId ?? '').trim();
+    final stored = conversationOrchestratorExecutors[key] ??
+        (key.isNotEmpty ? conversationOrchestratorExecutors[''] : null);
+    if (stored == null) return null;
+    return _resolveFreshModelOption(
+      stored,
+      scopedModels: _modelsForCascade(cascadeId),
+    );
+  }
+
+  void setOrchestratorExecutor(String? cascadeId, ModelOption? executor) {
+    final key = (cascadeId ?? '').trim();
+    if (executor == null) {
+      conversationOrchestratorExecutors.remove(key);
+    } else {
+      conversationOrchestratorExecutors[key] = executor;
+    }
+  }
+
+  void promoteDraftOrchestratorExecutor(String cascadeId) {
+    if (cascadeId.isEmpty) return;
+    final draft = conversationOrchestratorExecutors.remove('');
+    if (draft != null &&
+        !conversationOrchestratorExecutors.containsKey(cascadeId)) {
+      conversationOrchestratorExecutors[cascadeId] = draft;
+    }
+    final draftMode = conversationModelModes.remove('');
+    if (draftMode != null && !conversationModelModes.containsKey(cascadeId)) {
+      conversationModelModes[cascadeId] = draftMode;
+    }
+  }
+
+  ({String reason, String? modelLabel})? modelSelectorLockFor(
+    String? cascadeId,
+  ) {
+    if (cascadeId != null && cascadeId.isNotEmpty) {
+      final specific = modelSelectorLocks[cascadeId];
+      if (specific != null) return specific;
+    }
+    return modelSelectorLocks[''];
+  }
+
+  void setModelSelectorLock(
+    String? cascadeId, {
+    required String reason,
+    String? modelLabel,
+  }) {
+    final key = (cascadeId ?? '').trim();
+    final trimmed = reason.trim();
+    if (trimmed.isEmpty) {
+      modelSelectorLocks.remove(key);
+    } else {
+      modelSelectorLocks[key] = (
+        reason: trimmed,
+        modelLabel: modelLabel?.trim().isNotEmpty == true
+            ? modelLabel!.trim()
+            : null,
+      );
+    }
+  }
+
+  void clearModelSelectorLock(String? cascadeId) {
+    modelSelectorLocks.remove((cascadeId ?? '').trim());
+  }
+
+  String? activeModelModeIdFor(
+    String? cascadeId,
+    List<ModelModeOption> modes,
+  ) {
+    if (modes.isEmpty) return null;
+    final key = (cascadeId ?? '').trim();
+    final selected = modelForConversation(cascadeId);
+    final explicit = conversationModelModes[key];
+    if (explicit != null) {
+      final matched = modes.where((m) => m.id == explicit).firstOrNull;
+      if (matched != null &&
+          (matched.defaultModelId.isEmpty ||
+              selected == null ||
+              selected.id == matched.defaultModelId ||
+              selected.modelEnum?.toString() == matched.defaultModelId)) {
+        return matched.id;
+      }
+    }
+    if (selected != null) {
+      for (final m in modes) {
+        if (m.defaultModelId.isNotEmpty &&
+            (selected.id == m.defaultModelId ||
+                selected.modelEnum?.toString() == m.defaultModelId ||
+                selected.label == m.defaultModelId)) {
+          return m.id;
+        }
+      }
+    }
+    return null;
   }
 
   List<({String cascadeId, String title})> get sideQuestions =>
