@@ -336,21 +336,42 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
   Future<void> _revealPath(String fsPath, {required bool isDirectory}) async {
     var target = fsPath.trim();
     if (target.isEmpty) return;
-    if (isDirectory && !Directory(target).existsSync()) {
-      final parent = Directory(target).parent;
-      if (parent.existsSync()) {
-        target = parent.path;
-      }
-    }
-    final cmd = buildRevealInFileManagerCommand(
-      target,
-      isDirectory: isDirectory,
-    );
-    if (cmd == null) return;
     try {
+      var openAsDir = isDirectory;
+      if (isDirectory) {
+        var dir = Directory(target);
+        if (!await dir.exists()) {
+          while (true) {
+            final parent = dir.parent;
+            if (parent.path == dir.path) break;
+            dir = parent;
+            if (await dir.exists()) {
+              target = dir.path;
+              break;
+            }
+          }
+        }
+      } else if (!await File(target).exists()) {
+        var dir = Directory(target).parent;
+        while (true) {
+          if (await dir.exists()) {
+            target = dir.path;
+            openAsDir = true;
+            break;
+          }
+          final parent = dir.parent;
+          if (parent.path == dir.path) break;
+          dir = parent;
+        }
+      }
+      final cmd = buildRevealInFileManagerCommand(
+        target,
+        isDirectory: openAsDir,
+      );
+      if (cmd == null) return;
       await startDetachedProcess(cmd.executable, cmd.arguments);
-    } catch (e) {
-      reportCaughtError('REVEAL_FILE', e);
+    } catch (e, st) {
+      reportCaughtError('REVEAL_FILE', e, st);
     }
   }
 

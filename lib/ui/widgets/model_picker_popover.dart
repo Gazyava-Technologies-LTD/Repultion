@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:clock/clock.dart';
 import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
@@ -771,8 +772,17 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
     final textTheme = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
     final lang = context.uiLanguage;
-    final absoluteLabel = bucket.resetAbsoluteLabel(lang);
-    final relativeLabel = bucket.resetLabel(lang);
+    final now = clock.now();
+    final absoluteLabel = formatQuotaResetAbsolute(
+      bucket.resetTime,
+      lang,
+      now: now,
+    );
+    final relativeLabel = formatQuotaResetRelative(
+      bucket.resetTime,
+      lang,
+      now: now,
+    );
     final showSecondary =
         relativeLabel.isNotEmpty && relativeLabel != absoluteLabel;
     return _quotaRow(
@@ -809,8 +819,9 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
     final scheme = Theme.of(context).colorScheme;
     final resetTime = group.parsedQuotaResetTime;
     final lang = context.uiLanguage;
-    final absoluteLabel = formatQuotaResetAbsolute(resetTime, lang);
-    final relativeLabel = formatQuotaResetRelative(resetTime, lang);
+    final now = clock.now();
+    final absoluteLabel = formatQuotaResetAbsolute(resetTime, lang, now: now);
+    final relativeLabel = formatQuotaResetRelative(resetTime, lang, now: now);
     final showSecondary =
         relativeLabel.isNotEmpty && relativeLabel != absoluteLabel;
     return _quotaRow(

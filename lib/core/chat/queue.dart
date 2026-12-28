@@ -23,6 +23,7 @@ class QueuedChatMessage {
   String _text;
   final List<PendingAttachment> attachments;
   final Map<String, dynamic> _request;
+  String? _clientMessageId;
   bool _sending = false;
   bool _editing = false;
   String? _error;
@@ -99,6 +100,54 @@ String? _extractClientMessageId(Map<String, dynamic> raw) {
   return id.isEmpty ? null : id;
 }
 
+bool _isImageMime(String mime) => mime.startsWith('image/');
+
+bool _attachmentItemCompatible(AttachmentIdentity exp, AttachmentIdentity act) {
+  if (exp == act) return true;
+  if (_isImageMime(exp.mimeType) && _isImageMime(act.mimeType)) {
+    return true;
+  }
+  final expInline = exp.data.isNotEmpty;
+  final expUri = !expInline && exp.uri.isNotEmpty;
+  final actInline = act.data.isNotEmpty;
+  final actUri = !actInline && act.uri.isNotEmpty;
+  return exp.mimeType == act.mimeType &&
+      ((expInline && actUri) || (expUri && actInline));
+}
+
+bool _attachmentsMatchFlexible(
+  List<AttachmentIdentity> expected,
+  List<AttachmentIdentity> actual,
+) {
+  if (expected.length != actual.length) return false;
+  if (expected.isEmpty) return true;
+  final usedActual = List<bool>.filled(actual.length, false);
+  final unmatchedExpected = <AttachmentIdentity>[];
+  for (final exp in expected) {
+    var matched = false;
+    for (var j = 0; j < actual.length; j++) {
+      if (!usedActual[j] && exp == actual[j]) {
+        usedActual[j] = true;
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) unmatchedExpected.add(exp);
+  }
+  for (final exp in unmatchedExpected) {
+    var matched = false;
+    for (var j = 0; j < actual.length; j++) {
+      if (!usedActual[j] && _attachmentItemCompatible(exp, actual[j])) {
+        usedActual[j] = true;
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) return false;
+  }
+  return true;
+}
+
 class PendingTurn {
   PendingTurn({
     required this.text,
@@ -116,6 +165,9 @@ class PendingTurn {
   final int createdAgentStateEpoch;
   final String? clientMessageId;
   bool confirmed = false;
+  bool confirmedByClientId = false;
+  int? confirmedStepIndex;
+  int? _matchedStepIndex;
 
   bool matchesStep(ChatStep step) =>
       _matchesStep(step, text, attachments, clientMessageId: clientMessageId);
@@ -283,9 +335,93 @@ class MessageQueue {
 
   final _profileMessageQueues =
       <String, Map<String, ConversationMessageQueue>>{};
+  final _profileClaimedStepIndices = <String, Map<String, Set<int>>>{};
+  final _profileConfirmedClientIds =
+      <String, Map<String, ({int serverContext, Set<String> ids})>>{};
 
   Map<String, ConversationMessageQueue> get messageQueues =>
       _profileMessageQueues.putIfAbsent(_readActiveAccount().id, () => {});
+
+  Set<int> _claimedStepIndicesFor(String cascadeId) =>
+      _profileClaimedStepIndices
+          .putIfAbsent(_readActiveAccount().id, () => {})
+          .putIfAbsent(cascadeId, () => <int>{});
+
+  void _recordConfirmedClientMessageId(
+    String? cascadeId,
+    String? clientMessageId, {
+    int? serverContext,
+  }) {
+    if (cascadeId == null ||
+        cascadeId.isEmpty ||
+        clientMessageId == null ||
+        clientMessageId.isEmpty) {
+      return;
+    }
+    final ctx = serverContext ?? _session.serverContext;
+    final perAccount = _profileConfirmedClientIds.putIfAbsent(
+      _readActiveAccount().id,
+      () => {},
+    );
+    final existing = perAccount[cascadeId];
+    if (existing == null || existing.serverContext != ctx) {
+      perAccount[cascadeId] = (serverContext: ctx, ids: {clientMessageId});
+      return;
+    }
+    existing.ids.remove(clientMessageId);
+    existing.ids.add(clientMessageId);
+    while (existing.ids.length > 256) {
+      existing.ids.remove(existing.ids.first);
+    }
+  }
+
+  bool _isClientMessageConfirmed(
+    String cascadeId,
+    String? clientMessageId, {
+    int? expectedContext,
+  }) {
+    if (clientMessageId == null || clientMessageId.isEmpty) return false;
+    final ctx = expectedContext ?? _session.serverContext;
+    final entry = _profileConfirmedClientIds[_readActiveAccount().id]?[cascadeId];
+    return entry != null &&
+        entry.serverContext == ctx &&
+        entry.ids.contains(clientMessageId);
+  }
+
+  bool _isTurnReliablyConfirmed(
+    String cascadeId,
+    PendingTurn turn, {
+    int? expectedContext,
+  }) {
+    final ctx = expectedContext ?? _session.serverContext;
+    if (ctx != _session.serverContext) return false;
+    if (turn.confirmedByClientId) return true;
+    return _isClientMessageConfirmed(
+      cascadeId,
+      turn.clientMessageId,
+      expectedContext: ctx,
+    );
+  }
+
+  /// Records a server-observed user step's `clientMessageId` (if present) so
+  /// delayed/out-of-order stream echoes prevent duplicate retries on timeout.
+  void recordObservedUserStep(String? cascadeId, ChatStep step) {
+    if (cascadeId == null ||
+        cascadeId.isEmpty ||
+        step.kind != ChatStepKind.userInput) {
+      return;
+    }
+    final stepClientId = _extractClientMessageId(step.raw);
+    if (stepClientId != null) {
+      _recordConfirmedClientMessageId(cascadeId, stepClientId);
+    }
+  }
+
+  void clearConversationTracking(String cascadeId) {
+    final accountId = _readActiveAccount().id;
+    _profileClaimedStepIndices[accountId]?.remove(cascadeId);
+    _profileConfirmedClientIds[accountId]?.remove(cascadeId);
+  }
 
   final Map<String, KnownStepSnapshot> knownSteps = {};
   final Map<String, int> agentStateEpochs = {};
@@ -345,12 +481,11 @@ class MessageQueue {
     final id = item.cascadeId;
     final serverRunning = _session.serverStatus.isRunning;
     final liveRun = _state.conversationRunStates[id];
-    final summary = _state.summaryFor(id) ?? item;
 
     final liveStatusUpper = liveRun?.status.trim().toUpperCase() ?? '';
     final isWaiting =
         serverRunning &&
-        (summary.isWaitingForUser ||
+        (item.isWaitingForUser ||
             liveStatusUpper.contains('WAITING') ||
             (id == _state.activeCascadeId &&
                 _state.activeWaitingForInteraction));
@@ -359,20 +494,26 @@ class MessageQueue {
     final hasPendingTurn =
         serverRunning &&
         messageQueues[id]?.pendingTurns.isNotEmpty == true;
-    final bgCount = summary.backgroundTaskCount;
-    final hasSubagents = summary.hasRunningSubagents;
-    final liveGenerating =
+    final bgCount = item.backgroundTaskCount;
+    final hasSubagents = item.hasRunningSubagents;
+    final liveInferredNotFullyIdle =
+        _state.inferredNotFullyIdleRunIds.contains(id);
+    final liveExplicitActive =
         liveRun != null &&
         !liveRun.idle &&
-        (bgCount == 0 ||
-            hasSubagents ||
-            summary.isActivelyGenerating ||
-            ((id == _state.activeCascadeId || id == _state.splitCascadeId) &&
-                runStatusIsActive(liveRun.status) &&
-                !(bgCount > 0 && runStatusIsIdle(summary.status))));
+        runStatusIsActive(liveRun.status) &&
+        !liveInferredNotFullyIdle;
+    final liveInferredGenerating =
+        liveRun != null &&
+        !liveRun.idle &&
+        liveInferredNotFullyIdle &&
+        (bgCount == 0 || hasSubagents);
     final isGenerating =
         serverRunning &&
-        (hasPendingTurn || summary.isActivelyGenerating || liveGenerating);
+        (hasPendingTurn ||
+            item.isActivelyGenerating ||
+            liveExplicitActive ||
+            liveInferredGenerating);
     if (isGenerating) return ConversationIndicator.generating;
 
     if (serverRunning && bgCount > 0) {
@@ -384,6 +525,16 @@ class MessageQueue {
     }
 
     return ConversationIndicator.none;
+  }
+
+  /// True when [item] should appear under the sidebar `Active / Waiting` filter.
+  /// Matches active indicators (waitingForUser, generating, backgroundTask)
+  /// without counting draft-only conversations as active.
+  bool isConversationActiveForFilter(ConversationSummary item) {
+    final indicator = indicatorFor(item);
+    return indicator == ConversationIndicator.waitingForUser ||
+        indicator == ConversationIndicator.generating ||
+        indicator == ConversationIndicator.backgroundTask;
   }
 
   bool isConversationGenerating(String cascadeId) {
@@ -582,8 +733,7 @@ class MessageQueue {
 
     for (final existing in queue.pendingTurns) {
       if (existing.text == trimmed &&
-          listEquals(existing.attachments, media) &&
-          (clientMessageId == null || existing.clientMessageId == null)) {
+          listEquals(existing.attachments, media)) {
         baselineMatchingUserInputs++;
       }
     }
@@ -611,20 +761,98 @@ class MessageQueue {
     );
   }
 
-  List<PendingTurn> observedPendingTurns(
+  List<({PendingTurn turn, int? stepIndex, bool byClientId})>
+  _matchPendingTurnsToSteps(
     String cascadeId,
     Iterable<ChatStep> steps,
   ) {
     final queue = messageQueues[cascadeId];
     if (queue == null || queue.pendingTurns.isEmpty) return const [];
+    final claimed = _claimedStepIndicesFor(cascadeId);
+    final userSteps = <ChatStep>[
+      for (final step in steps)
+        if (step.kind == ChatStepKind.userInput && step.index >= 0) step,
+    ]..sort((a, b) => a.index.compareTo(b.index));
+
+    final turns = queue.pendingTurns.toList(growable: false);
+    final usedIndices = <int>{...claimed};
+    final matched = <PendingTurn, ({int? stepIndex, bool byClientId})>{};
+
+    // Pass 1: already-confirmed turns and exact clientMessageId matches take priority.
+    for (final turn in turns) {
+      if (turn.confirmed ||
+          _isClientMessageConfirmed(cascadeId, turn.clientMessageId)) {
+        final idx = turn.confirmedStepIndex;
+        if (idx != null) usedIndices.add(idx);
+        matched[turn] = (
+          stepIndex: idx,
+          byClientId:
+              turn.confirmedByClientId ||
+              _isClientMessageConfirmed(cascadeId, turn.clientMessageId),
+        );
+        continue;
+      }
+      final turnCid = turn.clientMessageId;
+      if (turnCid == null) continue;
+      for (final step in userSteps) {
+        final stepCid = _extractClientMessageId(step.raw);
+        if (stepCid == turnCid) {
+          usedIndices.add(step.index);
+          matched[turn] = (stepIndex: step.index, byClientId: true);
+          break;
+        }
+      }
+    }
+
+    // Pass 2: ID-less matches in FIFO order, respecting baseline & 1-to-1 step claims.
+    for (final turn in turns) {
+      if (matched.containsKey(turn)) continue;
+      for (final step in userSteps) {
+        if (usedIndices.contains(step.index)) continue;
+        if (step.index < turn.baselineSummaryStepCount) continue;
+        final stepCid = _extractClientMessageId(step.raw);
+        if (turn.clientMessageId != null && stepCid != null) {
+          // Different non-empty IDs exclude a match; equal IDs matched in Pass 1.
+          continue;
+        }
+        if (turn.matchesStep(step)) {
+          usedIndices.add(step.index);
+          matched[turn] = (stepIndex: step.index, byClientId: false);
+          break;
+        }
+      }
+    }
+
     return [
-      for (final turn in queue.pendingTurns)
-        if (turn.isObservedInSteps(steps)) turn,
+      for (final turn in turns)
+        if (matched[turn] case final match?)
+          (turn: turn, stepIndex: match.stepIndex, byClientId: match.byClientId),
     ];
   }
 
+  List<PendingTurn> observedPendingTurns(
+    String cascadeId,
+    Iterable<ChatStep> steps,
+  ) {
+    final matches = _matchPendingTurnsToSteps(cascadeId, steps);
+    if (matches.isEmpty) return const [];
+    final result = <PendingTurn>[];
+    for (final m in matches) {
+      if (m.stepIndex != null) {
+        m.turn._matchedStepIndex = m.stepIndex;
+      }
+      if (m.byClientId) {
+        m.turn.confirmed = true;
+        m.turn.confirmedByClientId = true;
+        _recordConfirmedClientMessageId(cascadeId, m.turn.clientMessageId);
+      }
+      result.add(m.turn);
+    }
+    return result;
+  }
+
   bool hasObservedPendingTurn(String cascadeId, Iterable<ChatStep> steps) =>
-      observedPendingTurns(cascadeId, steps).isNotEmpty;
+      _matchPendingTurnsToSteps(cascadeId, steps).isNotEmpty;
 
   bool hasObservedIdleAfterPendingTurns(String cascadeId, int startEpoch) {
     final currentEpoch = agentStateEpochFor(cascadeId);
@@ -653,6 +881,7 @@ class MessageQueue {
     PendingTurn turn,
     Map<String, dynamic> rpcResponse,
   ) {
+    if (_isTurnReliablyConfirmed(cascadeId, turn)) return true;
     final rawSteps =
         rpcResponse['steps'] ??
         (rpcResponse['trajectory'] is Map<String, dynamic>
@@ -663,32 +892,89 @@ class MessageQueue {
       for (var i = 0; i < rawSteps.length; i++) {
         final item = rawSteps[i];
         if (item is Map<String, dynamic>) {
-          parsed.add(ChatStep.fromJson(i, item));
+          final step = ChatStep.fromJson(i, item);
+          recordObservedUserStep(cascadeId, step);
+          parsed.add(step);
         }
       }
-      if (turn.isObservedInSteps(parsed)) return true;
+      final matches = _matchPendingTurnsToSteps(cascadeId, parsed);
+      for (final m in matches) {
+        if (identical(m.turn, turn)) {
+          if (m.stepIndex != null) turn._matchedStepIndex = m.stepIndex;
+          if (m.byClientId) {
+            turn.confirmed = true;
+            turn.confirmedByClientId = true;
+          }
+          return true;
+        }
+      }
     }
     final singleStep = rpcResponse['step'];
     if (singleStep is Map<String, dynamic>) {
-      final parsed = ChatStep.fromJson(
-        (rpcResponse['stepIndex'] as num?)?.toInt() ?? 0,
-        singleStep,
-      );
-      if (turn.matchesStep(parsed)) return true;
+      final hasExplicitIndex = rpcResponse['stepIndex'] is num;
+      final stepIdx = (rpcResponse['stepIndex'] as num?)?.toInt() ?? 0;
+      final parsed = ChatStep.fromJson(stepIdx, singleStep);
+      recordObservedUserStep(cascadeId, parsed);
+      final stepCid = _extractClientMessageId(parsed.raw);
+      if (turn.clientMessageId != null && stepCid != null) {
+        if (turn.clientMessageId == stepCid) {
+          turn.confirmed = true;
+          turn.confirmedByClientId = true;
+          if (hasExplicitIndex && stepIdx >= 0) {
+            turn._matchedStepIndex = stepIdx;
+          }
+          return true;
+        }
+      } else if (turn.matchesStep(parsed)) {
+        final claimed = _claimedStepIndicesFor(cascadeId);
+        if (!hasExplicitIndex ||
+            (stepIdx >= turn.baselineSummaryStepCount &&
+                !claimed.contains(stepIdx))) {
+          if (hasExplicitIndex && stepIdx >= 0) {
+            turn._matchedStepIndex = stepIdx;
+          }
+          return true;
+        }
+      }
     }
-    if (cascadeId == _state.activeCascadeId &&
-        !_state.loadingConversation &&
-        turn.isObservedInSteps(_state.activeStepsByIndex.values)) {
-      return true;
+    if (cascadeId == _state.activeCascadeId && !_state.loadingConversation) {
+      final matches = _matchPendingTurnsToSteps(
+        cascadeId,
+        _state.activeStepsByIndex.values,
+      );
+      for (final m in matches) {
+        if (identical(m.turn, turn)) {
+          if (m.stepIndex != null) turn._matchedStepIndex = m.stepIndex;
+          return true;
+        }
+      }
     }
     if (cascadeId == _state.splitCascadeId &&
-        _state.splitStepsByIndex.isNotEmpty &&
-        turn.isObservedInSteps(_state.splitStepsByIndex.values)) {
-      return true;
+        _state.splitStepsByIndex.isNotEmpty) {
+      final matches = _matchPendingTurnsToSteps(
+        cascadeId,
+        _state.splitStepsByIndex.values,
+      );
+      for (final m in matches) {
+        if (identical(m.turn, turn)) {
+          if (m.stepIndex != null) turn._matchedStepIndex = m.stepIndex;
+          return true;
+        }
+      }
     }
     final summary = _state.summaryFor(cascadeId);
-    if (summary != null && summary.stepCount > turn.baselineSummaryStepCount) {
-      return true;
+    final queue = messageQueues[cascadeId];
+    if (summary != null && queue != null) {
+      var earlierCount = 0;
+      for (final other in queue.pendingTurns) {
+        if (identical(other, turn)) break;
+        if (other.baselineSummaryStepCount <= turn.baselineSummaryStepCount) {
+          earlierCount++;
+        }
+      }
+      if (summary.stepCount > turn.baselineSummaryStepCount + earlierCount) {
+        return true;
+      }
     }
     return false;
   }
@@ -707,12 +993,27 @@ class MessageQueue {
     final queue = messageQueues[id];
     if (queue == null) return;
     if (observedTurns != null) {
-      queue.pendingTurns.removeAll(observedTurns);
+      final claimed = _claimedStepIndicesFor(id);
+      for (final turn in observedTurns) {
+        if (queue.pendingTurns.remove(turn)) {
+          final idx = turn.confirmedStepIndex ?? turn._matchedStepIndex;
+          if (idx != null && idx >= 0) {
+            claimed.add(idx);
+          }
+        }
+      }
     }
     if (observedSummaryStepCount != null) {
-      queue.pendingTurns.removeWhere(
-        (turn) => observedSummaryStepCount > turn.baselineSummaryStepCount,
-      );
+      final toRemove = <PendingTurn>[];
+      var consumed = 0;
+      for (final turn in queue.pendingTurns) {
+        if (observedSummaryStepCount >
+            turn.baselineSummaryStepCount + consumed) {
+          toRemove.add(turn);
+          consumed++;
+        }
+      }
+      queue.pendingTurns.removeAll(toRemove);
     }
     if (runningBeforeEpoch != null) {
       queue.pendingTurns.removeWhere(
@@ -759,6 +1060,7 @@ class MessageQueue {
       return;
     }
     message._sending = true;
+    final hadPendingBefore = queue.pendingTurns.isNotEmpty;
     final error = await _transmitMessage(message, queue);
     if (_session.disposed || !identical(queues[id], queue)) return;
     message._sending = false;
@@ -768,8 +1070,13 @@ class MessageQueue {
       message._error = error.toString();
     }
     if (!identical(messageQueues, queues)) return;
+    final pendingNow = queue.pendingTurns.isNotEmpty;
     _pruneMessageQueue(id, queue);
-    _notify(_state.conversationSlicesFor(id));
+    _notify({
+      ..._state.conversationSlicesFor(id),
+      if (hadPendingBefore != pendingNow || error != null || !pendingNow)
+        ChangeSlice.sidebar,
+    });
     if (error == null) unawaited(_dispatchQueuedMessage(id));
   }
 
@@ -970,8 +1277,12 @@ class MessageQueue {
       }
     }
     if (!current) return;
+    final pendingNow = queue.pendingTurns.isNotEmpty;
     _pruneMessageQueue(cascadeId, queue);
-    _notify(_state.conversationSlicesFor(cascadeId));
+    _notify({
+      ..._state.conversationSlicesFor(cascadeId),
+      if (error != null || !pendingNow) ChangeSlice.sidebar,
+    });
     if (error == null) unawaited(_dispatchQueuedMessage(cascadeId));
   }
 
@@ -997,16 +1308,38 @@ class MessageQueue {
     );
   }
 
-  static bool _attachmentsMatchForConfirm(ChatStep optimistic, ChatStep step) {
-    // LS echo updates can omit media fields, persist inlineData to a file URI,
-    // re-encode images, or reorder media. Match by attachment count (without
-    // byte-for-byte comparison) while letting empty echo media fall back so
-    // confirmUserStep can preserve optimistic previews.
-    if (step.mediaBase64.isEmpty) return true;
-    return optimistic.mediaBase64.length == step.mediaBase64.length;
+  static List<AttachmentIdentity> _effectiveStepMedia(ChatStep step) {
+    final rawMedia = PendingTurn._stepAttachments(step);
+    if (rawMedia != null) return rawMedia;
+    return [
+      for (final a in step.mediaBase64)
+        if (a.hasSendableMedia) _attachmentIdentity(a),
+    ];
+  }
+
+  bool _hasEarlierMatchingPendingTurn(
+    String? cascadeId,
+    PendingTurn activeTurn,
+    ChatStep step,
+  ) {
+    if (cascadeId == null) return false;
+    final queue = messageQueues[cascadeId];
+    if (queue == null || queue.pendingTurns.length < 2) return false;
+    for (final other in queue.pendingTurns) {
+      if (identical(other, activeTurn)) return false;
+      if (other.confirmed) continue;
+      if (step.index >= 0 && step.index < other.baselineSummaryStepCount) {
+        continue;
+      }
+      if (other.matchesStep(step)) return true;
+    }
+    return false;
   }
 
   ChatStep confirmUserStep(ChatStep step, {bool split = false}) {
+    final cascadeId = split ? _state.splitCascadeId : _state.activeCascadeId;
+    recordObservedUserStep(cascadeId, step);
+
     final optimistic = split
         ? _state.optimisticSplitStep
         : _state.optimisticUserStep;
@@ -1015,17 +1348,35 @@ class MessageQueue {
     final activeTurn = (tracked != null && identical(tracked.step, optimistic))
         ? tracked.turn
         : null;
-    if (optimistic.text.trim().isNotEmpty && step.text.trim().isEmpty) {
-      return step;
-    }
     final optClientId =
         _extractClientMessageId(optimistic.raw) ?? activeTurn?.clientMessageId;
     final stepClientId = _extractClientMessageId(step.raw);
+
+    if (optimistic.text.trim().isNotEmpty && step.text.trim().isEmpty) {
+      if (optClientId != null &&
+          stepClientId != null &&
+          optClientId == stepClientId) {
+        activeTurn?.confirmed = true;
+        activeTurn?.confirmedByClientId = true;
+        if (step.index >= 0) {
+          activeTurn?.confirmedStepIndex = step.index;
+          if (cascadeId != null) {
+            _claimedStepIndicesFor(cascadeId).add(step.index);
+          }
+        }
+      }
+      return step;
+    }
+
+    var confirmsDelivery = false;
+    var confirmsById = false;
+
     if (optClientId != null && stepClientId != null) {
       if (optClientId != stepClientId) return step;
+      confirmsDelivery = true;
+      confirmsById = true;
     } else {
-      if (optimistic.text.trim() != step.text.trim() ||
-          !_attachmentsMatchForConfirm(optimistic, step)) {
+      if (optimistic.text.trim() != step.text.trim()) {
         return step;
       }
       if (activeTurn != null &&
@@ -1033,8 +1384,57 @@ class MessageQueue {
           step.index < activeTurn.baselineSummaryStepCount) {
         return step;
       }
+      if (cascadeId != null &&
+          step.index >= 0 &&
+          _claimedStepIndicesFor(cascadeId).contains(step.index)) {
+        return step;
+      }
+      if (activeTurn != null &&
+          _hasEarlierMatchingPendingTurn(cascadeId, activeTurn, step)) {
+        return step;
+      }
+
+      final optMedia = [
+        for (final a in optimistic.mediaBase64)
+          if (a.hasSendableMedia) _attachmentIdentity(a),
+      ];
+      final stepMedia = _effectiveStepMedia(step);
+
+      if (optMedia.isEmpty) {
+        if (stepMedia.isNotEmpty) return step;
+        confirmsDelivery = true;
+      } else if (optimistic.text.trim().isEmpty) {
+        // Media-only send: empty echo without clientMessageId must NEVER clear
+        // the optimistic bubble or confirm delivery.
+        if (stepMedia.isEmpty) return step;
+        if (!_attachmentsMatchFlexible(optMedia, stepMedia)) return step;
+        confirmsDelivery = true;
+      } else {
+        // Text + media send:
+        // - If echo omits media, collapse optimistic bubble for local preview
+        //   without marking delivery confirmed.
+        // - If echo includes media, reject foreign non-image attachments
+        //   (e.g. _attA vs _attB) while allowing URI/re-encoded/reordered images
+        //   (confirmedByClientId remains false so timeout reconciliation stays strict).
+        if (stepMedia.isEmpty) {
+          confirmsDelivery = false;
+        } else {
+          if (!_attachmentsMatchFlexible(optMedia, stepMedia)) return step;
+          confirmsDelivery = true;
+        }
+      }
     }
-    activeTurn?.confirmed = true;
+
+    if (confirmsDelivery && activeTurn != null) {
+      activeTurn.confirmed = true;
+      if (confirmsById) activeTurn.confirmedByClientId = true;
+      if (step.index >= 0) {
+        activeTurn.confirmedStepIndex = step.index;
+        if (cascadeId != null) {
+          _claimedStepIndicesFor(cascadeId).add(step.index);
+        }
+      }
+    }
     if (split) {
       _state.optimisticSplitStep = null;
       _optimisticSplit = null;
@@ -1101,8 +1501,14 @@ class MessageQueue {
   Future<bool> _reconcileSend(
     String cascadeId,
     PendingTurn turn,
-    bool Function() current,
-  ) async {
+    bool Function() current, {
+    int? expectedContext,
+  }) async {
+    final ctx = expectedContext ?? _session.serverContext;
+    if (current() &&
+        _isTurnReliablyConfirmed(cascadeId, turn, expectedContext: ctx)) {
+      return true;
+    }
     final params = {'cascadeId': cascadeId};
     Future<Map<String, dynamic>> readSteps() => _rpc(
       'GetCascadeTrajectorySteps',
@@ -1116,23 +1522,42 @@ class MessageQueue {
           (trajectory is Map ? trajectory['steps'] : null);
     }
 
-    var response = await readSteps();
-    var rawSteps = stepsOf(response);
-    if ((rawSteps == null || (rawSteps is List && rawSteps.isEmpty)) &&
-        current()) {
-      await _rpc(
-        'LoadTrajectory',
-        params,
-        kLanguageServerService,
-        const Duration(seconds: 12),
-      );
-      if (current()) {
-        response = await readSteps();
-        rawSteps = stepsOf(response);
+    late Map<String, dynamic> response;
+    Object? rawSteps;
+    try {
+      response = await readSteps();
+      rawSteps = stepsOf(response);
+      if ((rawSteps == null || (rawSteps is List && rawSteps.isEmpty)) &&
+          current()) {
+        if (_isTurnReliablyConfirmed(cascadeId, turn, expectedContext: ctx)) {
+          return true;
+        }
+        await _rpc(
+          'LoadTrajectory',
+          params,
+          kLanguageServerService,
+          const Duration(seconds: 12),
+        );
+        if (current()) {
+          if (_isTurnReliablyConfirmed(cascadeId, turn, expectedContext: ctx)) {
+            return true;
+          }
+          response = await readSteps();
+          rawSteps = stepsOf(response);
+        }
       }
+    } catch (_) {
+      if (current() &&
+          _isTurnReliablyConfirmed(cascadeId, turn, expectedContext: ctx)) {
+        return true;
+      }
+      rethrow;
     }
     if (!current()) {
       throw StateError('Account changed while checking the previous send.');
+    }
+    if (_isTurnReliablyConfirmed(cascadeId, turn, expectedContext: ctx)) {
+      return true;
     }
     if (rawSteps is! List || rawSteps.length < turn.baselineSummaryStepCount) {
       throw StateError(
@@ -1141,6 +1566,7 @@ class MessageQueue {
     }
     var earlierMatches = 0;
     var newMatches = 0;
+    var matchedByClientId = false;
     var ambiguous = false;
     for (var index = 0; index < rawSteps.length; index++) {
       final raw = rawSteps[index];
@@ -1163,8 +1589,34 @@ class MessageQueue {
         }
         continue;
       }
-      if (step.kind != ChatStepKind.userInput ||
-          step.text.trim() != turn.text) {
+      if (step.kind != ChatStepKind.userInput) {
+        continue;
+      }
+      final stepClientId = _extractClientMessageId(step.raw);
+      if (stepClientId != null) {
+        _recordConfirmedClientMessageId(
+          cascadeId,
+          stepClientId,
+          serverContext: ctx,
+        );
+      }
+      if (turn.clientMessageId != null && stepClientId != null) {
+        if (turn.clientMessageId != stepClientId) {
+          continue;
+        }
+        // Exact clientMessageId match — do NOT reject due to text normalization.
+        turn.confirmed = true;
+        turn.confirmedByClientId = true;
+        turn.confirmedStepIndex = index;
+        matchedByClientId = true;
+        if (index < turn.baselineSummaryStepCount) {
+          earlierMatches++;
+        } else {
+          newMatches++;
+        }
+        continue;
+      }
+      if (step.text.trim() != turn.text) {
         continue;
       }
       if (turn.matchesStep(step)) {
@@ -1174,12 +1626,6 @@ class MessageQueue {
           newMatches++;
         }
       } else if (index >= turn.baselineSummaryStepCount) {
-        final stepClientId = _extractClientMessageId(step.raw);
-        if (turn.clientMessageId != null &&
-            stepClientId != null &&
-            turn.clientMessageId != stepClientId) {
-          continue;
-        }
         final media = PendingTurn._stepAttachments(step);
         ambiguous |=
             media == null ||
@@ -1190,6 +1636,7 @@ class MessageQueue {
             );
       }
     }
+    if (matchedByClientId) return true;
     if (ambiguous ||
         newMatches > 1 ||
         (newMatches == 1 &&
@@ -1263,11 +1710,17 @@ class MessageQueue {
         if (!current()) {
           staleContext = true;
         } else {
+          if (_isTurnReliablyConfirmed(cascadeId, turn, expectedContext: ctx)) {
+            return true;
+          }
           _reportCaught('RECONCILE_SEND', e, null, 'DEBUG');
         }
       }
       if (staleContext || !current()) {
         throw StateError('Account changed while checking the previous send.');
+      }
+      if (_isTurnReliablyConfirmed(cascadeId, turn, expectedContext: ctx)) {
+        return true;
       }
       if (trajStatus != null && runStatusIsActive(trajStatus)) {
         throw StateError(
@@ -1279,6 +1732,10 @@ class MessageQueue {
           'Could not verify whether the conversation is idle before retrying the previous send.',
         );
       }
+    }
+    if (current() &&
+        _isTurnReliablyConfirmed(cascadeId, turn, expectedContext: ctx)) {
+      return true;
     }
     return false;
   }
@@ -1297,7 +1754,12 @@ class MessageQueue {
     final unconfirmed = message._unconfirmedTurn;
     if (unconfirmed != null) {
       try {
-        final landed = await _reconcileSend(cascadeId, unconfirmed, current);
+        final landed = await _reconcileSend(
+          cascadeId,
+          unconfirmed,
+          current,
+          expectedContext: context,
+        );
         if (!current()) {
           return StateError(
             'Account changed while checking the previous send.',
@@ -1340,7 +1802,19 @@ class MessageQueue {
       );
     }
     final clientMessageId =
-        _extractClientMessageId(message._request) ?? _generateClientMessageId();
+        message._clientMessageId ??=
+            _extractClientMessageId(message._request) ??
+            _generateClientMessageId();
+    if (_isClientMessageConfirmed(
+      cascadeId,
+      clientMessageId,
+      expectedContext: context,
+    )) {
+      queue.ready =
+          queue.pendingTurns.isEmpty && _state.stateFor(cascadeId).idle;
+      unawaited(_refreshConversations());
+      return null;
+    }
     final turn = _createPendingTurn(
       cascadeId,
       text,
@@ -1390,6 +1864,7 @@ class MessageQueue {
       _scheduleNextPoll();
       final rpcResp = await response;
       if (current()) {
+        final hadPending = queue.pendingTurns.isNotEmpty;
         if (queue.pendingTurns.contains(turn) &&
             _isPendingTurnObservedAfterSend(cascadeId, turn, rpcResp)) {
           updateQueueReadiness(
@@ -1397,6 +1872,12 @@ class MessageQueue {
             ready: false,
             observedTurns: [turn],
           );
+        }
+        if (hadPending && queue.pendingTurns.isEmpty) {
+          _notify({
+            ..._state.conversationSlicesFor(cascadeId),
+            ChangeSlice.sidebar,
+          });
         }
         unawaited(_refreshConversations());
       }
@@ -1408,11 +1889,30 @@ class MessageQueue {
             r'timed out|deadline[_ ]exceeded',
             caseSensitive: false,
           ).hasMatch('$e');
+      if (timedOut &&
+          current() &&
+          _isTurnReliablyConfirmed(
+            cascadeId,
+            turn,
+            expectedContext: context,
+          )) {
+        message._unconfirmedTurn = null;
+        queue.pendingTurns.remove(turn);
+        queue.ready =
+            queue.pendingTurns.isEmpty && _state.stateFor(cascadeId).idle;
+        unawaited(_refreshConversations());
+        return null;
+      }
       if (timedOut || !current()) {
         message._unconfirmedTurn = turn;
         if (current()) {
           try {
-            final landed = await _reconcileSend(cascadeId, turn, current);
+            final landed = await _reconcileSend(
+              cascadeId,
+              turn,
+              current,
+              expectedContext: context,
+            );
             if (current() && landed) {
               message._unconfirmedTurn = null;
               queue.pendingTurns.remove(turn);
@@ -1478,9 +1978,16 @@ class MessageQueue {
 
   void removeAccountQueues(String accountId) {
     _profileMessageQueues.remove(accountId)?.clear();
+    _profileClaimedStepIndices.remove(accountId)?.clear();
+    _profileConfirmedClientIds.remove(accountId)?.clear();
   }
 
   void resetPendingTurns() {
+    _optimisticMain = null;
+    _optimisticSplit = null;
+    final accountId = _readActiveAccount().id;
+    _profileClaimedStepIndices.remove(accountId);
+    _profileConfirmedClientIds.remove(accountId);
     for (final entry in messageQueues.entries.toList()) {
       final queue = entry.value;
       queue.pendingTurns.clear();

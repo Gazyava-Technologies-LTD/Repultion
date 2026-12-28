@@ -36,11 +36,19 @@ String _formatLocalShortDay(DateTime localTime, String language) {
   };
 }
 
-/// Formats relative countdown to [resetTime] using [clock.now()].
-String formatQuotaResetRelative(DateTime? resetTime, String language) {
+/// Formats relative countdown to [resetTime] using [now] (defaults to [clock.now()]).
+/// Treats timestamps at or before [now] identically to [formatQuotaResetAbsolute]
+/// as `'Resets soon'`.
+String formatQuotaResetRelative(
+  DateTime? resetTime,
+  String language, {
+  DateTime? now,
+}) {
   if (resetTime == null) return '';
-  final diff = resetTime.toUtc().difference(clock.now().toUtc());
-  if (diff.isNegative) return translate(language, 'Resets soon');
+  final nowUtc = (now ?? clock.now()).toUtc();
+  final resetUtc = resetTime.toUtc();
+  if (!resetUtc.isAfter(nowUtc)) return translate(language, 'Resets soon');
+  final diff = resetUtc.difference(nowUtc);
   final days = diff.inDays;
   final hours = diff.inHours % 24;
   final mins = diff.inMinutes % 60;
@@ -53,15 +61,19 @@ String formatQuotaResetRelative(DateTime? resetTime, String language) {
 }
 
 /// Formats absolute local reset time (time only for today, otherwise day + time;
-/// 24-hour clock for ru/lv). Returns `'Resets soon'` for past timestamps and
-/// `''` when [resetTime] is null.
-String formatQuotaResetAbsolute(DateTime? resetTime, String language) {
+/// 24-hour clock for ru/lv). Returns `'Resets soon'` for past or equal timestamps
+/// and `''` when [resetTime] is null.
+String formatQuotaResetAbsolute(
+  DateTime? resetTime,
+  String language, {
+  DateTime? now,
+}) {
   if (resetTime == null) return '';
-  final now = clock.now();
-  if (!resetTime.toUtc().isAfter(now.toUtc())) {
+  final snapshot = now ?? clock.now();
+  if (!resetTime.toUtc().isAfter(snapshot.toUtc())) {
     return translate(language, 'Resets soon');
   }
-  final nowLocal = now.toLocal();
+  final nowLocal = snapshot.toLocal();
   final rtLocal = resetTime.toLocal();
   final timeStr = _formatLocalClockTime(rtLocal, language);
   final dayDiff = DateTime.utc(rtLocal.year, rtLocal.month, rtLocal.day)
@@ -77,11 +89,18 @@ String formatQuotaResetAbsolute(DateTime? resetTime, String language) {
   return translate(language, 'Resets {0}, {1}', [dayStr, timeStr]);
 }
 
-/// Combines absolute local reset time with relative countdown when in future.
-String formatQuotaResetCombined(DateTime? resetTime, String language) {
-  final absolute = formatQuotaResetAbsolute(resetTime, language);
+/// Combines absolute local reset time with relative countdown when in future,
+/// taking a single [now] snapshot so both parts never disagree at the boundary.
+String formatQuotaResetCombined(
+  DateTime? resetTime,
+  String language, {
+  DateTime? now,
+}) {
+  if (resetTime == null) return '';
+  final snapshot = now ?? clock.now();
+  final absolute = formatQuotaResetAbsolute(resetTime, language, now: snapshot);
   if (absolute.isEmpty) return '';
-  final relative = formatQuotaResetRelative(resetTime, language);
+  final relative = formatQuotaResetRelative(resetTime, language, now: snapshot);
   if (relative.isEmpty || relative == absolute) return absolute;
   return '$absolute ($relative)';
 }

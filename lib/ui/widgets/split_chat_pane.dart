@@ -111,14 +111,20 @@ class _SplitChatPaneState extends State<SplitChatPane> {
 /// history and steps belonging to the side question itself.
 ///
 /// Optimistic steps (`index < 0`) are always classified as own steps.
-/// Prefers `metadata.sourceTrajectoryStepInfo` (`isInheritedFromFork`) over
-/// ephemeral boundary heuristics so that boundaries arriving after the user
-/// question never swallow the `/btw` question into inherited history.
+/// Resolution order:
+/// 1. `metadata.sourceTrajectoryStepInfo` (`isInheritedFromFork`),
+/// 2. Recorded [forkStepCount] captured when the side question was forked,
+/// 3. Ephemeral boundary marker: if the first visible step after the boundary
+///    is a non-user step (the agent's reply), the boundary arrived *after* the
+///    first side question, so the last `userInput` before the boundary starts
+///    the own history; otherwise steps before the boundary are inherited (this
+///    handles both boundary-before-question and empty forks from Overview).
 @visibleForTesting
 ({List<ChatStep> inherited, List<ChatStep> own}) partitionSideQuestionSteps(
   List<ChatStep> allSteps,
-  List<ChatStep> visibleSteps,
-) {
+  List<ChatStep> visibleSteps, {
+  int? forkStepCount,
+}) {
   var lastForkIdx = -1;
   for (final s in allSteps) {
     if (s.index >= 0 && s.isInheritedFromFork && s.index > lastForkIdx) {
@@ -130,6 +136,19 @@ class _SplitChatPaneState extends State<SplitChatPane> {
     final own = <ChatStep>[];
     for (final s in visibleSteps) {
       if (s.index >= 0 && (s.isInheritedFromFork || s.index <= lastForkIdx)) {
+        inherited.add(s);
+      } else {
+        own.add(s);
+      }
+    }
+    return (inherited: inherited, own: own);
+  }
+
+  if (forkStepCount != null && forkStepCount > 0) {
+    final inherited = <ChatStep>[];
+    final own = <ChatStep>[];
+    for (final s in visibleSteps) {
+      if (s.index >= 0 && s.index < forkStepCount) {
         inherited.add(s);
       } else {
         own.add(s);
@@ -159,12 +178,36 @@ class _SplitChatPaneState extends State<SplitChatPane> {
     return (inherited: const <ChatStep>[], own: visibleSteps);
   }
 
-  final hasUserAfterBoundary = visibleSteps.any(
-    (s) =>
-        s.kind == ChatStepKind.userInput &&
-        (s.index < 0 || s.index > boundaryIdx),
-  );
-  if (!hasUserAfterBoundary) {
+  ChatStep? firstAfterBoundary;
+  ChatStep? lastBeforeBoundary;
+  for (final s in visibleSteps) {
+    if (s.index < 0) continue;
+    if (s.index < boundaryIdx) {
+      if (lastBeforeBoundary == null || s.index > lastBeforeBoundary.index) {
+        lastBeforeBoundary = s;
+      }
+    } else if (s.index > boundaryIdx) {
+      if (firstAfterBoundary == null || s.index < firstAfterBoundary.index) {
+        firstAfterBoundary = s;
+      }
+    }
+  }
+
+  // Boundary arrived AFTER the first side question when:
+  // - the first visible step after the boundary is a non-user step (agent reply), OR
+  // - nothing visible arrived after the boundary yet and the step immediately
+  //   before the boundary is a user question following earlier inherited steps.
+  final boundaryAfterFirstQuestion =
+      (firstAfterBoundary != null &&
+          firstAfterBoundary.kind != ChatStepKind.userInput) ||
+      (firstAfterBoundary == null &&
+          lastBeforeBoundary != null &&
+          lastBeforeBoundary.kind == ChatStepKind.userInput &&
+          visibleSteps.any(
+            (s) => s.index >= 0 && s.index < lastBeforeBoundary!.index,
+          ));
+
+  if (boundaryAfterFirstQuestion) {
     var questionIdx = -1;
     for (final s in visibleSteps) {
       if (s.index >= 0 &&
@@ -205,7 +248,7 @@ String _resolveSideQuestionHeaderTitle(
   AgyController ctrl,
   String? cid,
 ) {
-  final parentId = ctrl.parentConversationIdFor(cid) ?? ctrl.activeCascadeId;
+  final parentId = ctrl.parentConversationIdFor(cid);
   if (parentId != null && parentId.isNotEmpty && parentId != cid) {
     final parentConv = ctrl.conversations
         .where((c) => c.cascadeId == parentId)
@@ -256,9 +299,17 @@ void _insertSideQuestionToMain(
   String cid, {
   String? replyText,
 }) {
-  final snippetSource = (replyText != null && replyText.trim().isNotEmpty)
-      ? replyText
-      : _latestSplitReplySnippet(ctrl.splitVisibleSteps);
+  final String snippetSource;
+  if (replyText != null && replyText.trim().isNotEmpty) {
+    snippetSource = replyText;
+  } else {
+    final ownSteps = partitionSideQuestionSteps(
+      ctrl.splitSteps,
+      ctrl.splitVisibleSteps,
+      forkStepCount: ctrl.sideQuestionForkStepCountFor(cid),
+    ).own;
+    snippetSource = _latestSplitReplySnippet(ownSteps);
+  }
   if (snippetSource.trim().isNotEmpty) {
     ctrl.recordConversationSnippet(cid, snippetSource);
   }
@@ -328,6 +379,7 @@ class _SplitHeader extends StatelessWidget {
           ),
           if (cid != null && cid.isNotEmpty)
             IconButton(
+              key: const ValueKey('split_header_insert_to_main'),
               tooltip: context.tr('Insert to main conversation'),
               visualDensity: VisualDensity.compact,
               onPressed: () => _insertSideQuestionToMain(context, ctrl, cid),
@@ -473,10 +525,15 @@ class _SplitHistoryState extends State<_SplitHistory> {
     final visible = ctrl.splitVisibleSteps;
     final isSideQuestion = ctrl.splitIsSideQuestion;
     final partitioned = isSideQuestion
-        ? partitionSideQuestionSteps(ctrl.splitSteps, visible)
+        ? partitionSideQuestionSteps(
+            ctrl.splitSteps,
+            visible,
+            forkStepCount: ctrl.sideQuestionForkStepCountFor(cascadeId),
+          )
         : (inherited: const <ChatStep>[], own: visible);
     final inheritedVisible = partitioned.inherited;
     final ownVisible = partitioned.own;
+    final ownStepsIdentity = Set<ChatStep>.identity()..addAll(ownVisible);
     final effectiveVisible = (inheritedVisible.isNotEmpty &&
             !_showInheritedContext)
         ? ownVisible
@@ -619,7 +676,10 @@ class _SplitHistoryState extends State<_SplitHistory> {
                     inheritedCount: inheritedVisible.length,
                   )
                 : null,
-            onInsertToMain: (isSideQuestion && isReply(entry))
+            onInsertToMain:
+                (isSideQuestion &&
+                    isReply(entry) &&
+                    ownStepsIdentity.contains(step))
                 ? () => _insertSideQuestionToMain(
                     context,
                     ctrl,
@@ -701,7 +761,6 @@ class _SplitHistoryState extends State<_SplitHistory> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
             child: Row(
-              mainAxisSize: MainAxisSize.min,
               children: [
                 AgyFourDotSpinner(
                   size: 13,
@@ -709,10 +768,14 @@ class _SplitHistoryState extends State<_SplitHistory> {
                   semanticsLabel: context.tr('Working…'),
                 ),
                 const SizedBox(width: 8),
-                Text(
-                  context.tr('Working…'),
-                  style: textTheme.labelSmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
+                Flexible(
+                  child: Text(
+                    context.tr('Working…'),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
               ],

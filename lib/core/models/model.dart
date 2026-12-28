@@ -175,12 +175,27 @@ class ModelFamilyGroup {
           final desc = list
               .map((v) => v.description)
               .firstWhere((d) => d.isNotEmpty, orElse: () => '');
-          final quota = list
-              .map((v) => v.quotaRemainingFraction)
-              .firstWhere((q) => q != null, orElse: () => null);
-          final reset = list
-              .map((v) => v.quotaResetTime)
-              .firstWhere((r) => r != null && r.isNotEmpty, orElse: () => null);
+          final quotaSource =
+              list
+                  .where(
+                    (v) =>
+                        v.quotaRemainingFraction != null &&
+                        v.quotaResetTime != null &&
+                        v.quotaResetTime!.isNotEmpty,
+                  )
+                  .firstOrNull ??
+              list
+                  .where((v) => v.quotaRemainingFraction != null)
+                  .firstOrNull ??
+              list
+                  .where(
+                    (v) =>
+                        v.quotaResetTime != null &&
+                        v.quotaResetTime!.isNotEmpty,
+                  )
+                  .firstOrNull;
+          final quota = quotaSource?.quotaRemainingFraction;
+          final reset = quotaSource?.quotaResetTime;
           return ModelFamilyGroup(
             familyName: fam,
             provider: first.provider,

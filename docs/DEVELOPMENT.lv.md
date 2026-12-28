@@ -85,7 +85,7 @@ flutter analyze --no-pub
 flutter test --no-pub
 ```
 
-Lai pārbaudītu saskarni angļu un latviešu valodā, palaidiet `flutter test --no-pub test/ui/localization_test.dart test/ui/layout_sweep_test.dart`. Testi pārbauda valodas izvēles saglabāšanu, meklēšanu iestatījumos, vērtību ievietošanu tekstā un abus noformējumus dažādos loga izmēros un teksta mērogos.
+Lai pārbaudītu saskarni angļu, latviešu un krievu valodā, palaidiet `flutter test --no-pub test/l10n_test.dart test/ui/localization_test.dart test/ui/layout_sweep_test.dart`. Testi pārbauda vārdnīcu pilnību, valodas izvēles saglabāšanu, meklēšanu iestatījumos, vērtību ievietošanu tekstā un abus noformējumus dažādos loga izmēros un teksta mērogos.
 
 Salīdziniet Nix momentuzņēmumu vidē Bash, izmantojot `yq` v4 un `jq`.
 

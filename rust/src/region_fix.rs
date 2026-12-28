@@ -37,7 +37,7 @@ static ALPHA_PATCHED_RE: Lazy<Regex> = Lazy::new(|| {
         .expect("valid ALPHA_PATCHED regex")
 });
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct AlphaBackup {
     binary_path: String,
     file_offset: u64,
@@ -45,6 +45,49 @@ struct AlphaBackup {
     orig_bytes: Vec<u8>,
     #[serde(default = "default_legacy_patch_bytes")]
     patch_bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum AlphaBackupFile {
+    Multi { entries: Vec<AlphaBackup> },
+    Single(AlphaBackup),
+}
+
+fn load_backups(bp: &Path) -> Result<Vec<AlphaBackup>, String> {
+    if !bp.is_file() {
+        return Ok(Vec::new());
+    }
+    let raw = fs::read_to_string(bp)
+        .map_err(|e| format!("failed to read backup {}: {e}", bp.display()))?;
+    let parsed: AlphaBackupFile = serde_json::from_str(&raw)
+        .map_err(|e| format!("invalid backup {}: {e}", bp.display()))?;
+    Ok(match parsed {
+        AlphaBackupFile::Multi { entries } => entries,
+        AlphaBackupFile::Single(entry) => vec![entry],
+    })
+}
+
+fn save_backups(bp: &Path, entries: &[AlphaBackup]) -> Result<(), String> {
+    if entries.is_empty() {
+        if bp.is_file() {
+            let _ = fs::remove_file(bp);
+        }
+        return Ok(());
+    }
+    if let Some(parent) = bp.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create backup dir {}: {e}", parent.display()))?;
+    }
+    let payload = if entries.len() == 1 {
+        serde_json::to_string_pretty(&entries[0])
+    } else {
+        serde_json::to_string_pretty(&AlphaBackupFile::Multi {
+            entries: entries.to_vec(),
+        })
+    }
+    .map_err(|e| format!("failed to serialize backup: {e}"))?;
+    fs::write(bp, payload).map_err(|e| format!("failed to write backup {}: {e}", bp.display()))
 }
 
 fn default_legacy_patch_bytes() -> Vec<u8> {
@@ -500,8 +543,10 @@ fn read_bytes_at(binary_path: &Path, file_offset: u64, len: usize) -> Result<Vec
 }
 
 /// Ensures `binary_path` on disk matches `enabled` (`true` -> `1`, `false` -> `0`).
-/// Saves the original bytes in `<data_dir>/alpha_gate_backup.json` before patching
-/// so disabling the toggle cleanly restores the exact original `je` instruction.
+///
+/// Supports Windows PE64 and Linux ELF64 (x86-64) binaries. Requires a `data_dir`
+/// for saving per-path backup records in `<data_dir>/alpha_gate_backup.json` so
+/// switching between binary paths never clobbers an earlier binary's backup.
 pub fn sync_alpha_override_on_disk(
     binary_path: &Path,
     data_dir: Option<&Path>,
@@ -510,25 +555,29 @@ pub fn sync_alpha_override_on_disk(
     let backup_path = backup_file_path(data_dir);
 
     if enabled {
-        let pe = fs::read(binary_path)
+        let bin = fs::read(binary_path)
             .map_err(|e| format!("failed to read {}: {e}", binary_path.display()))?;
-        if let Some(site) = find_unpatched_site(&pe) {
-            if let Some(ref bp) = backup_path {
-                if let Some(parent) = bp.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                let backup = AlphaBackup {
-                    binary_path: binary_path.to_string_lossy().to_string(),
-                    file_offset: site.file_offset,
-                    file_len: pe.len() as u64,
-                    orig_bytes: site.orig_bytes.clone(),
-                    patch_bytes: site.patch_bytes.clone(),
-                };
-                let json = serde_json::to_string_pretty(&backup)
-                    .map_err(|e| format!("failed to serialize backup: {e}"))?;
-                fs::write(bp, json)
-                    .map_err(|e| format!("failed to write backup {}: {e}", bp.display()))?;
+        if let Some(site) = find_unpatched_site(&bin) {
+            let Some(bp) = backup_path else {
+                return Err(
+                    "refusing to patch binary without a backup data directory".to_string(),
+                );
+            };
+            let binary_path_str = binary_path.to_string_lossy().to_string();
+            let mut entries = load_backups(&bp)?;
+            let new_backup = AlphaBackup {
+                binary_path: binary_path_str.clone(),
+                file_offset: site.file_offset,
+                file_len: bin.len() as u64,
+                orig_bytes: site.orig_bytes.clone(),
+                patch_bytes: site.patch_bytes.clone(),
+            };
+            if let Some(existing) = entries.iter_mut().find(|e| e.binary_path == binary_path_str) {
+                *existing = new_backup;
+            } else {
+                entries.push(new_backup);
             }
+            save_backups(&bp, &entries)?;
 
             write_bytes_at(binary_path, site.file_offset, &site.patch_bytes)?;
             return Ok(AlphaDiskOutcome::Updated {
@@ -537,7 +586,7 @@ pub fn sync_alpha_override_on_disk(
             });
         }
 
-        if find_patched_gate_file_offset(&pe).is_some() {
+        if find_patched_gate_file_offset(&bin).is_some() {
             return Ok(AlphaDiskOutcome::AlreadyMatches(true));
         }
 
@@ -552,14 +601,16 @@ pub fn sync_alpha_override_on_disk(
         return Ok(AlphaDiskOutcome::AlreadyMatches(false));
     }
 
-    let raw = fs::read_to_string(&bp)
-        .map_err(|e| format!("failed to read backup {}: {e}", bp.display()))?;
-    let backup: AlphaBackup = serde_json::from_str(&raw)
-        .map_err(|e| format!("invalid backup {}: {e}", bp.display()))?;
+    let mut entries = load_backups(&bp)?;
+    let path_str = binary_path.to_string_lossy().to_string();
+    let Some(pos) = entries.iter().position(|b| b.binary_path == path_str) else {
+        return Ok(AlphaDiskOutcome::AlreadyMatches(false));
+    };
+    let backup = entries[pos].clone();
 
     let meta = fs::metadata(binary_path)
         .map_err(|e| format!("stat failed for {}: {e}", binary_path.display()))?;
-    if backup.binary_path != binary_path.to_string_lossy() || backup.file_len != meta.len() {
+    if backup.file_len != meta.len() {
         return Ok(AlphaDiskOutcome::AlreadyMatches(false));
     }
 
@@ -569,7 +620,8 @@ pub fn sync_alpha_override_on_disk(
 
     let current = read_bytes_at(binary_path, backup.file_offset, backup.orig_bytes.len())?;
     if current == backup.orig_bytes {
-        let _ = fs::remove_file(&bp);
+        entries.remove(pos);
+        save_backups(&bp, &entries)?;
         return Ok(AlphaDiskOutcome::AlreadyMatches(false));
     }
     if current != backup.patch_bytes {
@@ -580,7 +632,8 @@ pub fn sync_alpha_override_on_disk(
     }
 
     write_bytes_at(binary_path, backup.file_offset, &backup.orig_bytes)?;
-    let _ = fs::remove_file(&bp);
+    entries.remove(pos);
+    save_backups(&bp, &entries)?;
     Ok(AlphaDiskOutcome::Updated {
         enabled: false,
         file_offset: backup.file_offset,
@@ -601,7 +654,7 @@ pub fn inspect_alpha_gate_status(
         };
     };
     let path_str = path.to_string_lossy().to_string();
-    let Ok(pe) = fs::read(path) else {
+    let Ok(bin) = fs::read(path) else {
         return AlphaGateStatus {
             state: "unknown".to_string(),
             can_restore: false,
@@ -609,12 +662,14 @@ pub fn inspect_alpha_gate_status(
         };
     };
 
-    if find_patched_gate_file_offset(&pe).is_some() {
+    if find_patched_gate_file_offset(&bin).is_some() {
         let can_restore = backup_file_path(data_dir)
-            .filter(|bp| bp.is_file())
-            .and_then(|bp| fs::read_to_string(bp).ok())
-            .and_then(|raw| serde_json::from_str::<AlphaBackup>(&raw).ok())
-            .is_some_and(|b| b.binary_path == path_str && b.file_len == pe.len() as u64);
+            .and_then(|bp| load_backups(&bp).ok())
+            .is_some_and(|entries| {
+                entries
+                    .iter()
+                    .any(|b| b.binary_path == path_str && b.file_len == bin.len() as u64)
+            });
         return AlphaGateStatus {
             state: "patched".to_string(),
             can_restore,
@@ -622,7 +677,7 @@ pub fn inspect_alpha_gate_status(
         };
     }
 
-    if find_alpha_gate_file_offset(&pe).is_some() {
+    if find_alpha_gate_file_offset(&bin).is_some() {
         return AlphaGateStatus {
             state: "unpatched".to_string(),
             can_restore: false,
@@ -933,7 +988,7 @@ mod tests {
     }
 
     #[test]
-    fn elf64_gopclntab_finds_and_restores_with_nonzero_text_start() {
+    fn elf64_gopclntab_finds_patches_and_restores_preserving_permissions() {
         let dir = tempdir().expect("tempdir");
         let bin_path = dir.path().join("language_server");
         let data_dir = dir.path().join("data");
@@ -951,11 +1006,11 @@ mod tests {
             64,
             b"google3/third_party/jetski/language_server/auth_client/authclient.(*PersonalAuthValidator).Validate",
         );
-        // textStart = text_va + 0x100 (non-zero delta to exercise ELF VA math).
         pcln[24..32].copy_from_slice(&(text_va + 0x100).to_le_bytes());
 
         let original_elf = build_synthetic_elf64(62, text_va, &text, Some((b".gopclntab", &pcln)));
         fs::write(&bin_path, &original_elf).expect("write elf");
+        let orig_perms = fs::metadata(&bin_path).expect("meta").permissions();
 
         let res1 = sync_alpha_override_on_disk(&bin_path, Some(&data_dir), true).expect("enable");
         assert_eq!(
@@ -971,9 +1026,12 @@ mod tests {
             &[0xC6, 0x46, 0x08, 0x01, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90]
         );
         assert_eq!(
-            inspect_alpha_gate_status(Some(&bin_path), Some(&data_dir)).state,
-            "patched"
+            fs::metadata(&bin_path).expect("meta patched").permissions(),
+            orig_perms
         );
+        let st = inspect_alpha_gate_status(Some(&bin_path), Some(&data_dir));
+        assert_eq!(st.state, "patched");
+        assert!(st.can_restore);
 
         let res2 = sync_alpha_override_on_disk(&bin_path, Some(&data_dir), false).expect("disable");
         assert_eq!(
@@ -984,6 +1042,11 @@ mod tests {
             }
         );
         assert_eq!(fs::read(&bin_path).expect("restored"), original_elf);
+        assert_eq!(
+            fs::metadata(&bin_path).expect("meta restored").permissions(),
+            orig_perms
+        );
+        assert!(!data_dir.join("alpha_gate_backup.json").exists());
     }
 
     #[test]
@@ -1026,13 +1089,67 @@ mod tests {
         sync_alpha_override_on_disk(&aob_path, Some(&data_dir), false).expect("restore aob");
         assert_eq!(fs::read(&aob_path).expect("restored aob"), aob_elf);
 
-        // 3. ARM64 ELF64 (EM_AARCH64 = 183) must be rejected cleanly.
+        // 3. ARM64 ELF64 (EM_AARCH64 = 183) must be rejected cleanly without modifying bytes.
         let arm_path = dir.path().join("ls_arm64");
         let arm_elf = build_synthetic_elf64(183, 0x401000, &aob_text, None);
         fs::write(&arm_path, &arm_elf).expect("write arm64 elf");
+        let arm_perms = fs::metadata(&arm_path).expect("meta arm").permissions();
         assert_eq!(
             inspect_alpha_gate_status(Some(&arm_path), Some(&data_dir)).state,
             "unknown"
         );
+        assert!(sync_alpha_override_on_disk(&arm_path, Some(&data_dir), true).is_err());
+        assert_eq!(fs::read(&arm_path).expect("unchanged arm64"), arm_elf);
+        assert_eq!(
+            fs::metadata(&arm_path).expect("meta arm after").permissions(),
+            arm_perms
+        );
+    }
+
+    #[test]
+    fn refuses_patch_without_data_dir_and_preserves_backups_across_multiple_paths() {
+        let dir = tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let rdata = build_synthetic_gopclntab(
+            0,
+            32,
+            b"google3/third_party/jetski/language_server/auth_client/authclient.(*PersonalAuthValidator).Validate",
+        );
+        let mut text = vec![0x90u8; 32];
+        text[8..14].copy_from_slice(&[0x80, 0x78, 0x08, 0x00, 0x74, 0x10]);
+        let orig_pe = build_synthetic_pe(&text, Some(&rdata));
+        let orig_elf = build_synthetic_elf64(62, 0x401000, &text, Some((b".gopclntab", &rdata)));
+
+        let bin_a = dir.path().join("language_server_a.exe");
+        let bin_b = dir.path().join("language_server_b");
+        fs::write(&bin_a, &orig_pe).expect("write a");
+        fs::write(&bin_b, &orig_elf).expect("write b");
+        let perms_a = fs::metadata(&bin_a).expect("meta a").permissions();
+        let perms_b = fs::metadata(&bin_b).expect("meta b").permissions();
+
+        // 1. Missing data_dir refuses to patch both PE and ELF and leaves bytes + permissions intact.
+        assert!(sync_alpha_override_on_disk(&bin_a, None, true).is_err());
+        assert_eq!(fs::read(&bin_a).expect("a unchanged"), orig_pe);
+        assert_eq!(fs::metadata(&bin_a).expect("meta a").permissions(), perms_a);
+
+        assert!(sync_alpha_override_on_disk(&bin_b, None, true).is_err());
+        assert_eq!(fs::read(&bin_b).expect("b unchanged"), orig_elf);
+        assert_eq!(fs::metadata(&bin_b).expect("meta b").permissions(), perms_b);
+
+        // 2. Patch A, then switch to B and patch B: BOTH backups must remain valid and restorable!
+        sync_alpha_override_on_disk(&bin_a, Some(&data_dir), true).expect("patch a");
+        sync_alpha_override_on_disk(&bin_b, Some(&data_dir), true).expect("patch b");
+
+        assert!(inspect_alpha_gate_status(Some(&bin_a), Some(&data_dir)).can_restore);
+        assert!(inspect_alpha_gate_status(Some(&bin_b), Some(&data_dir)).can_restore);
+
+        // 3. Restoring A preserves B's backup; restoring B then cleans up the backup file.
+        sync_alpha_override_on_disk(&bin_a, Some(&data_dir), false).expect("restore a");
+        assert_eq!(fs::read(&bin_a).expect("a restored"), orig_pe);
+        assert!(inspect_alpha_gate_status(Some(&bin_b), Some(&data_dir)).can_restore);
+
+        sync_alpha_override_on_disk(&bin_b, Some(&data_dir), false).expect("restore b");
+        assert_eq!(fs::read(&bin_b).expect("b restored"), orig_elf);
+        assert!(!data_dir.join("alpha_gate_backup.json").exists());
     }
 }

@@ -109,7 +109,6 @@ class ConversationSummary {
       status.contains('CANCELING') ||
       status.contains('CANCELLING') ||
       notFullyIdle ||
-      backgroundTaskCount > 0 ||
       hasRunningSubagents;
 
   /// True when the agent itself is actively generating or running a turn,

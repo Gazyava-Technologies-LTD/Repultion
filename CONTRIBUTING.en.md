@@ -8,7 +8,7 @@ Thank you for contributing. These guidelines apply to changes across the project
 
 1. Read the [architecture overview](docs/ARCHITECTURE.en.md) and [build instructions](docs/DEVELOPMENT.en.md).
 2. Base colors and components on `lib/ui/theme.dart` and `lib/ui/design/` (`DynamicSchemeVariant.tonalSpot`). Follow the Antigravity layout and avoid visual clutter.
-3. Leave third-party binaries in the Antigravity installation untouched. Keep local files such as `backend/` and `language_server*` out of Git. The only existing exception is **Region fix (experimental)** in `rust/src/region_fix.rs`. It currently modifies the selected x86-64 `language_server` binary in place and retains one backup record in `alpha_gate_backup.json`. A separate copy is still pending. Get explicit agreement before extending this behavior.
+3. Leave third-party binaries in the Antigravity installation untouched. Keep local files such as `backend/` and `language_server*` out of Git. The only existing exception is **Region fix (experimental)** in `rust/src/region_fix.rs`. It supports x86-64 `language_server` binaries on Windows (PE64) and Linux (ELF64), requires a data directory before writing, and stores per-path backup records in `alpha_gate_backup.json` so switching versions preserves earlier backups. Get explicit agreement before extending this behavior.
 
 ## Pull request checklist
 

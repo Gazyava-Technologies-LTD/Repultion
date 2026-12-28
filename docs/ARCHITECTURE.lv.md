@@ -59,7 +59,7 @@ Ar `disableSidecars` izlaiž `--enable_sidecars`, piemēram, `poolStartProbeWork
 ### Vietējie moduļi
 
 - `config.rs` saglabā `ClientSettings`, tostarp `uiLanguage`, `plannerMode` (plānošana vai ātrais režīms) un `killOnExitJob`. Tas pārvalda profilu ceļus (`profile_gemini_dir`, `remove_profile_dir`), starpprocesu slēdzeni `.lease` ar `acquire_profile_lease` un argumentus ar `build_ls_args` un `build_ls_args_with_sidecars`. `server.rs` izolē vidi. Dart sinhronizē `userSettings` ar `~/.gemini/config/config.json`.
-- `region_fix.rs` nosaka eksperimentālā reģiona labojuma stāvokli Windows (PE64) un Linux (ELF64 x86-64) binārajos failos un pārvalda esošo labojumu uz vietas ar `sync_alpha_override_on_disk`. Vienīgais rezerves kopijas ieraksts failā `alpha_gate_backup.json` ir piesaistīts ceļam un faila lielumam. Versijas maiņa to var pārrakstīt, tāpēc atjaunošana ir atkarīga no versijas un faila stāvokļa.
+- `region_fix.rs` nosaka eksperimentālā reģiona labojuma stāvokli Windows (PE64) un Linux (ELF64 x86-64) binārajos failos un pārvalda labojumu uz vietas ar `sync_alpha_override_on_disk`. Pirms rakstīšanas obligāta ir datu mape, un `alpha_gate_backup.json` glabā rezerves kopiju ierakstus pa ceļiem (savietojami ar iepriekšējo viena ieraksta formātu), lai versijas maiņa nepārrakstītu iepriekšējā faila rezerves kopiju.
 - `error.rs` definē `CoreError` un `CoreResult` dzīves cikla, transporta, RPC, ievades, datņu ievades un izvades un JSON kļūdām. `diag_log.rs` rotē žurnālus pie 2 MiB. Vietējais `agy-watchdog` ziņo par `[UI_FREEZE]` un `[SLOW_FFI]`.
 - `clipboard.rs` sistēmā Windows nolasa `CF_HDROP`, `PNG` un `CF_DIB`. Linux lieto `wl-paste` vidē Wayland vai `xclip` vidē X11 formātiem `x-special/gnome-copied-files`, `text/uri-list` un PNG, JPEG, WebP vai GIF attēliem. macOS starpliktuves multivide nav ieviesta.
 
@@ -113,7 +113,7 @@ Pirms UTF-8 dekodēšanas pārbaude izmanto precīzus `AppUpdateTransfer.getByte
 
 ## 3. Lietotāja saskarne (`lib/ui/`)
 
-`ClientSettings.uiLanguage` glabā saskarnes valodu (`en` pēc noklusējuma vai `lv`) neatkarīgi no `voiceLanguage`. `lib/main.dart` iestata `MaterialApp` lokalizāciju. Lietotnes tekstam izmantojiet `context.tr` un pievienojiet tulkojumus failā `lib/l10n/lv.dart`. Nosaukumus un ceļus nododiet kā argumentus. Nemainiet lietotāja tekstu, modeļa atbildes vai protokola identifikatorus.
+`ClientSettings.uiLanguage` glabā saskarnes valodu (`en` pēc noklusējuma, `lv` vai `ru`) neatkarīgi no `voiceLanguage`. `lib/main.dart` iestata `MaterialApp` lokalizāciju. Lietotnes tekstam izmantojiet `context.tr` un pievienojiet tulkojumus failos `lib/l10n/lv.dart` un `lib/l10n/ru.dart`. Nosaukumus un ceļus nododiet kā argumentus. Nemainiet lietotāja tekstu, modeļa atbildes vai protokola identifikatorus.
 
 - `app_shell.dart` veido trīs slejas no `shell/` komponentiem. `sidebar/` nodrošina projektu un sarunu meklēšanu. `layout.dart` pārvalda pārejas un velkamu `ValueNotifier` dalītāju, `workspace.dart` sasaista darbvietas, `banners.dart` rāda paziņojumus. Iestatījumi atveras modālā logā. `SplitChatPane` apstrādā `/btw`.
 - `pages/settings/` ietver navigāciju, diagnostiku, SSH un balss ievadi failā `general.dart`. `pages/extensions/` ietver katalogu, instalētos spraudņus, MCP, automatizāciju, autorizāciju, atļaujas un konfigurāciju.

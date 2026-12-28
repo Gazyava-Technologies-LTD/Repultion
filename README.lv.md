@@ -137,7 +137,7 @@ Palaižot no repozitorija saknes, [FFI ielādētājs](lib/core/agy_ffi.dart) mek
 
 ## Pirmā sesija
 
-Lai pārslēgtu saskarni latviešu valodā, izvēlieties **Settings → General → Display language → Latviešu**. Sākotnēji lietotne ir angļu valodā. Runas atpazīšanas valodu izvēlas atsevišķi.
+Lai pārslēgtu saskarni latviešu vai krievu valodā, izvēlieties **Settings → General → Display language → Latviešu** (vai **Русский**). Sākotnēji lietotne ir angļu valodā. Runas atpazīšanas valodu izvēlas atsevišķi.
 
 1. Atveriet **Iestatījumi → Lietotne → Valodas serveris**. Ja serveris jau darbojas, pārejiet pie 3. soļa.
 2. Ja serveris ir konfigurēts, nospiediet **Palaist**. Citādi vispirms izvēlieties serveri.

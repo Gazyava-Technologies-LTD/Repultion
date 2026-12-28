@@ -27,12 +27,33 @@ use crate::service::{AgyService, InitOptions, StartServerOptions};
 static SERVICE: OnceCell<AgyService> = OnceCell::new();
 
 #[cfg(test)]
-use std::rc::Rc;
+use std::collections::HashMap;
+#[cfg(test)]
+use std::sync::Arc;
+#[cfg(test)]
+use std::thread::ThreadId;
 
 #[cfg(test)]
-thread_local! {
-    static TEST_SERVICE: once_cell::unsync::OnceCell<(Rc<AgyService>, tempfile::TempDir)> =
-        const { once_cell::unsync::OnceCell::new() };
+type TestServiceEntry = (Arc<AgyService>, tempfile::TempDir);
+
+#[cfg(test)]
+static TEST_SERVICES: once_cell::sync::Lazy<Mutex<HashMap<ThreadId, TestServiceEntry>>> =
+    once_cell::sync::Lazy::new(|| Mutex::new(HashMap::new()));
+
+#[cfg(test)]
+struct TestServiceGuard;
+
+#[cfg(test)]
+impl Drop for TestServiceGuard {
+    fn drop(&mut self) {
+        let removed = TEST_SERVICES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&std::thread::current().id());
+        // Drop outside the map lock and outside Windows DLL_THREAD_DETACH / TLS teardown
+        // so Tokio runtime worker threads can join without deadlocking on the loader lock.
+        drop(removed);
+    }
 }
 
 #[derive(Serialize)]
@@ -89,17 +110,18 @@ fn get_service() -> Result<&'static AgyService, String> {
 }
 
 #[cfg(test)]
-fn get_service() -> Result<Rc<AgyService>, String> {
-    TEST_SERVICE.with(|fixture| {
-        fixture
-            .get_or_try_init(|| {
-                let dir = tempfile::tempdir()?;
-                let service = AgyService::new_with_data_dir(dir.path().to_path_buf());
-                Ok::<_, std::io::Error>((Rc::new(service), dir))
-            })
-            .map(|(service, _)| Rc::clone(service))
-            .map_err(|error| error.to_string())
-    })
+fn get_service() -> Result<Arc<AgyService>, String> {
+    let tid = std::thread::current().id();
+    let mut map = TEST_SERVICES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((service, _)) = map.get(&tid) {
+        return Ok(Arc::clone(service));
+    }
+    let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let service = Arc::new(AgyService::new_with_data_dir(dir.path().to_path_buf()));
+    map.insert(tid, (Arc::clone(&service), dir));
+    Ok(service)
 }
 
 #[cfg(not(test))]
@@ -108,8 +130,13 @@ fn existing_service() -> Option<&'static AgyService> {
 }
 
 #[cfg(test)]
-fn existing_service() -> Option<Rc<AgyService>> {
-    TEST_SERVICE.with(|fixture| fixture.get().map(|(service, _)| Rc::clone(service)))
+fn existing_service() -> Option<Arc<AgyService>> {
+    let tid = std::thread::current().id();
+    TEST_SERVICES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&tid)
+        .map(|(service, _)| Arc::clone(service))
 }
 
 fn current_data_dir() -> Option<std::path::PathBuf> {
@@ -903,6 +930,7 @@ mod tests {
 
     #[test]
     fn ffi_async_stop_returns_stopped_status() {
+        let _guard = TestServiceGuard;
         let ptr = agy_core_stop_server_async();
         let response = unsafe { read_c_str(ptr) };
         unsafe { agy_core_free_string(ptr) };
@@ -914,6 +942,7 @@ mod tests {
 
     #[test]
     fn ffi_voice_status_cancel_stop_and_delete_validation() {
+        let _guard = TestServiceGuard;
         crate::voice::TEST_STATUS_PROBE.set(Some(|_, _| {
             (
                 None,
@@ -958,6 +987,7 @@ mod tests {
 
     #[test]
     fn ffi_remove_profile_dir_validates_and_removes() {
+        let _guard = TestServiceGuard;
         let bad_id = CString::new("../x").unwrap();
         let ptr = unsafe { agy_core_remove_profile_dir(bad_id.as_ptr()) };
         let resp = unsafe { read_c_str(ptr) };

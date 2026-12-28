@@ -31,7 +31,9 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
     (
       SettingsPageId.general, Icons.tune_rounded,
       'General',
-      'language valoda saskarne atļaujas izkārtojums balss mikrofons ievade ziņojumi permissions interface layout knowledge work software engineering input box voice '
+      'language valoda saskarne atļaujas izkārtojums balss mikrofons ievade ziņojumi '
+          'язык интерфейс разрешения макет голос микрофон диктовка ввод сообщения очередь отправка терминал песочница интернет файлы '
+          'permissions interface layout knowledge work software engineering input box voice '
           'microphone speech whisper stt dictation audio '
           'terminal sandbox shell command allowlist denylist auto-execution internet access policy '
           'non-workspace file access queue queued messages send message ctrl+enter',
@@ -39,35 +41,48 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
     (
       SettingsPageId.application, Icons.apps_rounded,
       'Application',
-      'serveris versija atjauninājumi attālā vadība prevent sleep auto-start language_server remote control version server logs updates '
+      'serveris versija atjauninājumi attālā vadība '
+          'сервер версия обновления удалённое управление спящий режим автозапуск папка серверов каталог серверов путь бинарник лог журналы регион '
+          'prevent sleep auto-start language_server remote control version server logs updates '
           'check for updates app update ota region fix wsl ssh connect host backends folder binary path',
     ),
     (
       SettingsPageId.appearance, Icons.palette_outlined,
       'Appearance',
-      'motīvs krāsa fonts sarunas theme mode dark light use system dynamic color code font size chat display '
+      'motīvs krāsa fonts sarunas '
+          'тема внешний вид оформление тёмная светлая системная цвет динамический шрифт размер чаты размышления шаги контекст ширина '
+          'theme mode dark light use system dynamic color code font size chat display '
           'thinking blocks tool execution steps context window indicator conversation width',
     ),
     (
       SettingsPageId.shortcuts, Icons.keyboard_rounded,
       'Shortcuts',
-      'keyboard hotkeys ctrl enter keys shortcuts palette sidebar toggle inspector \\ backslash',
+      'горячие клавиши сочетания клавиатура палитра сайдбар инспектор '
+          'keyboard hotkeys ctrl enter keys shortcuts palette sidebar toggle inspector \\ backslash',
     ),
     (
       SettingsPageId.notifications, Icons.notifications_none_rounded,
       'Notifications',
-      'skaņas alerts sound agent completed task permission question prompts',
+      'skaņas уведомления звуки оповещения завершение разрешения запросы '
+          'alerts sound agent completed task permission question prompts',
     ),
-    (SettingsPageId.models, Icons.auto_awesome_outlined, 'Models', 'kvotas patēriņš quota usage gemini claude default'),
+    (
+      SettingsPageId.models,
+      Icons.auto_awesome_outlined,
+      'Models',
+      'kvotas patēriņš квота квоты лимиты расход модели по умолчанию quota usage gemini claude default',
+    ),
     (
       SettingsPageId.environment, Icons.computer_rounded,
       'Environment',
-      'mākonis darbvieta žurnāli local cloud workspace cli default execution target language server logs diagnostics',
+      'mākonis darbvieta žurnāli окружение среда облако рабочая область журналы логи диагностика локальный '
+          'local cloud workspace cli default execution target language server logs diagnostics',
     ),
     (
       SettingsPageId.browser, Icons.language_rounded,
       'Browser',
-      'kredīti norēķini web subagent headless use ai credits billing',
+      'kredīti norēķini браузер веб кредиты оплата биллинг '
+          'web subagent headless use ai credits billing',
     ),
   ];
 
@@ -112,11 +127,17 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
         .where((proj) => matches(proj.name))
         .toList();
     final showNotInProject = matches(
-      'sarunas pielāgojumi prasmes kārtulas conversations customizations skills rules workflows',
+      'sarunas pielāgojumi prasmes kārtulas '
+      'разговоры чаты кастомизации настройки навыки правила сценарии '
+      'conversations customizations skills rules workflows',
     );
     final showAccountInSearch =
         q.isNotEmpty &&
-        matches('konts konti pierakstīties izrakstīties account accounts authentication google pro sign in sign out');
+        matches(
+          'konts konti pierakstīties izrakstīties '
+          'аккаунт аккаунты учётная запись профиль вход войти выйти авторизация '
+          'account accounts authentication google pro sign in sign out',
+        );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

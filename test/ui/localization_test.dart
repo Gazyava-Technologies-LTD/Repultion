@@ -97,4 +97,71 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
+
+  testWidgets(
+    'switch en -> ru -> lv preserves voiceLanguage and Russian settings search matches all key queries',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final backend = FakeNativeBackend(
+        initialSettings: const ClientSettings(
+          autoStartServer: false,
+          voiceLanguage: 'en',
+        ),
+      );
+      final ctrl = createHermeticController(backend: backend);
+      await ctrl.initialize();
+      await tester.pumpWidget(AgyClientApp(controller: ctrl));
+
+      Future<void> tap(String text) async {
+        await tester.tap(find.text(text).first);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 450));
+      }
+
+      await tester.pump(const Duration(milliseconds: 100));
+      await tap('Settings');
+      await tap('Русский');
+      expect(backend.getClientSettings().uiLanguage, 'ru');
+      expect(backend.getClientSettings().voiceLanguage, 'en');
+      expect(
+        Localizations.localeOf(tester.element(find.byType(SettingsPage)))
+            .languageCode,
+        'ru',
+      );
+
+      final search = find
+          .descendant(
+            of: find.byType(SettingsPage),
+            matching: find.byType(EditableText),
+          )
+          .first;
+
+      Future<void> expectSearchMatches(String query, String expectedSection) async {
+        await tester.enterText(search, query);
+        await tester.pump();
+        expect(find.text('Настройки не найдены'), findsNothing, reason: query);
+        expect(find.text(expectedSection), findsWidgets, reason: query);
+      }
+
+      await expectSearchMatches('язык', 'Основные');
+      await expectSearchMatches('тема', 'Внешний вид');
+      await expectSearchMatches('аккаунт', 'Аккаунт');
+      await expectSearchMatches('квота', 'Модели');
+      await expectSearchMatches('папка серверов', 'Приложение');
+
+      await tester.enterText(search, '');
+      await tester.pump();
+
+      // Switch ru -> lv and confirm voiceLanguage stays 'en'.
+      await tap('Основные');
+      await tap('Latviešu');
+      expect(backend.getClientSettings().uiLanguage, 'lv');
+      expect(backend.getClientSettings().voiceLanguage, 'en');
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
 }

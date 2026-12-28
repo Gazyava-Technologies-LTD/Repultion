@@ -306,7 +306,7 @@ void main() {
           () => controller.queue.messageQueues['n1'] == null,
         );
 
-        // Mismatched attachment count in history must not clear the optimistic bubble.
+        // Foreign single attachment (_attB) AND mismatched attachment count must not clear the optimistic bubble.
         final holdMedia = backend.hold('SendUserCascadeMessage', 'n1');
         final sendMedia = controller.sendMessage('same', attachments: [_attA]);
         await pumpUntil(
@@ -314,7 +314,7 @@ void main() {
         );
         controller.history.mergeTrajectoryHistory(
           controller.state.activeStepsByIndex,
-          [_userStep('hello'), _userStep('same', media: [_attA, _attB])],
+          [_userStep('hello'), _userStep('same', media: [_attB])],
           cascadeId: 'n1',
         );
         expect(controller.state.optimisticUserStep, isNotNull);
@@ -322,6 +322,17 @@ void main() {
           controller.state.activeStepsByIndex,
           [
             _userStep('hello'),
+            _userStep('same', media: [_attB]),
+            _userStep('same', media: [_attA, _attB]),
+          ],
+          cascadeId: 'n1',
+        );
+        expect(controller.state.optimisticUserStep, isNotNull);
+        controller.history.mergeTrajectoryHistory(
+          controller.state.activeStepsByIndex,
+          [
+            _userStep('hello'),
+            _userStep('same', media: [_attB]),
             _userStep('same', media: [_attA, _attB]),
             _userStep('same', media: [_attA]),
           ],
@@ -680,6 +691,433 @@ void main() {
       }
     },
   );
+
+  test(
+    'one server USER_INPUT without ID confirms at most one pending turn and blocks premature 3rd send',
+    () async {
+      final backend = _QueueAuditBackend();
+      final controller = _QueueTestController(backend: backend);
+      try {
+        await controller.initialize();
+        await controller.selectConversation('dup-1');
+        backend.emitRunUpdate('dup-1', {
+          'status': 'CASCADE_RUN_STATUS_IDLE',
+          'fullyIdle': true,
+        });
+        await pumpUntil(() => controller.state.activeFullyIdle);
+
+        final h1 = backend.hold('SendUserCascadeMessage', 'dup-1');
+        final s1 = controller.sendMessage('same', forceImmediate: true);
+        await pumpUntil(() => h1.rpc != null);
+        h1.finish();
+        await s1;
+
+        final h2 = backend.hold('SendUserCascadeMessage', 'dup-1');
+        final s2 = controller.sendMessage('same', forceImmediate: true);
+        await pumpUntil(() => h2.rpc != null);
+        h2.finish();
+        await s2;
+
+        expect(
+          controller.queue.messageQueues['dup-1']!.pendingTurns,
+          hasLength(2),
+        );
+
+        // Queue a 3rd message; it must NOT send until server is ready and both turns are observed.
+        await controller.sendMessage('third');
+        expect(backend.calls('SendUserCascadeMessage'), hasLength(2));
+        expect(controller.queuedMessages.map((m) => m.text), ['third']);
+
+        // Single USER_INPUT without clientMessageId or status drops pendingTurns 2 -> 1.
+        backend.emitRunUpdate('dup-1', {
+          'mainTrajectoryUpdate': {
+            'stepsUpdate': {
+              'indices': [0],
+              'steps': [_userStep('same')],
+            },
+          },
+        });
+        await pumpUntil(
+          () =>
+              controller.queue.messageQueues['dup-1']!.pendingTurns.length == 1,
+        );
+        expect(backend.calls('SendUserCascadeMessage'), hasLength(2));
+
+        // Re-emitting the SAME index 0 (even with updated metadata) must NOT clear the 2nd pending turn.
+        backend.emitRunUpdate('dup-1', {
+          'mainTrajectoryUpdate': {
+            'stepsUpdate': {
+              'indices': [0],
+              'steps': [
+                {
+                  ..._userStep('same'),
+                  'metadata': {'rev': 2},
+                },
+              ],
+            },
+          },
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(
+          controller.queue.messageQueues['dup-1']!.pendingTurns,
+          hasLength(1),
+        );
+
+        // Even IDLE before 2nd turn is observed must NOT dispatch the 3rd queued message.
+        backend.emitRunUpdate('dup-1', {
+          'status': 'CASCADE_RUN_STATUS_IDLE',
+          'fullyIdle': true,
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(backend.calls('SendUserCascadeMessage'), hasLength(2));
+
+        // Second distinct server step at index 1 confirms the 2nd turn.
+        backend.emitRunUpdate('dup-1', {
+          'status': 'CASCADE_RUN_STATUS_IDLE',
+          'fullyIdle': true,
+          'mainTrajectoryUpdate': {
+            'status': 'CASCADE_RUN_STATUS_IDLE',
+            'fullyIdle': true,
+            'stepsUpdate': {
+              'indices': [1],
+              'steps': [_userStep('same')],
+            },
+          },
+        });
+        await pumpUntil(
+          () => backend.calls('SendUserCascadeMessage').length == 3,
+        );
+        expect(
+          backend.calls('SendUserCascadeMessage').last['items'],
+          [
+            {'text': 'third'},
+          ],
+        );
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  test(
+    'media-only send rejects empty echo without ID, and identical texts with different files do not match',
+    () async {
+      final backend = _QueueAuditBackend();
+      final controller = _QueueTestController(backend: backend);
+      try {
+        await controller.initialize();
+        await controller.selectConversation('media-only');
+
+        final h1 = backend.hold('SendUserCascadeMessage', 'media-only');
+        final s1 = controller.sendMessage('', attachments: [_attA]);
+        await pumpUntil(() => h1.rpc != null);
+        expect(controller.state.optimisticUserStep, isNotNull);
+
+        // Empty USER_INPUT echo without ID must NOT clear optimistic or confirm pending turn.
+        backend.emitRunUpdate('media-only', {
+          'mainTrajectoryUpdate': {
+            'stepsUpdate': {
+              'indices': [0],
+              'steps': [_userStep('')],
+            },
+          },
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(controller.state.optimisticUserStep, isNotNull);
+        expect(
+          controller.queue.messageQueues['media-only']!.pendingTurns,
+          hasLength(1),
+        );
+
+        // Foreign file _attB with empty text also must NOT match _attA.
+        backend.emitRunUpdate('media-only', {
+          'mainTrajectoryUpdate': {
+            'stepsUpdate': {
+              'indices': [0],
+              'steps': [_userStep('', media: [_attB])],
+            },
+          },
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(controller.state.optimisticUserStep, isNotNull);
+        expect(
+          controller.queue.messageQueues['media-only']!.pendingTurns,
+          hasLength(1),
+        );
+
+        // Exact file _attA clears optimistic and confirms pending turn.
+        backend.emitRunUpdate('media-only', {
+          'mainTrajectoryUpdate': {
+            'stepsUpdate': {
+              'indices': [0],
+              'steps': [_userStep('', media: [_attA])],
+            },
+          },
+        });
+        await pumpUntil(() => controller.state.optimisticUserStep == null);
+        expect(
+          controller.queue.messageQueues['media-only']!.pendingTurns,
+          isEmpty,
+        );
+        h1.finish();
+        await s1;
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  test(
+    'confirmed clientMessageId prevents resend after timeout even with lagging empty IDLE history and preserves ID on true retry',
+    () async {
+      final backend = _QueueAuditBackend();
+      final controller = _QueueTestController(backend: backend);
+      try {
+        await controller.initialize();
+        await controller.selectConversation('t-id');
+        backend.emitRunUpdate('t-id', {
+          'status': 'CASCADE_RUN_STATUS_IDLE',
+          'fullyIdle': true,
+        });
+        await pumpUntil(() => controller.state.activeFullyIdle);
+
+        // 1. Hold RPC -> stream echoes matching clientMessageId -> RPC times out -> history lags empty + IDLE.
+        final hold = backend.hold('SendUserCascadeMessage', 't-id');
+        final sendFuture = controller.sendMessage('important');
+        await pumpUntil(() => hold.rpc != null);
+        final sentCid =
+            backend.calls('SendUserCascadeMessage').single['clientMessageId']
+                as String;
+
+        // Stream confirms delivery with matching clientMessageId (even with normalized text).
+        backend.emitRunUpdate('t-id', {
+          'mainTrajectoryUpdate': {
+            'stepsUpdate': {
+              'indices': [0],
+              'steps': [
+                _userStep('important  ', clientMessageId: sentCid),
+              ],
+            },
+          },
+        });
+        await pumpUntil(() => controller.state.optimisticUserStep == null);
+
+        // History lags empty and status is IDLE; now RPC times out.
+        backend.stepsById['t-id'] = const [];
+        backend.emitRunUpdate('t-id', {
+          'status': 'CASCADE_RUN_STATUS_IDLE',
+          'fullyIdle': true,
+        });
+        hold.finish(ok: false, error: 'Send timed out');
+        await sendFuture;
+
+        // Must treat message as landed — no queued retry error and exactly 1 SendUserCascadeMessage.
+        expect(controller.queuedMessages, isEmpty);
+        expect(backend.calls('SendUserCascadeMessage'), hasLength(1));
+
+        // 2. Foreign clientMessageId does NOT confirm our send; true retry reuses the same clientMessageId.
+        final hold2 = backend.hold('SendUserCascadeMessage', 't-id');
+        final send2 = controller.sendMessage('second msg');
+        await pumpUntil(() => hold2.rpc != null);
+        final cid2 =
+            backend.calls('SendUserCascadeMessage').last['clientMessageId']
+                as String;
+        backend.emitRunUpdate('t-id', {
+          'mainTrajectoryUpdate': {
+            'stepsUpdate': {
+              'indices': [1],
+              'steps': [_userStep('second msg', clientMessageId: 'foreign-id')],
+            },
+          },
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        backend.stepsById['t-id'] = [
+          _userStep('important', clientMessageId: sentCid),
+          _userStep('second msg', clientMessageId: 'foreign-id'),
+        ];
+        hold2.finish(ok: false, error: 'Send timed out');
+        await send2;
+        await pumpUntil(() => controller.queuedMessages.length == 1);
+
+        // Retry truly unlanded message: must reuse the exact same clientMessageId.
+        backend.emitRunUpdate('t-id', {
+          'status': 'CASCADE_RUN_STATUS_IDLE',
+          'fullyIdle': true,
+        });
+        await pumpUntil(() => controller.state.activeFullyIdle);
+        controller.retryQueuedMessage(controller.queuedMessages.single);
+        await pumpUntil(
+          () => backend.calls('SendUserCascadeMessage').length == 3,
+        );
+        expect(
+          backend.calls('SendUserCascadeMessage').last['clientMessageId'],
+          cid2,
+        );
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  test(
+    'late echo (empty USER_INPUT then full update without status) clears pendingTurns in main/split without setting IDLE and upgrades cached empty step in history',
+    () async {
+      final backend = _QueueAuditBackend();
+      final controller = _QueueTestController(backend: backend);
+      try {
+        await controller.initialize();
+        await controller.selectConversation('late-main');
+
+        await controller.sendMessage('hello late');
+        expect(controller.state.optimisticUserStep, isNotNull);
+        expect(
+          controller.queue.messageQueues['late-main']!.pendingTurns,
+          hasLength(1),
+        );
+
+        // 1. Empty USER_INPUT without status/fullyIdle.
+        backend.emitRunUpdate('late-main', {
+          'mainTrajectoryUpdate': {
+            'stepsUpdate': {
+              'indices': [0],
+              'steps': [_userStep('')],
+            },
+          },
+        });
+        await pumpUntil(
+          () => controller.state.activeStepsByIndex.containsKey(0),
+        );
+        expect(controller.state.optimisticUserStep, isNotNull);
+        expect(
+          controller.queue.messageQueues['late-main']!.pendingTurns,
+          hasLength(1),
+        );
+
+        // 2. Full update at the SAME index 0, still without status/fullyIdle.
+        backend.emitRunUpdate('late-main', {
+          'mainTrajectoryUpdate': {
+            'stepsUpdate': {
+              'indices': [0],
+              'steps': [_userStep('hello late')],
+            },
+          },
+        });
+        await pumpUntil(
+          () => controller.state.activeStepsByIndex[0]?.text == 'hello late',
+        );
+        expect(controller.state.optimisticUserStep, isNull);
+        expect(
+          controller.queue.messageQueues['late-main']!.pendingTurns,
+          isEmpty,
+        );
+        // Delivery confirmation alone must NOT flip queue to ready/IDLE.
+        expect(controller.queue.messageQueues['late-main']!.ready, isFalse);
+
+        // 3. Same flow in split conversation.
+        await controller.openSplitConversation('late-split');
+        await controller.sendSplitMessage('split late');
+        expect(
+          controller.queue.messageQueues['late-split']!.pendingTurns,
+          hasLength(1),
+        );
+        backend.emitSplitRunUpdate('late-split', {
+          'mainTrajectoryUpdate': {
+            'stepsUpdate': {
+              'indices': [0],
+              'steps': [_userStep('')],
+            },
+          },
+        });
+        await pumpUntil(
+          () => controller.state.splitStepsByIndex.containsKey(0),
+        );
+        expect(
+          controller.queue.messageQueues['late-split']!.pendingTurns,
+          hasLength(1),
+        );
+        backend.emitSplitRunUpdate('late-split', {
+          'mainTrajectoryUpdate': {
+            'stepsUpdate': {
+              'indices': [0],
+              'steps': [_userStep('split late')],
+            },
+          },
+        });
+        await pumpUntil(
+          () => controller.state.splitStepsByIndex[0]?.text == 'split late',
+        );
+        expect(controller.state.optimisticSplitStep, isNull);
+        expect(
+          controller.queue.messageQueues['late-split']!.pendingTurns,
+          isEmpty,
+        );
+        expect(controller.queue.messageQueues['late-split']!.ready, isFalse);
+
+        // 4. History merge upgrades an already-cached empty USER_INPUT step.
+        await controller.selectConversation('late-hist');
+        await controller.sendMessage('from history');
+        backend.emitRunUpdate('late-hist', {
+          'mainTrajectoryUpdate': {
+            'stepsUpdate': {
+              'indices': [0],
+              'steps': [_userStep('')],
+            },
+          },
+        });
+        await pumpUntil(
+          () => controller.state.activeStepsByIndex.containsKey(0),
+        );
+        final observed = controller.history.mergeTrajectoryHistory(
+          controller.state.activeStepsByIndex,
+          [_userStep('from history')],
+          cascadeId: 'late-hist',
+        );
+        expect(observed, isTrue);
+        expect(controller.state.activeStepsByIndex[0]?.text, 'from history');
+        expect(controller.state.optimisticUserStep, isNull);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  test(
+    'IDLE summary with backgroundTaskCount=1 and notFullyIdle=false does not block reconcileSend',
+    () async {
+      final backend = _QueueAuditBackend();
+      final controller = _QueueTestController(backend: backend);
+      try {
+        await controller.initialize();
+        await controller.selectConversation('bg-idle');
+        controller.state.conversationRunStates.remove('bg-idle');
+        controller.state.streamedSummaries['bg-idle'] =
+            const ConversationSummary(
+              cascadeId: 'bg-idle',
+              trajectoryId: 'bg-idle',
+              title: 'BG Task',
+              status: 'CASCADE_RUN_STATUS_IDLE',
+              notFullyIdle: false,
+              backgroundTaskCount: 1,
+            );
+        backend.stepsById['bg-idle'] = const [];
+        final turn = PendingTurn(
+          text: 'check',
+          attachments: const [],
+          baselineMatchingUserInputs: 0,
+          baselineSummaryStepCount: 0,
+          createdAgentStateEpoch: -1,
+        );
+        final landed = await controller.queue.reconcileSendForTest(
+          'bg-idle',
+          turn,
+          () => true,
+        );
+        expect(landed, isFalse);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
 }
 
 class _HeldRpc {
@@ -688,7 +1126,11 @@ class _HeldRpc {
   final String requestId;
   bool _completed = false;
 
-  void finish({Map<String, dynamic> data = const {}, bool ok = true}) {
+  void finish({
+    Map<String, dynamic> data = const {},
+    bool ok = true,
+    String error = 'test rejection',
+  }) {
     if (_completed) return;
     _completed = true;
     _backend.enqueueEvent(
@@ -698,7 +1140,7 @@ class _HeldRpc {
           'requestId': requestId,
           'ok': ok,
           'data': data,
-          if (!ok) 'error': 'test rejection',
+          if (!ok) 'error': error,
         },
       ),
     );
@@ -710,12 +1152,18 @@ class _HeldSlot {
   bool finished = false;
   Map<String, dynamic> data = const {};
   bool ok = true;
+  String error = 'test rejection';
 
-  void finish({Map<String, dynamic> data = const {}, bool ok = true}) {
+  void finish({
+    Map<String, dynamic> data = const {},
+    bool ok = true,
+    String error = 'test rejection',
+  }) {
     finished = true;
     this.data = data;
     this.ok = ok;
-    rpc?.finish(data: data, ok: ok);
+    this.error = error;
+    rpc?.finish(data: data, ok: ok, error: error);
   }
 }
 
@@ -748,6 +1196,20 @@ class _QueueAuditBackend extends FakeNativeBackend {
         type: 'streamMessage',
         raw: {
           'streamId': 'agent_state',
+          'payload': {
+            'update': {'conversationId': id, ...update},
+          },
+        },
+      ),
+    );
+  }
+
+  void emitSplitRunUpdate(String id, Map<String, dynamic> update) {
+    enqueueEvent(
+      CoreEvent(
+        type: 'streamMessage',
+        raw: {
+          'streamId': 'agent_state_split',
           'payload': {
             'update': {'conversationId': id, ...update},
           },

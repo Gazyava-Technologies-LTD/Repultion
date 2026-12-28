@@ -655,7 +655,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
           ),
           if (hasText) const SizedBox(height: 10),
         ],
-        if (hasText) ...[
+        if (hasText)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 2),
             child: AgyMarkdownView(
@@ -670,6 +670,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
               onOpenConversation: widget.onOpenConversation,
             ),
           ),
+        if (hasText || step.mediaBase64.isNotEmpty) ...[
           if (widget.turnFooter != null)
             Padding(
               padding: const EdgeInsets.only(top: 10),
@@ -766,15 +767,17 @@ class _ChatStepCardState extends State<ChatStepCard> {
           Wrap(
             spacing: 2,
             children: [
-              _miniAction(
-                context,
-                icon: _copied ? Icons.check_rounded : Icons.copy_rounded,
-                tooltip: context.tr('Copy response'),
-                onTap: () => _copyText(step.text),
-              ),
+              if (step.text.trim().isNotEmpty)
+                _miniAction(
+                  context,
+                  icon: _copied ? Icons.check_rounded : Icons.copy_rounded,
+                  tooltip: context.tr('Copy response'),
+                  onTap: () => _copyText(step.text),
+                ),
               if (widget.onInsertToMain != null)
                 _miniAction(
                   context,
+                  key: const ValueKey('step_insert_to_main'),
                   icon: Icons.subdirectory_arrow_left_rounded,
                   tooltip: context.tr('Insert to main conversation'),
                   onTap: widget.onInsertToMain!,
@@ -850,6 +853,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
 
   Widget _miniAction(
     BuildContext context, {
+    Key? key,
     required IconData icon,
     required String tooltip,
     required VoidCallback onTap,
@@ -857,6 +861,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
   }) {
     final scheme = Theme.of(context).colorScheme;
     return Tooltip(
+      key: key,
       message: tooltip,
       child: InkWell(
         borderRadius: BorderRadius.circular(8),

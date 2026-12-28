@@ -173,7 +173,15 @@ class ConversationState {
   List<ProjectItem> projects = const [];
   int conversationRefreshRequest = 0;
   int projectSelectionRequest = 0;
-  List<ConversationSummary> conversations = const [];
+  List<ConversationSummary> _conversations = const [];
+  Map<String, ConversationSummary>? _conversationsByIdCache;
+
+  List<ConversationSummary> get conversations => _conversations;
+  set conversations(List<ConversationSummary> value) {
+    _conversations = value;
+    _conversationsByIdCache = null;
+  }
+
   final Map<String, ConversationSummary> streamedSummaries = {};
   final Map<String, ConversationSummary> sessionCloudConversations = {};
   final Set<String> hiddenConversationIds = {};
@@ -216,6 +224,7 @@ class ConversationState {
 
   final List<({String cascadeId, String title})> sideQuestionEntries = [];
   final Map<String, String> sideQuestionParentIds = {};
+  final Map<String, int> sideQuestionForkStepCounts = {};
   final Map<String, String> conversationAnswerSnippets = {};
 
   static String cleanSnippet(String raw, {int maxChars = 40}) {
@@ -287,6 +296,7 @@ class ConversationState {
   final Map<int, StepTokenUsage> stepTokenUsage = {};
   final Map<String, ({int maxStep, StepTokenUsage usage})> genCallUsage = {};
   final Map<String, ({String status, bool idle})> conversationRunStates = {};
+  final Set<String> inferredNotFullyIdleRunIds = {};
   bool activeOpenElsewhere = false;
   bool openElsewhereDismissed = false;
 
@@ -388,9 +398,13 @@ class ConversationState {
     return summaryFor(id);
   }
 
-  ConversationSummary? listedSummary(String? id) => id == null
-      ? null
-      : conversations.where((summary) => summary.cascadeId == id).firstOrNull;
+  ConversationSummary? listedSummary(String? id) {
+    if (id == null) return null;
+    final cache = _conversationsByIdCache ??= {
+      for (final summary in _conversations) summary.cascadeId: summary,
+    };
+    return cache[id];
+  }
 
   Set<ChangeSlice> summaryPaneChanges(
     ConversationSummary? previousActive,
@@ -943,39 +957,84 @@ class ConversationState {
     );
   }
 
-  static ({String status, bool idle})? runState(
+  void setRunState(
+    String cascadeId,
+    ({String status, bool idle}) state, {
+    bool inferredFromNotFullyIdle = false,
+  }) {
+    conversationRunStates[cascadeId] = state;
+    if (inferredFromNotFullyIdle) {
+      inferredNotFullyIdleRunIds.add(cascadeId);
+    } else {
+      inferredNotFullyIdleRunIds.remove(cascadeId);
+    }
+  }
+
+  static ({({String status, bool idle}) state, bool inferredFromNotFullyIdle})?
+  runStateDetailed(
     String? status,
     Object? fullyIdle, {
     bool waitingStep = false,
   }) {
     final upper = status?.trim().toUpperCase() ?? '';
     if (upper.contains('WAITING')) {
-      return (status: 'CASCADE_RUN_STATUS_WAITING', idle: false);
+      return (
+        state: (status: 'CASCADE_RUN_STATUS_WAITING', idle: false),
+        inferredFromNotFullyIdle: false,
+      );
     }
     if (upper.contains('RUNNING')) {
-      return (status: status!, idle: false);
+      return (
+        state: (status: status!, idle: false),
+        inferredFromNotFullyIdle: false,
+      );
     }
     final terminal = status != null && runStatusIsIdle(status);
     if (status != null && !terminal && runStatusIsActive(status)) {
-      return (status: status, idle: false);
+      return (
+        state: (status: status, idle: false),
+        inferredFromNotFullyIdle: false,
+      );
     }
     if (fullyIdle == false) {
-      return (status: 'CASCADE_RUN_STATUS_RUNNING', idle: false);
+      return (
+        state: (status: 'CASCADE_RUN_STATUS_RUNNING', idle: false),
+        inferredFromNotFullyIdle: true,
+      );
     }
     if (fullyIdle == true || terminal) {
       return (
-        status: terminal ? status : 'CASCADE_RUN_STATUS_IDLE',
-        idle: true,
+        state: (
+          status: terminal ? status : 'CASCADE_RUN_STATUS_IDLE',
+          idle: true,
+        ),
+        inferredFromNotFullyIdle: false,
       );
     }
-    if (waitingStep) return (status: 'CASCADE_RUN_STATUS_WAITING', idle: false);
+    if (waitingStep) {
+      return (
+        state: (status: 'CASCADE_RUN_STATUS_WAITING', idle: false),
+        inferredFromNotFullyIdle: false,
+      );
+    }
     return null;
   }
+
+  static ({String status, bool idle})? runState(
+    String? status,
+    Object? fullyIdle, {
+    bool waitingStep = false,
+  }) => runStateDetailed(
+    status,
+    fullyIdle,
+    waitingStep: waitingStep,
+  )?.state;
 
   void resetRunState() {
     clearInteractions();
     messageFeedback.clear();
     conversationRunStates.clear();
+    inferredNotFullyIdleRunIds.clear();
     activeExecutionStatus = '';
     activeOpenElsewhere = false;
     openElsewhereDismissed = false;

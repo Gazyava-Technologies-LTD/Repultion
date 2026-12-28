@@ -71,6 +71,14 @@ mixin ChatApi {
     return null;
   }
 
+  int? sideQuestionForkStepCountFor(String? cascadeId) {
+    if (cascadeId == null || cascadeId.isEmpty) return null;
+    return conversationState.sideQuestionForkStepCounts[cascadeId];
+  }
+
+  bool isConversationActiveForFilter(ConversationSummary item) =>
+      messageQueue.isConversationActiveForFilter(item);
+
   void recordConversationSnippet(String cascadeId, String rawText) =>
       conversationState.recordConversationSnippet(cascadeId, rawText);
 

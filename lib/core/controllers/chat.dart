@@ -488,6 +488,8 @@ class ChatController {
     }
 
     if (!isCurrent()) return;
+    final hadPendingTurns =
+        _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
     if (observedTurn) {
       final observedTurns = _queue.observedPendingTurns(
         cascadeId,
@@ -507,6 +509,9 @@ class ChatController {
         observedTurns: observedTurns,
       );
     }
+    final pendingChanged =
+        hadPendingTurns !=
+        (_queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true);
     unawaited(_callRefreshActiveDiffs());
     unawaited(_trajectory.loadGeneratorMetadata(cascadeId));
     if (_readActiveIsCloud()) {
@@ -516,6 +521,7 @@ class ChatController {
       ChangeSlice.mainConversation,
       if (observedTurn && _state.splitCascadeId == cascadeId)
         ChangeSlice.splitConversation,
+      if (pendingChanged) ChangeSlice.sidebar,
     });
   }
 
@@ -999,7 +1005,9 @@ class ChatController {
       _queue.messageQueues.remove(cascadeId);
       _queue.knownSteps.remove(cascadeId);
       _queue.agentStateEpochs.remove(cascadeId);
+      _queue.clearConversationTracking(cascadeId);
       _state.conversationRunStates.remove(cascadeId);
+      _state.inferredNotFullyIdleRunIds.remove(cascadeId);
       _clearDraft(cascadeId);
       _clearDraft(cascadeId, split: true);
       _drafts.createdConversations.removeWhere(
@@ -1007,6 +1015,7 @@ class ChatController {
       );
       _state.sideQuestionEntries.removeWhere((q) => q.cascadeId == cascadeId);
       _state.sideQuestionParentIds.remove(cascadeId);
+      _state.sideQuestionForkStepCounts.remove(cascadeId);
       _state.conversations = _state.conversations
           .where((c) => c.cascadeId != cascadeId)
           .toList();
@@ -1333,10 +1342,12 @@ class ChatController {
     _drafts.newDraftRevision++;
     _state.activeCascadeId = null;
     _state.conversationRunStates.clear();
+    _state.inferredNotFullyIdleRunIds.clear();
     _state.loadingConversation = false;
     _state.busy = false;
     _state.sideQuestionEntries.clear();
     _state.sideQuestionParentIds.clear();
+    _state.sideQuestionForkStepCounts.clear();
     _closeSplitConversation(notify: false);
     _state.activeOpenElsewhere = false;
     _state.openElsewhereDismissed = false;

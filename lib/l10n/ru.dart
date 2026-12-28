@@ -1768,7 +1768,7 @@ const russian = <String, String>{
   '{0} ({1}) is unauthorized. Unlock the device and accept the USB debugging prompt.':
       '{0} ({1}) не авторизовано. Разблокируйте устройство и подтвердите отладку по USB.',
   '{0} / {1} ({2} left)': '{0} / {1} (осталось {2})',
-  '{0} / {1} selected nodes online': '{0} / {1} выбранных узлов в сети',
+  '{0} / {1} selected nodes online': 'В сети {0} из {1}',
   '{0} Capsule environment(s) + ACE Cloud ready.':
       'Готово: сред Capsule — {0} + ACE Cloud.',
   '{0} SSH host configured': 'Настроен {0} SSH-хост',

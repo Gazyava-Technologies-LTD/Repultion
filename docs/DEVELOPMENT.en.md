@@ -85,7 +85,7 @@ flutter analyze --no-pub
 flutter test --no-pub
 ```
 
-To check the interface in English and Latvian, run `flutter test --no-pub test/ui/localization_test.dart test/ui/layout_sweep_test.dart`. The tests cover the saved language, settings search, placeholders and both themes at several window sizes and text scales.
+To check the interface in English, Latvian, and Russian, run `flutter test --no-pub test/l10n_test.dart test/ui/localization_test.dart test/ui/layout_sweep_test.dart`. The tests cover dictionary parity, the saved language, settings search, placeholders and both themes at several window sizes and text scales.
 
 Compare the Nix snapshot in Bash with `yq` v4 and `jq`.
 

@@ -2225,7 +2225,7 @@ mod tests {
         });
         let mut readers = PipeReaders(vec![reader]);
         {
-            let mut drain = Box::pin(readers.drain());
+            let mut drain = std::pin::pin!(readers.drain());
             let waker = Waker::noop();
             let mut cx = Context::from_waker(waker);
             assert!(matches!(drain.as_mut().poll(&mut cx), Poll::Pending));
