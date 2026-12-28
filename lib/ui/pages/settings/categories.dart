@@ -132,7 +132,7 @@ Widget buildNotificationsPage(BuildContext context, AgyController ctrl) {
 Widget buildModelsPage(BuildContext context, AgyController ctrl) {
   final scheme = Theme.of(context).colorScheme;
   final groups = ModelFamilyGroup.fromModels(ctrl.models);
-  final selected = ctrl.selectedModelOption;
+  final selected = ctrl.defaultSelectedModelOption;
 
   return pageShell(
     context,
@@ -212,7 +212,7 @@ Widget buildModelsPage(BuildContext context, AgyController ctrl) {
                 color: selected?.familyName == g.familyName
                     ? scheme.secondaryContainer.withValues(alpha: 0.55)
                     : Colors.transparent,
-                onTap: () => ctrl.selectModel(g.defaultVariant),
+                onTap: () => ctrl.selectDefaultModel(g.defaultVariant),
                 child: Row(
                   children: [
                     Expanded(

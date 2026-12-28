@@ -457,6 +457,7 @@ class ChatController {
     _state.activeStepsByIndex.clear();
     if (restoredFromCache) {
       _state.activeStepsByIndex.addAll(cached.steps);
+      _state.observeStepsModel(cascadeId, _state.activeStepsByIndex.values);
     }
     _state.invalidateSteps(split: false);
     _state.optimisticUserStep = null;
@@ -541,6 +542,7 @@ class ChatController {
         }
       }
       _state.lastWaitingStepIndex = maxWaiting;
+      _state.observeStepsModel(cascadeId, _state.activeStepsByIndex.values);
       _state.failedHistoryLoads.remove(cascadeId);
     } catch (e) {
       _reportCaught('SELECT_CONVERSATION', e);
@@ -720,6 +722,7 @@ class ChatController {
       if (id != null && id.isNotEmpty) {
         final trajId = extractTrajectoryId(resp);
         _state.recordTrajectoryId(id, trajId);
+        _state.seedConversationModel(id, selModel);
         final now = DateTime.now();
         final projectId =
             (proj != null &&
@@ -1127,6 +1130,7 @@ class ChatController {
       _queue.clearConversationTracking(cascadeId);
       _state.conversationRunStates.remove(cascadeId);
       _state.inferredNotFullyIdleRunIds.remove(cascadeId);
+      _state.clearConversationModelState(cascadeId);
       _clearDraft(cascadeId);
       _clearDraft(cascadeId, split: true);
       _drafts.createdConversations.removeWhere(
@@ -1178,6 +1182,7 @@ class ChatController {
           _state.activeSelectionRevision == selection &&
           newId != null &&
           newId.isNotEmpty) {
+        _state.seedConversationModel(newId, null, sourceCascadeId: cascadeId);
         await _callSelectConversation(newId);
       }
     } catch (e) {
@@ -1509,7 +1514,7 @@ class ChatController {
     _state.conversationAccountRevision++;
     _state.activeSelectionRevision++;
     _state.optimisticSplitStep = null;
-    _state.splitModelOverride = null;
+    _state.clearAllConversationModelStates();
     _queue.knownSteps.clear();
     _queue.agentStateEpochs.clear();
     _drafts.createdConversations.clear();

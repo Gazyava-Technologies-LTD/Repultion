@@ -160,9 +160,12 @@ bool isCloudStepRegression(ChatStep existing, ChatStep incoming) {
 }
 
 class ConversationState {
+  static List<ModelOption> _emptyModels() => const [];
+
   ConversationState({
     required this._readActiveAccount,
     required this._readSelectedModelOption,
+    List<ModelOption> Function()? readModels,
     required this._readSplitSteps,
     required this._readActiveSteps,
     required this._readSettings,
@@ -170,10 +173,11 @@ class ConversationState {
     required this._readActiveConversationSummary,
     required this._readActiveRunStatus,
     required this._readIsCloudMode,
-  });
+  }) : _readModels = readModels ?? _emptyModels;
 
   final AccountProfile Function() _readActiveAccount;
   final ModelOption? Function() _readSelectedModelOption;
+  final List<ModelOption> Function() _readModels;
   final List<ChatStep> Function() _readSplitSteps;
   final List<ChatStep> Function() _readActiveSteps;
   final ClientSettings Function() _readSettings;
@@ -246,7 +250,31 @@ class ConversationState {
 
   ChatStep? optimisticSplitStep;
 
+  /// One-shot model override used only when starting a split/side-question
+  /// conversation before it has a `cascadeId`.
   ModelOption? splitModelOverride;
+
+  /// Per-conversation resolved/selected model (mirrors Antigravity 2.0
+  /// `modelSelection.byConversation`).
+  final Map<String, ModelOption> conversationModels = {};
+
+  /// Raw model hints observed from trajectory steps / generator metadata before
+  /// the full model list finished loading, resolved lazily once models arrive.
+  final Map<
+    String,
+    ({Object? modelEnum, Object? alias, String? modelName, String? label})
+  >
+  conversationModelHints = {};
+
+  /// Highest step index present when the user explicitly picked a model in a
+  /// conversation, so historical metadata from earlier steps cannot overwrite
+  /// an explicit pick until a new turn advances past it.
+  final Map<String, int> conversationModelPickSteps = {};
+
+  /// Display label of the model actively executing the current turn per
+  /// conversation (decoupled from the picker so switching models mid-turn does
+  /// not misreport the running turn's model).
+  final Map<String, String> runningModelLabels = {};
 
   final List<({String cascadeId, String title})> sideQuestionEntries = [];
   final Map<String, String> sideQuestionParentIds = {};
@@ -348,8 +376,478 @@ class ConversationState {
       .where((p) => !p.isInternalProject)
       .toList(growable: false);
 
-  ModelOption? get splitSelectedModel =>
-      splitModelOverride ?? _readSelectedModelOption();
+  static bool _isValidModelValue(Object? value) {
+    if (value == null) return false;
+    if (value is num) return value != 0;
+    final s = value.toString().trim();
+    if (s.isEmpty) return false;
+    final upper = s.toUpperCase();
+    return upper != 'MODEL_UNSPECIFIED' &&
+        upper != '0' &&
+        upper != 'UNSPECIFIED';
+  }
+
+  ModelOption? _resolveFreshModelOption(ModelOption option) {
+    final models = _readModels();
+    if (models.isEmpty) return option;
+    for (final m in models) {
+      if (m.id == option.id) return m;
+    }
+    if (option.modelEnum != null) {
+      for (final m in models) {
+        if (m.modelEnum == option.modelEnum ||
+            (m.modelEnum != null &&
+                m.modelEnum.toString() == option.modelEnum.toString())) {
+          return m;
+        }
+      }
+    }
+    if (option.alias != null) {
+      for (final m in models) {
+        if (m.alias == option.alias ||
+            (m.alias != null && m.alias.toString() == option.alias.toString())) {
+          return m;
+        }
+      }
+    }
+    for (final m in models) {
+      if (m.label == option.label) return m;
+    }
+    return option;
+  }
+
+  ModelOption? matchModelOption({
+    Object? modelEnum,
+    Object? alias,
+    String? modelName,
+    String? displayLabel,
+  }) {
+    final models = _readModels();
+    if (models.isEmpty) return null;
+    if (_isValidModelValue(modelEnum)) {
+      final enumStr = modelEnum.toString().trim();
+      for (final m in models) {
+        if (m.modelEnum == modelEnum ||
+            (m.modelEnum != null && m.modelEnum.toString() == enumStr) ||
+            m.id == enumStr) {
+          return m;
+        }
+      }
+    }
+    if (_isValidModelValue(alias)) {
+      final aliasStr = alias.toString().trim();
+      for (final m in models) {
+        if (m.alias == alias ||
+            (m.alias != null && m.alias.toString() == aliasStr) ||
+            m.id == aliasStr) {
+          return m;
+        }
+      }
+    }
+    final cleanName = modelName?.trim() ?? '';
+    if (cleanName.isNotEmpty) {
+      for (final m in models) {
+        if (m.id == cleanName || m.label == cleanName) return m;
+      }
+      final lower = cleanName.toLowerCase();
+      for (final m in models) {
+        if (m.id.toLowerCase() == lower || m.label.toLowerCase() == lower) {
+          return m;
+        }
+      }
+    }
+    final cleanLabel = displayLabel?.trim() ?? '';
+    if (cleanLabel.isNotEmpty) {
+      for (final m in models) {
+        if (m.label == cleanLabel) return m;
+      }
+      final lower = cleanLabel.toLowerCase();
+      for (final m in models) {
+        if (m.label.toLowerCase() == lower) return m;
+      }
+    }
+    return null;
+  }
+
+  ModelOption? _lookupConversationModel(String cascadeId) {
+    final stored = conversationModels[cascadeId];
+    if (stored != null) return _resolveFreshModelOption(stored);
+    final hint = conversationModelHints[cascadeId];
+    if (hint != null) {
+      final matched = matchModelOption(
+        modelEnum: hint.modelEnum,
+        alias: hint.alias,
+        modelName: hint.modelName,
+        displayLabel: hint.label,
+      );
+      if (matched != null) {
+        conversationModels[cascadeId] = matched;
+        conversationModelHints.remove(cascadeId);
+        return matched;
+      }
+    }
+    return null;
+  }
+
+  /// Resolves the model picker selection for [cascadeId], falling back to
+  /// [fallbackCascadeId] (e.g. a side-question's parent) and then to the global
+  /// default model.
+  ModelOption? modelForConversation(
+    String? cascadeId, {
+    String? fallbackCascadeId,
+  }) {
+    if (cascadeId != null && cascadeId.isNotEmpty) {
+      final own = _lookupConversationModel(cascadeId);
+      if (own != null) return own;
+    }
+    if (fallbackCascadeId != null && fallbackCascadeId.isNotEmpty) {
+      final parent = _lookupConversationModel(fallbackCascadeId);
+      if (parent != null) return parent;
+    }
+    return _readSelectedModelOption();
+  }
+
+  ModelOption? get activeSelectedModelOption =>
+      modelForConversation(activeCascadeId);
+
+  ModelOption? get splitSelectedModel {
+    final cid = splitCascadeId;
+    if (cid != null && cid.isNotEmpty) {
+      final parentId = splitIsSideQuestion ? sideQuestionParentIds[cid] : null;
+      return modelForConversation(cid, fallbackCascadeId: parentId);
+    }
+    return splitModelOverride ?? modelForConversation(activeCascadeId);
+  }
+
+  int _currentStepWatermarkFor(String cascadeId) {
+    if (cascadeId == activeCascadeId && activeStepsByIndex.isNotEmpty) {
+      return activeStepsByIndex.keys.last;
+    }
+    if (cascadeId == splitCascadeId && splitStepsByIndex.isNotEmpty) {
+      return splitStepsByIndex.keys.last;
+    }
+    final summaryCount = summaryFor(cascadeId)?.stepCount ?? 0;
+    return summaryCount > 0 ? summaryCount - 1 : -1;
+  }
+
+  void pickModelForConversation(
+    String cascadeId,
+    ModelOption model, {
+    int? atStep,
+  }) {
+    if (cascadeId.isEmpty) return;
+    conversationModels[cascadeId] = model;
+    conversationModelHints.remove(cascadeId);
+    conversationModelPickSteps[cascadeId] =
+        atStep ?? _currentStepWatermarkFor(cascadeId);
+  }
+
+  void seedConversationModel(
+    String cascadeId,
+    ModelOption? model, {
+    String? sourceCascadeId,
+  }) {
+    if (cascadeId.isEmpty || conversationModels.containsKey(cascadeId)) return;
+    final resolved =
+        model ??
+        (sourceCascadeId != null && sourceCascadeId.isNotEmpty
+            ? _lookupConversationModel(sourceCascadeId)
+            : null);
+    if (resolved != null) {
+      conversationModels[cascadeId] = resolved;
+      conversationModelHints.remove(cascadeId);
+    }
+  }
+
+  void recordRunningModel(String cascadeId, String label) {
+    final trimmed = label.trim();
+    if (cascadeId.isEmpty || trimmed.isEmpty) return;
+    runningModelLabels[cascadeId] = trimmed;
+  }
+
+  void clearRunningModel(String cascadeId) {
+    runningModelLabels.remove(cascadeId);
+  }
+
+  bool observeTrajectoryModel(
+    String cascadeId, {
+    ModelOption? option,
+    Object? modelEnum,
+    Object? alias,
+    String? modelName,
+    String? label,
+    int? stepWatermark,
+    bool updateRunningLabel = false,
+  }) {
+    if (cascadeId.isEmpty) return false;
+    final resolved =
+        option ??
+        matchModelOption(
+          modelEnum: modelEnum,
+          alias: alias,
+          modelName: modelName,
+          displayLabel: label,
+        );
+    final effectiveLabel = (resolved?.label ?? label ?? modelName ?? '').trim();
+    var changed = false;
+
+    if (updateRunningLabel && effectiveLabel.isNotEmpty) {
+      if (runningModelLabels[cascadeId] != effectiveLabel) {
+        runningModelLabels[cascadeId] = effectiveLabel;
+        changed = true;
+      }
+    }
+
+    final pickAt = conversationModelPickSteps[cascadeId];
+    if (pickAt != null) {
+      if (stepWatermark == null || stepWatermark <= pickAt) {
+        return changed;
+      }
+      conversationModelPickSteps.remove(cascadeId);
+    }
+
+    if (resolved != null) {
+      final prev = conversationModels[cascadeId];
+      if (prev == null || prev.id != resolved.id || prev.label != resolved.label) {
+        conversationModels[cascadeId] = resolved;
+        conversationModelHints.remove(cascadeId);
+        changed = true;
+      }
+    } else if (!conversationModels.containsKey(cascadeId) &&
+        (_isValidModelValue(modelEnum) ||
+            _isValidModelValue(alias) ||
+            (modelName != null && modelName.trim().isNotEmpty) ||
+            (label != null && label.trim().isNotEmpty))) {
+      conversationModelHints[cascadeId] = (
+        modelEnum: _isValidModelValue(modelEnum) ? modelEnum : null,
+        alias: _isValidModelValue(alias) ? alias : null,
+        modelName: modelName?.trim().isNotEmpty == true ? modelName!.trim() : null,
+        label: label?.trim().isNotEmpty == true ? label!.trim() : null,
+      );
+    }
+    return changed;
+  }
+
+  bool observeStepsModel(String cascadeId, Iterable<ChatStep> steps) {
+    if (cascadeId.isEmpty) return false;
+    var lastUserIndex = -1;
+    ChatStep? latestModelStep;
+    for (final step in steps) {
+      if (step.index < 0) continue;
+      if (step.kind == ChatStepKind.userInput) {
+        if (step.index > lastUserIndex) lastUserIndex = step.index;
+        continue;
+      }
+      if (step.modelLabel.trim().isNotEmpty || _extractStepModelInfo(step) != null) {
+        if (latestModelStep == null || step.index >= latestModelStep.index) {
+          latestModelStep = step;
+        }
+      }
+    }
+    if (latestModelStep == null) return false;
+    final info = _extractStepModelInfo(latestModelStep);
+    final label = latestModelStep.modelLabel.trim().isNotEmpty
+        ? latestModelStep.modelLabel.trim()
+        : info?.label;
+    final inCurrentTurn = latestModelStep.index > lastUserIndex;
+    final isRunning = !stateFor(cascadeId).idle || latestModelStep.isRunning;
+    return observeTrajectoryModel(
+      cascadeId,
+      modelEnum: info?.modelEnum,
+      alias: info?.alias,
+      modelName: info?.modelName,
+      label: label,
+      stepWatermark: latestModelStep.index,
+      updateRunningLabel: inCurrentTurn && isRunning,
+    );
+  }
+
+  static ({Object? modelEnum, Object? alias, String? modelName, String? label})?
+  _extractStepModelInfo(ChatStep step) {
+    final meta = step.raw['metadata'];
+    if (meta is! Map) return null;
+    final info = meta['modelInfo'] ?? meta['model_info'];
+    if (info is! Map) return null;
+    final modelEnum = info['model'] ?? info['modelEnum'] ?? info['model_enum'];
+    final alias = info['alias'];
+    final modelName = (info['modelName'] ?? info['model_name'] ?? info['modelId'] ?? info['model_id'])
+        ?.toString()
+        .trim();
+    final label = (info['displayName'] ?? info['display_name'] ?? info['label'])
+        ?.toString()
+        .trim();
+    if (!_isValidModelValue(modelEnum) &&
+        !_isValidModelValue(alias) &&
+        (modelName == null || modelName.isEmpty) &&
+        (label == null || label.isEmpty)) {
+      return null;
+    }
+    return (
+      modelEnum: _isValidModelValue(modelEnum) ? modelEnum : null,
+      alias: _isValidModelValue(alias) ? alias : null,
+      modelName: modelName != null && modelName.isNotEmpty ? modelName : null,
+      label: label != null && label.isNotEmpty ? label : null,
+    );
+  }
+
+  bool observeGeneratorMetadatasModel(
+    String cascadeId,
+    List<dynamic> list, {
+    bool isRunning = false,
+  }) {
+    if (cascadeId.isEmpty || list.isEmpty) return false;
+    Map<String, dynamic>? latestItem;
+    Object? modelEnum;
+    Object? alias;
+    String? modelName;
+    String? customLabel;
+
+    for (var i = list.length - 1; i >= 0; i--) {
+      final item = list[i];
+      if (item is! Map<String, dynamic>) continue;
+      final pc = switch (item['plannerConfig'] ?? item['planner_config']) {
+        final Map<String, dynamic> m => m,
+        _ => null,
+      };
+      final chatModel = switch (item['chatModel'] ?? item['chat_model']) {
+        final Map<String, dynamic> m => m,
+        _ => null,
+      };
+      final rawPlanModel = pc?['planModel'] ?? pc?['plan_model'];
+      final rawChatModel = chatModel?['model'];
+      final rawReq = pc?['requestedModel'] ?? pc?['requested_model'];
+      Object? reqModel;
+      Object? reqAlias;
+      if (rawReq is Map) {
+        reqModel = rawReq['model'];
+        reqAlias = rawReq['alias'];
+      } else if (rawReq != null) {
+        reqModel = rawReq;
+      }
+      final rawModelName = (pc?['modelName'] ?? pc?['model_name'])
+          ?.toString()
+          .trim();
+      final customOverride = switch (pc?['customModelInfoOverride'] ??
+          pc?['custom_model_info_override']) {
+        final Map<String, dynamic> m => m,
+        _ => null,
+      };
+      final customDisplay =
+          (customOverride?['displayName'] ??
+                  customOverride?['display_name'] ??
+                  customOverride?['chatModelName'] ??
+                  customOverride?['chat_model_name'])
+              ?.toString()
+              .trim();
+      final customModelName =
+          (customOverride?['modelName'] ?? customOverride?['model_name'])
+              ?.toString()
+              .trim();
+
+      final hasPlanModel = _isValidModelValue(rawPlanModel);
+      final hasChatModel = _isValidModelValue(rawChatModel);
+      final hasReqModel = _isValidModelValue(reqModel);
+      final hasReqAlias = _isValidModelValue(reqAlias);
+      final hasName =
+          (rawModelName != null && rawModelName.isNotEmpty) ||
+          (customModelName != null && customModelName.isNotEmpty);
+      final hasCustom = customDisplay != null && customDisplay.isNotEmpty;
+
+      if (!hasPlanModel &&
+          !hasChatModel &&
+          !hasReqModel &&
+          !hasReqAlias &&
+          !hasName &&
+          !hasCustom) {
+        continue;
+      }
+      latestItem = item;
+      modelEnum = hasPlanModel
+          ? rawPlanModel
+          : (hasChatModel ? rawChatModel : (hasReqModel ? reqModel : null));
+      alias = hasReqAlias ? reqAlias : null;
+      modelName = (rawModelName != null && rawModelName.isNotEmpty)
+          ? rawModelName
+          : (customModelName != null && customModelName.isNotEmpty
+                ? customModelName
+                : null);
+      customLabel = hasCustom ? customDisplay : null;
+      break;
+    }
+
+    if (latestItem == null) return false;
+
+    int? stepWatermark;
+    final rawSteps = latestItem['stepIndices'] ?? latestItem['step_indices'];
+    if (rawSteps is List) {
+      for (final rawIdx in rawSteps) {
+        final idx = switch (rawIdx) {
+          final num n when n.isFinite => n.toInt(),
+          final Object o => int.tryParse(o.toString()),
+          null => null,
+        };
+        if (idx != null && (stepWatermark == null || idx > stepWatermark)) {
+          stepWatermark = idx;
+        }
+      }
+    }
+
+    return observeTrajectoryModel(
+      cascadeId,
+      modelEnum: modelEnum,
+      alias: alias,
+      modelName: modelName,
+      label: customLabel,
+      stepWatermark: stepWatermark,
+      updateRunningLabel: isRunning,
+    );
+  }
+
+  /// Resolves the display label of the model currently executing [cascadeId].
+  String? runningModelLabelFor(
+    String? cascadeId, {
+    Iterable<ChatStep>? steps,
+  }) {
+    if (cascadeId == null || cascadeId.isEmpty) return null;
+    final recorded = runningModelLabels[cascadeId]?.trim() ?? '';
+    if (recorded.isNotEmpty) return recorded;
+    if (steps != null) {
+      var lastUserIndex = -1;
+      ChatStep? currentTurnStep;
+      for (final s in steps) {
+        if (s.index < 0) continue;
+        if (s.kind == ChatStepKind.userInput) {
+          if (s.index > lastUserIndex) lastUserIndex = s.index;
+          continue;
+        }
+        if (s.modelLabel.trim().isNotEmpty &&
+            s.index > lastUserIndex &&
+            (currentTurnStep == null || s.index >= currentTurnStep.index)) {
+          currentTurnStep = s;
+        }
+      }
+      if (currentTurnStep != null) {
+        return currentTurnStep.modelLabel.trim();
+      }
+    }
+    final fallback = modelForConversation(cascadeId)?.label.trim() ?? '';
+    return fallback.isNotEmpty ? fallback : null;
+  }
+
+  void clearConversationModelState(String cascadeId) {
+    conversationModels.remove(cascadeId);
+    conversationModelHints.remove(cascadeId);
+    conversationModelPickSteps.remove(cascadeId);
+    runningModelLabels.remove(cascadeId);
+  }
+
+  void clearAllConversationModelStates() {
+    conversationModels.clear();
+    conversationModelHints.clear();
+    conversationModelPickSteps.clear();
+    runningModelLabels.clear();
+    splitModelOverride = null;
+  }
 
   List<({String cascadeId, String title})> get sideQuestions =>
       List.unmodifiable(sideQuestionEntries);
@@ -562,6 +1060,10 @@ class ConversationState {
 
   bool get activeWaitingForInteraction =>
       _readActiveRunStatus().contains('WAITING');
+
+  bool get splitWaitingForInteraction =>
+      stateFor(splitCascadeId).status.toUpperCase().contains('WAITING') ||
+      splitStepsByIndex.values.any((s) => s.waitingForInteraction);
 
   bool isCloudConversation(String id) {
     if (sessionCloudConversations.containsKey(id)) return true;
@@ -1171,6 +1673,7 @@ class ConversationState {
     notifiedWaitingStepKeys.clear();
     activeTrackedNotFullyIdleIds.clear();
     seededSummaryStreamIds.clear();
+    runningModelLabels.clear();
     clearActiveBackgroundTasks();
     activeExecutionStatus = '';
     activeOpenElsewhere = false;

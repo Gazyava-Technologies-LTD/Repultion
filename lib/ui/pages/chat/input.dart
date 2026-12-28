@@ -1415,7 +1415,7 @@ class ChatComposerState extends State<ChatComposer> {
         ctrl.activeExecutionStatus.isEmpty &&
         ctrl.activeBackgroundTaskCount > 0;
     final statusText = ctrl.activeExecutionStatus.isNotEmpty
-        ? ctrl.activeExecutionStatus
+        ? context.tr(ctrl.activeExecutionStatus)
         : (!ctrl.activeGenerating && ctrl.activeBackgroundTaskCount > 0)
         ? context.tr(
             ctrl.activeBackgroundTaskCount == 1
@@ -1426,6 +1426,10 @@ class ChatComposerState extends State<ChatComposer> {
         : (!ctrl.activeGenerating && ctrl.activeHasRunningSubagents)
         ? context.tr('Subagent running…')
         : context.tr('Working…');
+    final runningModel = onlyBgTasks
+        ? null
+        : ctrl.activeRunningModelLabel?.trim();
+    final showRunningModel = runningModel != null && runningModel.isNotEmpty;
 
     final row = Padding(
       padding: const EdgeInsets.only(left: 10, bottom: 8, right: 8),
@@ -1449,7 +1453,7 @@ class ChatComposerState extends State<ChatComposer> {
           Flexible(
             child: Text(
               statusText,
-              maxLines: 2,
+              maxLines: showRunningModel ? 1 : 2,
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant,
@@ -1457,6 +1461,16 @@ class ChatComposerState extends State<ChatComposer> {
               ),
             ),
           ),
+          if (showRunningModel) ...[
+            const SizedBox(width: 8),
+            Flexible(
+              child: RunningModelBadge(
+                key: const ValueKey('active_running_model_pill'),
+                modelLabel: runningModel,
+                tooltip: context.tr('Running on {0}', [runningModel]),
+              ),
+            ),
+          ],
         ],
       ),
     );

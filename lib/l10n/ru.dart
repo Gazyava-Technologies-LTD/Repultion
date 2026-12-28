@@ -476,6 +476,7 @@ const russian = <String, String>{
   'Background Tasks': 'Фоновые задачи',
   'Background task running': 'Выполняется фоновая задача',
   'Generating response': 'Генерирует ответ',
+  'Generating response…': 'Генерирует ответ…',
   'Has unsent draft': 'Есть неотправленный черновик',
   'Bad response': 'Плохой ответ',
   'Before': 'До',
@@ -1349,6 +1350,8 @@ const russian = <String, String>{
       'Работать до полного достижения указанной цели.',
   'Running': 'Работает',
   'Running on 127.0.0.1:{0}': 'Работает на 127.0.0.1:{0}',
+  'Running on {0}': 'Выполняется на {0}',
+  'Running tool…': 'Выполняет инструмент…',
   'Running {0} / {1} accounts in parallel…':
       'Параллельно работают {0} из {1} аккаунтов…',
   'Running {0}…': 'Выполнение {0}…',

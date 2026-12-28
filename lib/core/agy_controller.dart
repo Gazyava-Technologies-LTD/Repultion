@@ -780,6 +780,7 @@ class AgyController extends ControllerNotifications
     rpc: rpc,
     readSplitSelectedModel: () => splitSelectedModel,
     callOpenSplitConversation: openSplitConversation,
+    loadSplitGeneratorMetadata: _trajectory.loadSplitGeneratorMetadata,
   );
 
   @override
@@ -896,7 +897,8 @@ class AgyController extends ControllerNotifications
   @protected
   late final ConversationState conversationState = ConversationState(
     readActiveAccount: () => activeAccount,
-    readSelectedModelOption: () => selectedModelOption,
+    readSelectedModelOption: () => accountController.selectedModelOption,
+    readModels: () => models,
     readSplitSteps: () => splitSteps,
     readActiveSteps: () => activeSteps,
     readSettings: () => settings,

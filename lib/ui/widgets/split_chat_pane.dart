@@ -1105,10 +1105,53 @@ class _SplitComposerState extends State<_SplitComposer> {
         ?.copyWith(height: 1.45);
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final stop = ctrl.splitIsRunning && !_hasInput;
+    final showSplitStatusStrip =
+        ctrl.splitIsRunning && !ctrl.splitWaitingForInteraction;
+    final splitRunningModel = showSplitStatusStrip
+        ? ctrl.splitRunningModelLabel?.trim()
+        : null;
+    final showSplitRunningModel =
+        splitRunningModel != null && splitRunningModel.isNotEmpty;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (showSplitStatusStrip)
+          Padding(
+            key: const ValueKey('split_running_status_strip'),
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                const AgyExpressiveLoadingIndicator(
+                  size: 18,
+                  contained: true,
+                ),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    context.tr('Working…'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                if (showSplitRunningModel) ...[
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: RunningModelBadge(
+                      key: const ValueKey('split_running_model_pill'),
+                      modelLabel: splitRunningModel,
+                      tooltip: context.tr('Running on {0}', [splitRunningModel]),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10),
           child: ComposerVoiceStrip(

@@ -16,13 +16,15 @@ class QueuedChatMessage {
     this._cascadeId,
     this._text,
     this.attachments,
-    this._request,
-  );
+    this._request, {
+    this.modelLabel,
+  });
 
   final String _cascadeId;
   String _text;
   final List<PendingAttachment> attachments;
   final Map<String, dynamic> _request;
+  final String? modelLabel;
   String? _clientMessageId;
   bool _sending = false;
   bool _editing = false;
@@ -591,7 +593,13 @@ class MessageQueue {
         ConversationMessageQueue.new,
       );
       queue.messages.add(
-        QueuedChatMessage._(cascadeId, trimmed, const [], request),
+        QueuedChatMessage._(
+          cascadeId,
+          trimmed,
+          const [],
+          request,
+          modelLabel: model?.label,
+        ),
       );
       _notify({
         ..._state.conversationSlicesFor(cascadeId),
@@ -605,6 +613,7 @@ class MessageQueue {
       trimmed,
       const [],
       request,
+      modelLabel: model?.label,
       immediate: forceImmediate,
     );
   }
@@ -1225,7 +1234,13 @@ class MessageQueue {
         ConversationMessageQueue.new,
       );
       queue.messages.add(
-        QueuedChatMessage._(cascadeId, trimmed, staged, request),
+        QueuedChatMessage._(
+          cascadeId,
+          trimmed,
+          staged,
+          request,
+          modelLabel: model?.label,
+        ),
       );
       _notify({
         ..._state.conversationSlicesFor(cascadeId),
@@ -1240,6 +1255,7 @@ class MessageQueue {
       trimmed,
       staged,
       request,
+      modelLabel: model?.label,
       recoveryDraft: selectedId == null ? null : sourceDraft,
       immediate: forceImmediate,
     );
@@ -1287,6 +1303,7 @@ class MessageQueue {
     String text,
     List<PendingAttachment> attachments,
     Map<String, dynamic> request, {
+    String? modelLabel,
     ChatDraftTarget? recoveryDraft,
     bool immediate = false,
   }) async {
@@ -1297,7 +1314,13 @@ class MessageQueue {
           ConversationMessageQueue()
             ..ready = !isConversationGenerating(cascadeId),
     );
-    final message = QueuedChatMessage._(cascadeId, text, attachments, request);
+    final message = QueuedChatMessage._(
+      cascadeId,
+      text,
+      attachments,
+      request,
+      modelLabel: modelLabel,
+    );
     final error = await _transmitMessage(message, queue, immediate: immediate);
     if (_session.disposed || !identical(queues[cascadeId], queue)) return;
     final current =
@@ -1885,6 +1908,10 @@ class MessageQueue {
       _state.optimisticSplitStep = optimistic;
       _optimisticSplit = (step: optimistic, turn: turn);
       _state.invalidateSteps(split: true);
+    }
+    final runningModel = message.modelLabel;
+    if (runningModel != null && runningModel.isNotEmpty) {
+      _state.recordRunningModel(cascadeId, runningModel);
     }
 
     try {

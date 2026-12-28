@@ -178,12 +178,31 @@ class ServerPreferences {
     }
   }
 
-  void selectModel(ModelOption option) {
-    final changed = _readSelectedModelOption()?.id != option.id;
+  void selectDefaultModel(ModelOption option) {
+    final prevGlobal = _session.settings.selectedModel;
+    final changed =
+        prevGlobal != option.id || _readSelectedModelOption()?.id != option.id;
     updateClientSettings(_session.settings.copyWith(selectedModel: option.id));
     if (changed && _session.serverStatus.isRunning) {
       unawaited(_refreshSlashCommands());
     }
+  }
+
+  void selectModel(ModelOption option) {
+    final activeId = _state.activeCascadeId;
+    if (activeId != null && activeId.isNotEmpty) {
+      final changed = _readSelectedModelOption()?.id != option.id;
+      _state.pickModelForConversation(activeId, option);
+      _notify({
+        ChangeSlice.mainConversation,
+        if (_state.splitCascadeId == activeId) ChangeSlice.splitConversation,
+      });
+      if (changed && _session.serverStatus.isRunning) {
+        unawaited(_refreshSlashCommands());
+      }
+      return;
+    }
+    selectDefaultModel(option);
   }
 
   Future<void> refreshCloudEnvironments() async {

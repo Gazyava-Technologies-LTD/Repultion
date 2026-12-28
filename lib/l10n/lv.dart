@@ -202,6 +202,7 @@ const latvian = <String, String>{
   'Background Tasks': 'Fona uzdevumi',
   'Background task running': 'Darbojas fona uzdevums',
   'Generating response': 'Ģenerē atbildi',
+  'Generating response…': 'Ģenerē atbildi…',
   'Has unsent draft': 'Ir nenosūtīts melnraksts',
   'Bad response': 'Slikta atbilde',
   'Before': 'Pirms',
@@ -1061,6 +1062,8 @@ const latvian = <String, String>{
       'Turpināt darbu līdz mērķa sasniegšanai.',
   'Running': 'Darbojas',
   'Running on 127.0.0.1:{0}': 'Darbojas adresē 127.0.0.1:{0}',
+  'Running on {0}': 'Darbojas ar {0}',
+  'Running tool…': 'Izpilda rīku…',
   'Running {0} / {1} accounts in parallel…':
       'Paralēli darbojas {0} no {1} kontiem…',
   'Running {0}…': 'Izpilda {0}…',

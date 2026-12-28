@@ -97,6 +97,9 @@ mixin SettingsApi {
 
   void selectModel(ModelOption option) => serverPreferences.selectModel(option);
 
+  void selectDefaultModel(ModelOption option) =>
+      serverPreferences.selectDefaultModel(option);
+
   Future<void> refreshCloudEnvironments() =>
       serverPreferences.refreshCloudEnvironments();
 

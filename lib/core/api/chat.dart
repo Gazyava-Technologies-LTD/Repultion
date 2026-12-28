@@ -44,7 +44,37 @@ mixin ChatApi {
 
   bool get splitIsSideQuestion => conversationState.splitIsSideQuestion;
 
+  /// Selected model for the active conversation (or global default on a new draft).
+  ModelOption? get selectedModelOption =>
+      conversationState.activeSelectedModelOption;
+
+  ModelOption? modelForConversation(String? cascadeId) =>
+      conversationState.modelForConversation(cascadeId);
+
   ModelOption? get splitSelectedModel => conversationState.splitSelectedModel;
+
+  /// Display label of the model currently executing the active conversation's
+  /// live turn, or `null` when idle.
+  String? get activeRunningModelLabel =>
+      (activeGenerating || activeExecutionStatus.isNotEmpty)
+          ? conversationState.runningModelLabelFor(
+              activeCascadeId,
+              steps: activeSteps,
+            )
+          : null;
+
+  bool get splitWaitingForInteraction =>
+      conversationState.splitWaitingForInteraction;
+
+  /// Display label of the model currently executing the split / `/btw`
+  /// conversation's live turn, or `null` when idle or awaiting user approval.
+  String? get splitRunningModelLabel =>
+      (splitIsRunning && !splitWaitingForInteraction)
+          ? conversationState.runningModelLabelFor(
+              splitCascadeId,
+              steps: splitSteps,
+            )
+          : null;
 
   List<({String cascadeId, String title})> get sideQuestions =>
       conversationState.sideQuestions;

@@ -237,6 +237,7 @@ class TrajectoryController {
       }
       if (stepsChanged) {
         _state.invalidateSteps(split: false);
+        _state.observeStepsModel(cascadeId, _state.activeStepsByIndex.values);
       }
       if (rawSteps != null &&
           (stepsChanged ||
@@ -392,6 +393,7 @@ class TrajectoryController {
       }
       if (changed) {
         _state.invalidateSteps(split: true);
+        _state.observeStepsModel(cascadeId, _state.splitStepsByIndex.values);
       }
       if (rawSteps != null &&
           (changed ||
@@ -430,6 +432,7 @@ class TrajectoryController {
             cascadeId,
             (status: summary.status, idle: true),
           );
+          _state.clearRunningModel(cascadeId);
           _queue.updateQueueReadiness(
             cascadeId,
             ready: true,
@@ -491,18 +494,65 @@ class TrajectoryController {
         final List<dynamic> l => l,
         _ => const <dynamic>[],
       };
-      _ingestGeneratorMetadatas(list, replace: true);
+      _ingestGeneratorMetadatas(cascadeId, list, replace: true);
       _notify({ChangeSlice.mainConversation});
     } catch (e) {
       _reportCaught('GEN_METADATA', e, null, 'DEBUG');
     }
   }
 
+  Future<void> loadSplitGeneratorMetadata(String cascadeId) async {
+    if (_session.disposed ||
+        !_session.serverStatus.isRunning ||
+        _state.splitCascadeId != cascadeId) {
+      return;
+    }
+    final context = _session.serverContext;
+    final revision = _state.splitSelectionRevision;
+    try {
+      final resp = await _rpc(
+        'GetCascadeTrajectoryGeneratorMetadata',
+        {'cascadeId': cascadeId},
+        kLanguageServerService,
+        const Duration(seconds: 15),
+      );
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          _state.splitSelectionRevision != revision) {
+        return;
+      }
+      final list = switch (resp['generatorMetadata']) {
+        final List<dynamic> l => l,
+        _ => const <dynamic>[],
+      };
+      final changed = _state.observeGeneratorMetadatasModel(
+        cascadeId,
+        list,
+        isRunning: !_state.stateFor(cascadeId).idle,
+      );
+      if (changed) {
+        _notify({
+          ChangeSlice.splitConversation,
+          if (_state.activeCascadeId == cascadeId)
+            ChangeSlice.mainConversation,
+        });
+      }
+    } catch (e) {
+      _reportCaught('SPLIT_GEN_METADATA', e, null, 'DEBUG');
+    }
+  }
+
   void _ingestGeneratorMetadatas(
+    String cascadeId,
     List<dynamic> list, {
     List<dynamic>? indices,
     bool replace = false,
   }) {
+    _state.observeGeneratorMetadatasModel(
+      cascadeId,
+      list,
+      isRunning: !_state.stateFor(cascadeId).idle || _readActiveIsRunning(),
+    );
     if (replace && list.isNotEmpty) {
       _state.genCallUsage.clear();
       _state.stepTokenUsage.clear();
@@ -703,6 +753,18 @@ class TrajectoryController {
             _state.canRespondToInteraction(splitId, stepIdx);
         waitingStep |= needsUserAttention;
       }
+      _state.observeStepsModel(splitId, _state.splitStepsByIndex.values);
+      final splitGenUpd = switch (mainUpd?['generatorMetadatasUpdate']) {
+        final Map<String, dynamic> m => m,
+        _ => null,
+      };
+      if (splitGenUpd != null && splitGenUpd['generatorMetadatas'] is List) {
+        _state.observeGeneratorMetadatasModel(
+          splitId,
+          splitGenUpd['generatorMetadatas'] as List<dynamic>,
+          isRunning: !_state.stateFor(splitId).idle,
+        );
+      }
       final detailed = ConversationState.runStateDetailed(
         runStatus,
         fullyIdle,
@@ -710,6 +772,9 @@ class TrajectoryController {
       );
       final state = detailed?.state;
       if (state != null) _queue.bumpAgentStateEpoch(splitId);
+      if (state?.idle == true) {
+        _state.clearRunningModel(splitId);
+      }
       if (_state.activeCascadeId != splitId &&
           (state != null || newUserStep || userStepUpdated)) {
         if (detailed != null) {
@@ -900,12 +965,14 @@ class TrajectoryController {
             }
           }
         }
+        _state.observeStepsModel(activeId, _state.activeStepsByIndex.values);
         final genUpd = switch (mainUpd['generatorMetadatasUpdate']) {
           final Map<String, dynamic> m => m,
           _ => null,
         };
         if (genUpd != null && genUpd['generatorMetadatas'] is List) {
           _ingestGeneratorMetadatas(
+            activeId,
             genUpd['generatorMetadatas'] as List<dynamic>,
             indices: genUpd['indices'] is List
                 ? genUpd['indices'] as List<dynamic>
@@ -1006,6 +1073,7 @@ class TrajectoryController {
         );
         if (state.idle) {
           _state.activeExecutionStatus = '';
+          _state.clearRunningModel(activeId);
           final hasPendingTurns =
               _queue.messageQueues[activeId]?.pendingTurns.isNotEmpty == true;
           if (wasBusy && !hasPendingTurns) {
