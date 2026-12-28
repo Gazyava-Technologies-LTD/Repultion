@@ -99,14 +99,19 @@ void main() {
       expect(launched, hasLength(1));
       expect(launched.single.args.join(' '), contains(spacedDir.path));
 
-      // 2. Existing binary file reveals the binary with spaces in its name.
+      // 2. Existing binary file reveals the binary with spaces in its name
+      //    (or its parent folder via xdg-open on Linux).
       final binaryBtn = find.byKey(const ValueKey('btn_reveal_binary_path'));
       await tester.scrollUntilVisible(binaryBtn, 200, scrollable: scrollable);
       await tester.pump();
       await tester.tap(binaryBtn);
       await waitForLaunches(2);
       expect(launched, hasLength(2));
-      expect(launched.last.args.join(' '), contains(binaryFile.path));
+      final expectedBinaryTarget =
+          (Platform.isWindows || Platform.isMacOS)
+              ? binaryFile.path
+              : spacedDir.path;
+      expect(launched.last.args.join(' '), contains(expectedBinaryTarget));
 
       // 3. Launch error is caught cleanly without uncaught exception.
       throwOnLaunch = true;
