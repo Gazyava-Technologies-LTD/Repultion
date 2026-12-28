@@ -36,7 +36,11 @@ class GeneralSettings extends StatelessWidget {
           subtitle: context.tr('Choose the language of the Repultion interface.'),
           action: choiceGroup(
             context,
-            options: const [('en', 'English'), ('lv', 'Latviešu')],
+            options: const [
+              ('en', 'English'),
+              ('lv', 'Latviešu'),
+              ('ru', 'Русский'),
+            ],
             selected: ctrl.settings.uiLanguage,
             onSelected: (value) => ctrl.updateClientSettings(
               ctrl.settings.copyWith(uiLanguage: value),

@@ -14,6 +14,7 @@ import '../../../core/app_updater.dart';
 import '../../../core/diag_reporter.dart';
 import '../../../core/models.dart';
 import '../../../core/update_checker.dart';
+import '../../shell/layout.dart' show openFolderLabel;
 import '../../theme.dart';
 import '../../widgets/agy_animated_size.dart';
 import '../../widgets/app_update_dialog.dart';
@@ -332,9 +333,54 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
     );
   }
 
+  Future<void> _revealPath(String fsPath, {required bool isDirectory}) async {
+    var target = fsPath.trim();
+    if (target.isEmpty) return;
+    try {
+      var openAsDir = isDirectory;
+      if (isDirectory) {
+        var dir = Directory(target);
+        if (!await dir.exists()) {
+          while (true) {
+            final parent = dir.parent;
+            if (parent.path == dir.path) break;
+            dir = parent;
+            if (await dir.exists()) {
+              target = dir.path;
+              break;
+            }
+          }
+        }
+      } else if (!await File(target).exists()) {
+        var dir = Directory(target).parent;
+        while (true) {
+          if (await dir.exists()) {
+            target = dir.path;
+            openAsDir = true;
+            break;
+          }
+          final parent = dir.parent;
+          if (parent.path == dir.path) break;
+          dir = parent;
+        }
+      }
+      final cmd = buildRevealInFileManagerCommand(
+        target,
+        isDirectory: openAsDir,
+      );
+      if (cmd == null) return;
+      await startDetachedProcess(cmd.executable, cmd.arguments);
+    } catch (e, st) {
+      reportCaughtError('REVEAL_FILE', e, st);
+    }
+  }
+
   List<Widget> _buildServerPaths(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final settings = ctrl.settings;
+    final backendsPath = ctrl.effectiveBackendsFolderPath.trim();
+    final effectiveBinaryPath =
+        (settings.languageServerPath ?? ctrl.discoveredBinaryPath ?? '').trim();
     return [
       SettingsTile(
         onTap: _pickBackendsDir,
@@ -373,6 +419,20 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
                 ),
               ],
               IconButton(
+                key: const ValueKey('btn_open_backends_folder'),
+                tooltip: context.tr(openFolderLabel()),
+                onPressed: backendsPath.isNotEmpty
+                    ? () => _revealPath(backendsPath, isDirectory: true)
+                    : null,
+                icon: Icon(
+                  Icons.open_in_new_rounded,
+                  size: 18,
+                  color: backendsPath.isNotEmpty
+                      ? scheme.onSurfaceVariant
+                      : scheme.onSurface.withValues(alpha: 0.38),
+                ),
+              ),
+              IconButton(
                 tooltip: context.tr('Select folder'),
                 onPressed: _pickBackendsDir,
                 icon: Icon(
@@ -398,9 +458,9 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
                     ),
               ),
               Text(
-                settings.languageServerPath ??
-                    ctrl.discoveredBinaryPath ??
-                    context.tr('Not detected'),
+                effectiveBinaryPath.isNotEmpty
+                    ? effectiveBinaryPath
+                    : context.tr('Not detected'),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -423,6 +483,20 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
                   child: Text(context.tr('Reset')),
                 ),
               ],
+              IconButton(
+                key: const ValueKey('btn_reveal_binary_path'),
+                tooltip: context.tr('Reveal in folder'),
+                onPressed: effectiveBinaryPath.isNotEmpty
+                    ? () => _revealPath(effectiveBinaryPath, isDirectory: false)
+                    : null,
+                icon: Icon(
+                  Icons.open_in_new_rounded,
+                  size: 18,
+                  color: effectiveBinaryPath.isNotEmpty
+                      ? scheme.onSurfaceVariant
+                      : scheme.onSurface.withValues(alpha: 0.38),
+                ),
+              ),
               IconButton(
                 tooltip: context.tr('Select binary'),
                 onPressed: _pickLsBinary,

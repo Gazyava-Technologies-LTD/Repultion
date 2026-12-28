@@ -201,7 +201,11 @@ class ClientSettings {
   factory ClientSettings.fromJson(Map<String, dynamic> json) => ClientSettings(
         languageServerPath: json['languageServerPath'] as String?,
         managedBackendsDir: json['managedBackendsDir'] as String?,
-        uiLanguage: json['uiLanguage'] == 'lv' ? 'lv' : 'en',
+        uiLanguage: switch (json['uiLanguage']) {
+          'lv' => 'lv',
+          'ru' => 'ru',
+          _ => 'en',
+        },
         themeMode: json['themeMode'] as String? ?? 'system',
         seedColorArgb: (json['seedColorArgb'] as num?)?.toInt() ?? 0xFF1A73E8,
         useDynamicColor: json['useDynamicColor'] as bool? ?? true,

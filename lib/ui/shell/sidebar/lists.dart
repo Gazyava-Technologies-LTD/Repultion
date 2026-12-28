@@ -63,7 +63,7 @@ class SidebarLists extends StatelessWidget {
       }
       if (shell.sidebarFilter == 'pinned') return c.pinned;
       if (shell.sidebarFilter == 'active') {
-        return c.isRunning || c.isWaitingForUser;
+        return ctrl.isConversationActiveForFilter(c);
       }
       return true;
     }

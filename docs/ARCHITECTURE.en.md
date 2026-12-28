@@ -59,7 +59,7 @@ language_server
 ### Native modules
 
 - `config.rs` persists `ClientSettings`, including `uiLanguage`, `plannerMode` (Planning or Fast) and `killOnExitJob`. It manages profile paths (`profile_gemini_dir`, `remove_profile_dir`), the interprocess `.lease` lock via `acquire_profile_lease` and arguments via `build_ls_args` and `build_ls_args_with_sidecars`. `server.rs` isolates the environment. Dart synchronizes `userSettings` with `~/.gemini/config/config.json`.
-- `alpha_patch.rs` detects the experimental Windows Region fix state and manages the existing in-place change via `sync_alpha_override_on_disk`. The single backup record in `alpha_gate_backup.json` is tied to a path and file size. Switching versions can replace it, so restoration depends on the version and file state.
+- `region_fix.rs` detects the experimental Region fix state on Windows (PE64) and Linux (ELF64 x86-64) binaries and manages in-place updates via `sync_alpha_override_on_disk`. A data directory is required before writing, and `alpha_gate_backup.json` stores per-path backup entries (backwards-compatible with the legacy single-entry format) so switching versions preserves earlier backups.
 - `error.rs` defines `CoreError` and `CoreResult` for lifecycle, transport, RPC, input, file I/O and JSON failures. `diag_log.rs` rotates persistent logs at 2 MiB. The native `agy-watchdog` reports `[UI_FREEZE]` and `[SLOW_FFI]`.
 - `clipboard.rs` reads Windows `CF_HDROP`, `PNG` and `CF_DIB`. Linux uses `wl-paste` on Wayland or `xclip` on X11 for `x-special/gnome-copied-files`, `text/uri-list` and PNG, JPEG, WebP or GIF images. macOS clipboard media is unimplemented.
 
@@ -113,7 +113,7 @@ Before UTF-8 decoding, verification uses the exact bytes from `AppUpdateTransfer
 
 ## 3. User interface (`lib/ui/`)
 
-`ClientSettings.uiLanguage` stores the interface language (`en` by default or `lv`) independently of `voiceLanguage`. `lib/main.dart` sets the locale on `MaterialApp`. Use `context.tr` for application text and add translations to `lib/l10n/lv.dart`. Pass names and paths as arguments. Leave user content, model output and protocol identifiers unchanged.
+`ClientSettings.uiLanguage` stores the interface language (`en` by default, `lv`, or `ru`) independently of `voiceLanguage`. `lib/main.dart` sets the locale on `MaterialApp`. Use `context.tr` for application text and add translations to `lib/l10n/lv.dart` and `lib/l10n/ru.dart`. Pass names and paths as arguments. Leave user content, model output and protocol identifiers unchanged.
 
 - `app_shell.dart` composes three columns from `shell/`. `sidebar/` provides searchable project and conversation rows. `layout.dart` handles transitions and a draggable `ValueNotifier` divider, `workspace.dart` connects workspaces and `banners.dart` displays notices. Settings open as a modal. `SplitChatPane` handles `/btw`.
 - `pages/settings/` includes navigation, diagnostics, SSH and voice input in `general.dart`. `pages/extensions/` contains the marketplace, installed plugins, MCP, automations, authorization, permissions and configuration.

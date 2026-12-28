@@ -96,7 +96,31 @@ class ChatDrafts extends ChangeNotifier {
     return (profileId, split ? 'split/$cascadeId' : 'chat/$cascadeId');
   }
 
+  final _draftPresenceChanges = ChangeNotifier();
+
   Listenable get draftChanges => this;
+
+  /// Fires only when a conversation transitions between having a draft and
+  /// having no draft, so sidebar draft indicators update without waking root
+  /// or sidebar-wide listeners on every keystroke.
+  Listenable get draftPresenceChanges => _draftPresenceChanges;
+
+  void _notifyDraftPresence() {
+    if (!_session.disposed) _draftPresenceChanges.notifyListeners();
+  }
+
+  bool _hasDraftForKey((String, String) key) {
+    final text = draftTexts[key];
+    if (text != null && text.trim().isNotEmpty) return true;
+    final attachments = draftAttachments[key];
+    return attachments != null && attachments.isNotEmpty;
+  }
+
+  bool hasDraft(String? cascadeId, {bool split = false}) =>
+      _hasDraftForKey(draftKey(cascadeId, split: split));
+
+  bool _isSidebarDraftKey((String, String) key) =>
+      key.$1 == _readActiveAccount().id && key.$2.startsWith('chat/');
 
   String getDraftText(String? cascadeId, {bool split = false}) =>
       draftTexts[draftKey(cascadeId, split: split)] ?? '';
@@ -106,12 +130,17 @@ class ChatDrafts extends ChangeNotifier {
 
   void writeDraftText((String, String) key, String text) {
     if (_session.disposed || (draftTexts[key] ?? '') == text) return;
+    final hadDraft = _hasDraftForKey(key);
     if (text.isEmpty) {
       draftTexts.remove(key);
     } else {
       draftTexts[key] = text;
     }
+    final hasDraftNow = _hasDraftForKey(key);
     notifyListeners();
+    if (hadDraft != hasDraftNow && _isSidebarDraftKey(key)) {
+      _notifyDraftPresence();
+    }
     _notify({ChangeSlice.draft});
   }
 
@@ -134,17 +163,24 @@ class ChatDrafts extends ChangeNotifier {
         )) {
       return;
     }
+    final hadDraft = _hasDraftForKey(key);
     if (items.isEmpty) {
       draftAttachments.remove(key);
     } else {
       draftAttachments[key] = List.of(items);
     }
+    final hasDraftNow = _hasDraftForKey(key);
     notifyListeners();
+    if (hadDraft != hasDraftNow && _isSidebarDraftKey(key)) {
+      _notifyDraftPresence();
+    }
     _notify({ChangeSlice.draft});
   }
 
   void moveDraft((String, String) from, (String, String) to) {
     if (_session.disposed || from == to) return;
+    final hadFrom = _hasDraftForKey(from);
+    final hadTo = _hasDraftForKey(to);
     final fromText = draftTexts.remove(from);
     final fromAttachments = draftAttachments.remove(from);
     if (fromText == null && fromAttachments == null) return;
@@ -159,7 +195,11 @@ class ChatDrafts extends ChangeNotifier {
         fromAttachments,
       );
     }
+    final presenceChanged =
+        (hadFrom != _hasDraftForKey(from) && _isSidebarDraftKey(from)) ||
+        (hadTo != _hasDraftForKey(to) && _isSidebarDraftKey(to));
     notifyListeners();
+    if (presenceChanged) _notifyDraftPresence();
     _notify({ChangeSlice.draft});
   }
 
@@ -189,11 +229,15 @@ class ChatDrafts extends ChangeNotifier {
   void clearDraft(String? cascadeId, {bool split = false}) {
     if (_session.disposed) return;
     final key = draftKey(cascadeId, split: split);
+    final hadDraft = _hasDraftForKey(key);
     draftRevisions[key] = (draftRevisions[key] ?? 0) + 1;
     final text = draftTexts.remove(key);
     final attachments = split ? null : draftAttachments.remove(key);
     if (text != null || attachments != null) {
       notifyListeners();
+      if (hadDraft && !split && _isSidebarDraftKey(key)) {
+        _notifyDraftPresence();
+      }
       _notify({
         split ? ChangeSlice.splitConversation : ChangeSlice.mainConversation,
       });
@@ -270,5 +314,11 @@ class ChatDrafts extends ChangeNotifier {
     draftAttachments.removeWhere((key, _) => key.$1 == accountId);
     draftRevisions.removeWhere((key, _) => key.$1 == accountId);
     createdConversations.removeWhere((key, _) => key.$1 == accountId);
+  }
+
+  @override
+  void dispose() {
+    _draftPresenceChanges.dispose();
+    super.dispose();
   }
 }

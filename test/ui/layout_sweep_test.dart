@@ -222,10 +222,14 @@ void _registerSweep(Locale locale) {
               expect(MediaQuery.sizeOf(context), size);
               expect(MediaQuery.textScalerOf(context).scale(10), 10 * scale);
               expect(Theme.of(context).brightness, theme);
+              final userName = controller.authStatus.userName.trim();
+              final expectedGreeting = userName.isNotEmpty
+                  ? translate(language, "Good to see you, {0}. What's next?", [
+                      userName,
+                    ])
+                  : translate(language, "Good to see you. What's next?");
               expect(
-                find.textContaining(
-                  language == 'lv' ? 'Prieks jūs redzēt' : 'Good to see you',
-                ),
+                find.textContaining(expectedGreeting),
                 findsOneWidget,
               );
             });

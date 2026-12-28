@@ -137,7 +137,7 @@ The [FFI loader](lib/core/agy_ffi.dart) looks for `libagy_core.so` in `rust/targ
 
 ## First session
 
-Choose **Settings → General → Display language → Latviešu** to use Latvian. English is the default. This setting is independent of the speech recognition language.
+Choose **Settings → General → Display language** to switch between English (default), Latvian (**Latviešu**), and Russian (**Русский**). This setting is independent of the speech recognition language.
 
 1. Open **Settings → Application → Language Server**. If the server is running, skip to step 3.
 2. Select **Start** if the server is already configured. Otherwise, choose a server first, then select **Start**.

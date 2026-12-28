@@ -1,6 +1,9 @@
 // English source messages with positional placeholders for runtime values.
 const latvian = <String, String>{
   'Resets soon': 'Drīz atjaunosies',
+  'Resets at {0}': 'Atjaunosies plkst. {0}',
+  'Resets tomorrow, {0}': 'Atjaunosies rīt plkst. {0}',
+  'Resets {0}, {1}': 'Atjaunosies {0} plkst. {1}',
   'Resets in {0}d {1}h': 'Atjaunosies pēc {0} d. un {1} st.',
   'Resets in {0}h {1}m': 'Atjaunosies pēc {0} st. un {1} min.',
   'Resets in <1m': 'Atjaunosies pēc nepilnas minūtes',
@@ -197,6 +200,9 @@ const latvian = <String, String>{
   'Backend updates & versions': 'Servera atjauninājumi un versijas',
   'Backends folder': 'Serveru mape',
   'Background Tasks': 'Fona uzdevumi',
+  'Background task running': 'Darbojas fona uzdevums',
+  'Generating response': 'Ģenerē atbildi',
+  'Has unsent draft': 'Ir nenosūtīts melnraksts',
   'Bad response': 'Slikta atbilde',
   'Before': 'Pirms',
   'Binary': 'Binārs',
@@ -1153,6 +1159,7 @@ const latvian = <String, String>{
       'Redzami 8 no {0} konfigurētajiem SSH resursdatoriem',
   'Showing latest {0} messages': 'Jaunāko ziņojumu skaits — {0}',
   'Side Question': 'Papildjautājums',
+  'Side Question: {0}': 'Papildjautājums: {0}',
   'Side Question (/btw)': 'Papildjautājums (/btw)',
   'Side Questions': 'Papildjautājumi',
   'Side-by-Side': 'Blakus',

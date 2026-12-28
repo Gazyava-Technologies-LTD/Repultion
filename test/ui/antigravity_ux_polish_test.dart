@@ -273,12 +273,24 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Insert to main conversation'), findsOneWidget);
-    await tester.tap(find.text('Insert to main conversation'));
+    // Header insert button inserts one conversation:// link into main draft.
+    final headerInsert = find.byKey(const ValueKey('split_header_insert_to_main'));
+    expect(headerInsert, findsOneWidget);
+    await tester.tap(headerInsert);
     await tester.pumpAndSettle();
     expect(
       ctrl.getDraftText('main-chat'),
       '@[Cluster Architecture](conversation://sq-42) ',
+    );
+
+    // Reply action bar insert button also inserts one conversation:// link.
+    final stepInsert = find.byKey(const ValueKey('step_insert_to_main'));
+    expect(stepInsert, findsOneWidget);
+    await tester.tap(stepInsert);
+    await tester.pumpAndSettle();
+    expect(
+      ctrl.getDraftText('main-chat'),
+      '@[Cluster Architecture](conversation://sq-42) @[Cluster Architecture](conversation://sq-42) ',
     );
   });
 

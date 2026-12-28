@@ -880,8 +880,15 @@ void main() {
       await tester.pump();
       expect(ctrl.splitSent, isEmpty);
 
+      final headerInsert = find.byKey(
+        const ValueKey('split_header_insert_to_main'),
+      );
+      final stepInsert = find.byKey(const ValueKey('step_insert_to_main'));
+      expect(headerInsert, findsOneWidget);
+      expect(stepInsert, findsOneWidget);
+
       // Header button inserts conversation:// link and shows snackbar when true.
-      await tester.tap(find.byTooltip('Insert to main conversation'));
+      await tester.tap(headerInsert);
       await tester.pumpAndSettle();
       expect(
         ctrl.getDraftText('main-1'),
@@ -891,8 +898,8 @@ void main() {
       await tester.pump(const Duration(seconds: 3));
       await tester.pumpAndSettle();
 
-      // Banner button uses same conversation:// link.
-      await tester.tap(find.text('Insert to main conversation'));
+      // Reply action bar button uses same conversation:// link.
+      await tester.tap(stepInsert);
       await tester.pumpAndSettle();
       expect(
         ctrl.getDraftText('main-1'),
@@ -902,12 +909,12 @@ void main() {
       await tester.pump(const Duration(seconds: 3));
       await tester.pumpAndSettle();
 
-      // When appendToChatDraft returns false, no snackbar is shown.
+      // When appendToChatDraft returns false, no snackbar is shown for either button.
       ctrl.allowAppendDraft = false;
-      await tester.tap(find.byTooltip('Insert to main conversation'));
+      await tester.tap(headerInsert);
       await tester.pumpAndSettle();
       expect(find.text('Inserted into main conversation'), findsNothing);
-      await tester.tap(find.text('Insert to main conversation'));
+      await tester.tap(stepInsert);
       await tester.pumpAndSettle();
       expect(find.text('Inserted into main conversation'), findsNothing);
     },

@@ -341,6 +341,29 @@ class ChatStep {
             meta['source_trajectory_step_info'] != null);
   }
 
+  /// Parent cascadeId recorded on a forked step, if available.
+  String? get forkSourceCascadeId {
+    final meta = raw['metadata'];
+    if (meta is! Map) return null;
+    final info =
+        meta['sourceTrajectoryStepInfo'] ?? meta['source_trajectory_step_info'];
+    if (info is! Map) return null;
+    final id = (info['cascadeId'] ?? info['cascade_id'])?.toString().trim();
+    return (id != null && id.isNotEmpty) ? id : null;
+  }
+
+  /// True only when an ephemeral step explicitly carries the server-generated
+  /// `side_question_boundary` metadata flag (not heuristic content matching).
+  bool get isExplicitSideQuestionBoundary {
+    if (!rawType.toUpperCase().contains('EPHEMERAL')) return false;
+    final eph = raw['ephemeralMessage'];
+    if (eph is! Map) return false;
+    final ephMeta = eph['metadata'];
+    return ephMeta is Map &&
+        (ephMeta.containsKey('side_question_boundary') ||
+            ephMeta.containsKey('sideQuestionBoundary'));
+  }
+
   /// Internal protocol/bookkeeping steps that Antigravity 2.0 hides from the
   /// user-facing timeline (e.g. `SYSTEM_MESSAGE`, `GENERIC`, `CHECKPOINT`).
   bool get isInternalStep {

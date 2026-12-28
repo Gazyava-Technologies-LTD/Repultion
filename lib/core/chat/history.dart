@@ -66,12 +66,14 @@ class ConversationHistory {
               !deletedDuringRefresh.contains(entry.key))
             entry.key: entry.value,
       };
+      final getAllIds = <String>{};
       final summaryUpdates =
           <
             String,
             ({
               ConversationSummary summary,
-              ({String status, bool idle})? state,
+              ({({String status, bool idle}) state, bool inferredFromNotFullyIdle})?
+              detailedState,
               int prevStepCount,
             })
           >{};
@@ -79,11 +81,15 @@ class ConversationHistory {
         summaries.forEach((id, val) {
           if (val is Map<String, dynamic>) {
             if (deletedDuringRefresh.contains(id)) return;
+            getAllIds.add(id);
             final earlyUpdated = updatedDuringRefresh.contains(id);
             if (!earlyUpdated || _state.knownTrajectoryIdFor(id) == null) {
               _state.recordTrajectoryId(id, extractTrajectoryId(val));
             }
             final parsed = ConversationSummary.fromMapEntry(id, val);
+            if (parsed.parentConversationId.isNotEmpty) {
+              _state.sideQuestionParentIds[id] = parsed.parentConversationId;
+            }
             if (parsed.isHiddenFromSidebar) {
               if (earlyUpdated) return;
               hiddenIds.add(id);
@@ -100,13 +106,13 @@ class ConversationHistory {
             if (parsed.isCloud) _state.sessionCloudConversations.remove(id);
             if (!earlyUpdated && _queue.messageQueues.containsKey(id)) {
               final notIdle = val['notFullyIdle'];
-              final state = ConversationState.runState(
+              final detailed = ConversationState.runStateDetailed(
                 val.containsKey('status') ? parsed.status : null,
                 notIdle is bool ? !notIdle : null,
               );
               summaryUpdates[id] = (
                 summary: parsed,
-                state: state,
+                detailedState: detailed,
                 prevStepCount: _state.summaryFor(id)?.stepCount ?? 0,
               );
             }
@@ -401,6 +407,17 @@ class ConversationHistory {
         _relinkProjects(byId, removedIds: deletedDuringRefresh);
       }
 
+      for (final id in getAllIds) {
+        if (deletedDuringRefresh.contains(id) ||
+            updatedDuringRefresh.contains(id)) {
+          continue;
+        }
+        final refreshed = byId[id];
+        if (refreshed != null && _state.streamedSummaries.containsKey(id)) {
+          _state.streamedSummaries[id] = refreshed;
+        }
+      }
+
       final parsed = byId.values.toList()
         ..sort((a, b) {
           final ta = a.lastModifiedTime ?? a.createdTime ?? DateTime(1970);
@@ -427,11 +444,16 @@ class ConversationHistory {
             ? streamedStepCount
             : knownStepCount;
         if (info.summary.stepCount < minFreshStepCount) continue;
-        final state = info.state;
+        final detailed = info.detailedState;
+        final state = detailed?.state;
         final previousRun = _state.stateFor(id);
-        if (state != null) {
+        if (detailed != null && state != null) {
           _queue.bumpAgentStateEpoch(id);
-          _state.conversationRunStates[id] = state;
+          _state.setRunState(
+            id,
+            detailed.state,
+            inferredFromNotFullyIdle: detailed.inferredFromNotFullyIdle,
+          );
         }
         final hasPending = queue.pendingTurns.isNotEmpty;
         final newStep = hasPending
@@ -508,13 +530,26 @@ class ConversationHistory {
     final matchesPane =
         cascadeId != null &&
         cascadeId == (split ? _state.splitCascadeId : _state.activeCascadeId);
-    final previousLength = steps.length;
+    var changed = false;
     for (var index = 0; index < rawSteps.length; index++) {
       final item = rawSteps[index];
-      if (item is Map<String, dynamic> && !steps.containsKey(index)) {
+      if (item is! Map<String, dynamic>) continue;
+      final existing = steps[index];
+      final shouldReplaceEmptyUser =
+          existing != null &&
+          existing.kind == ChatStepKind.userInput &&
+          existing.text.trim().isEmpty &&
+          existing.mediaBase64.isEmpty &&
+          !jsonEquals(existing.raw, item);
+      if (existing == null || shouldReplaceEmptyUser) {
         final resolved = cascadeId == null
             ? ChatStep.fromJson(index, item)
-            : _state.resolveIncomingStep(cascadeId, index, item);
+            : _state.resolveIncomingStep(
+                cascadeId,
+                index,
+                item,
+                existingStep: existing,
+              );
         var step = resolved;
         if (step == null) {
           final sanitized = Map<String, dynamic>.of(item)
@@ -531,13 +566,17 @@ class ConversationHistory {
             interactionResumed: true,
           );
         }
-        if (matchesPane && step.kind == ChatStepKind.userInput) {
-          step = _queue.confirmUserStep(step, split: split);
+        if (step.kind == ChatStepKind.userInput) {
+          _queue.recordObservedUserStep(cascadeId, step);
+          if (matchesPane) {
+            step = _queue.confirmUserStep(step, split: split);
+          }
         }
         steps[index] = step;
+        changed = true;
       }
     }
-    if (steps.length != previousLength) {
+    if (changed) {
       _state.invalidateSteps(split: split);
     }
     if (cascadeId == null) return false;
@@ -683,13 +722,18 @@ class ConversationHistory {
             if (id != _state.activeCascadeId && id != _state.splitCascadeId) {
               final previousRun = _state.stateFor(id);
               final notIdle = val['notFullyIdle'];
-              final state = ConversationState.runState(
+              final detailed = ConversationState.runStateDetailed(
                 val.containsKey('status') ? parsed.status : null,
                 notIdle is bool ? !notIdle : null,
               );
-              if (state != null) {
+              final state = detailed?.state;
+              if (detailed != null && state != null) {
                 _queue.bumpAgentStateEpoch(id);
-                _state.conversationRunStates[id] = state;
+                _state.setRunState(
+                  id,
+                  detailed.state,
+                  inferredFromNotFullyIdle: detailed.inferredFromNotFullyIdle,
+                );
               }
               final queue = _queue.messageQueues[id];
               final hasPending = queue != null && queue.pendingTurns.isNotEmpty;
@@ -716,7 +760,14 @@ class ConversationHistory {
                       ? _queue.agentStateEpochFor(id)
                       : null,
                 );
+                if (hasPending &&
+                    _queue.messageQueues[id]?.pendingTurns.isNotEmpty != true) {
+                  slices.add(ChangeSlice.sidebar);
+                }
               }
+            }
+            if (parsed.parentConversationId.isNotEmpty) {
+              _state.sideQuestionParentIds[id] = parsed.parentConversationId;
             }
             if (parsed.isHiddenFromSidebar) {
               _state.recordTrajectoryId(id, extractTrajectoryId(val));
@@ -752,6 +803,10 @@ class ConversationHistory {
         _state.trajectoryIdsByCascadeId.remove(id);
         _state.unresolvedTrajectoryIds.remove(id);
         _state.hiddenConversationIds.remove(id);
+        _state.sideQuestionParentIds.remove(id);
+        _state.sideQuestionForkStepCounts.remove(id);
+        _state.inferredNotFullyIdleRunIds.remove(id);
+        _queue.clearConversationTracking(id);
         _activeRefresh?.updated.remove(id);
         _activeRefresh?.deleted.add(id);
         if (_state.streamedSummaries.remove(id) != null ||

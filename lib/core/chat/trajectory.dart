@@ -203,9 +203,12 @@ class TrajectoryController {
               cloudSnapshotLagsStream = true;
               continue;
             }
-            if (step.kind == ChatStepKind.userInput &&
-                _state.activeStepsByIndex[i]?.kind != ChatStepKind.userInput) {
-              step = _queue.confirmUserStep(step);
+            if (step.kind == ChatStepKind.userInput) {
+              _queue.recordObservedUserStep(cascadeId, step);
+              if (_state.activeStepsByIndex[i]?.kind != ChatStepKind.userInput ||
+                  _state.optimisticUserStep != null) {
+                step = _queue.confirmUserStep(step);
+              }
             }
             _state.activeStepsByIndex[i] = step;
             stepsChanged = true;
@@ -295,9 +298,9 @@ class TrajectoryController {
               _queue.messageQueues[cascadeId]?.ready == false) &&
           lastStep?.isRunning != true &&
           lastStep?.waitingForInteraction != true) {
-        _state.conversationRunStates[cascadeId] = (
-          status: summary.status,
-          idle: true,
+        _state.setRunState(
+          cascadeId,
+          (status: summary.status, idle: true),
         );
         _state.activeExecutionStatus = '';
         _queue.updateQueueReadiness(
@@ -324,6 +327,7 @@ class TrajectoryController {
           ChangeSlice.mainConversation,
           if (statusChanged && _state.splitCascadeId == cascadeId)
             ChangeSlice.splitConversation,
+          if (statusChanged) ChangeSlice.sidebar,
         });
       }
       if (stepsChanged) {
@@ -377,9 +381,12 @@ class TrajectoryController {
             );
             if (resolved == null) continue;
             var step = resolved;
-            if (step.kind == ChatStepKind.userInput &&
-                _state.splitStepsByIndex[i]?.kind != ChatStepKind.userInput) {
-              step = _queue.confirmUserStep(step, split: true);
+            if (step.kind == ChatStepKind.userInput) {
+              _queue.recordObservedUserStep(cascadeId, step);
+              if (_state.splitStepsByIndex[i]?.kind != ChatStepKind.userInput ||
+                  _state.optimisticSplitStep != null) {
+                step = _queue.confirmUserStep(step, split: true);
+              }
             }
             _state.splitStepsByIndex[i] = step;
             changed = true;
@@ -413,6 +420,7 @@ class TrajectoryController {
               (rawSteps.isEmpty && !_queue.knownSteps.containsKey(cascadeId)))) {
         _queue.recordKnownSteps(cascadeId, _state.splitStepsByIndex);
       }
+      final previousRun = _state.stateFor(cascadeId);
       final hadPendingTurns =
           _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
       final observedTurns = _queue.observedPendingTurns(
@@ -420,11 +428,7 @@ class TrajectoryController {
         _state.splitStepsByIndex.values,
       );
       if (_state.activeCascadeId != cascadeId) {
-        final summary =
-            _state.streamedSummaries[cascadeId] ??
-            _state.conversations
-                .where((c) => c.cascadeId == cascadeId)
-                .firstOrNull;
+        final summary = _state.summaryFor(cascadeId);
         final lastStep = _state.splitStepsByIndex.isNotEmpty
             ? _state.splitStepsByIndex[_state.splitStepsByIndex.keys.reduce(
                 (a, b) => a > b ? a : b,
@@ -444,9 +448,9 @@ class TrajectoryController {
                 _queue.messageQueues[cascadeId]?.ready == false) &&
             lastStep?.isRunning != true &&
             lastStep?.waitingForInteraction != true) {
-          _state.conversationRunStates[cascadeId] = (
-            status: summary.status,
-            idle: true,
+          _state.setRunState(
+            cascadeId,
+            (status: summary.status, idle: true),
           );
           _queue.updateQueueReadiness(
             cascadeId,
@@ -468,14 +472,16 @@ class TrajectoryController {
           observedTurns: observedTurns,
         );
       }
+      final runChanged = previousRun != _state.stateFor(cascadeId);
       final pendingChanged =
           hadPendingTurns !=
           (_queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true);
-      if (changed || pendingChanged) {
+      if (changed || pendingChanged || runChanged) {
         _notify({
           ChangeSlice.splitConversation,
           if (pendingChanged && _state.activeCascadeId == cascadeId)
             ChangeSlice.mainConversation,
+          if (pendingChanged || runChanged) ChangeSlice.sidebar,
         });
       }
     } catch (e) {
@@ -660,6 +666,8 @@ class TrajectoryController {
       final cid = update['conversationId']?.toString();
       if (cid == null || cid.isEmpty || cid != splitId) return;
       final previousRun = _state.stateFor(splitId);
+      final hadPendingTurns =
+          _queue.messageQueues[splitId]?.pendingTurns.isNotEmpty == true;
       final rawMainUpdate = update['mainTrajectoryUpdate'];
       final mainUpd = rawMainUpdate is Map<String, dynamic>
           ? rawMainUpdate
@@ -671,6 +679,7 @@ class TrajectoryController {
       final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
       final fullyIdle = mainUpd?['fullyIdle'] ?? update['fullyIdle'];
       var newUserStep = false;
+      var userStepUpdated = false;
       var waitingStep = false;
       for (final (index: stepIdx, raw: stepMap) in _indexedSteps(
         mainUpd?['stepsUpdate'],
@@ -694,10 +703,15 @@ class TrajectoryController {
         var step = resolved;
         final alreadyKnownUser =
             _queue.knownSteps[splitId]?.userInputs[stepIdx] == step.text.trim();
-        if (step.kind == ChatStepKind.userInput &&
-            _state.splitStepsByIndex[stepIdx]?.kind != ChatStepKind.userInput) {
-          if (!alreadyKnownUser) newUserStep = true;
-          step = _queue.confirmUserStep(step, split: true);
+        if (step.kind == ChatStepKind.userInput) {
+          _queue.recordObservedUserStep(splitId, step);
+          final isFirstUserAtIndex =
+              _state.splitStepsByIndex[stepIdx]?.kind != ChatStepKind.userInput;
+          if (isFirstUserAtIndex && !alreadyKnownUser) newUserStep = true;
+          userStepUpdated = true;
+          if (isFirstUserAtIndex || _state.optimisticSplitStep != null) {
+            step = _queue.confirmUserStep(step, split: true);
+          }
         }
         _state.splitStepsByIndex[stepIdx] = step;
         _state.invalidateSteps(split: true);
@@ -711,14 +725,22 @@ class TrajectoryController {
             _state.canRespondToInteraction(splitId, stepIdx);
         waitingStep |= needsUserAttention;
       }
-      final state = ConversationState.runState(
+      final detailed = ConversationState.runStateDetailed(
         runStatus,
         fullyIdle,
         waitingStep: waitingStep,
       );
+      final state = detailed?.state;
       if (state != null) _queue.bumpAgentStateEpoch(splitId);
-      if (_state.activeCascadeId != splitId && (state != null || newUserStep)) {
-        if (state != null) _state.conversationRunStates[splitId] = state;
+      if (_state.activeCascadeId != splitId &&
+          (state != null || newUserStep || userStepUpdated)) {
+        if (detailed != null) {
+          _state.setRunState(
+            splitId,
+            detailed.state,
+            inferredFromNotFullyIdle: detailed.inferredFromNotFullyIdle,
+          );
+        }
         final observedTurns = _queue.observedPendingTurns(
           splitId,
           _state.splitStepsByIndex.values,
@@ -739,7 +761,10 @@ class TrajectoryController {
         );
       }
       slices.add(ChangeSlice.splitConversation);
-      if (previousRun != _state.stateFor(splitId)) {
+      final pendingChanged =
+          hadPendingTurns !=
+          (_queue.messageQueues[splitId]?.pendingTurns.isNotEmpty == true);
+      if (previousRun != _state.stateFor(splitId) || pendingChanged) {
         slices.add(ChangeSlice.sidebar);
       }
       return;
@@ -804,6 +829,7 @@ class TrajectoryController {
       }
 
       var newUserStep = false;
+      var userStepUpdated = false;
       var waitingStep = false;
       final wasLoading = _state.loadingConversation;
       if (mainUpd != null) {
@@ -835,11 +861,16 @@ class TrajectoryController {
           final alreadyKnownUser =
               _queue.knownSteps[activeId]?.userInputs[stepIdx] ==
               parsedStep.text.trim();
-          if (parsedStep.kind == ChatStepKind.userInput &&
-              _state.activeStepsByIndex[stepIdx]?.kind !=
-                  ChatStepKind.userInput) {
-            if (!alreadyKnownUser) newUserStep = true;
-            parsedStep = _queue.confirmUserStep(parsedStep);
+          if (parsedStep.kind == ChatStepKind.userInput) {
+            _queue.recordObservedUserStep(activeId, parsedStep);
+            final isFirstUserAtIndex =
+                _state.activeStepsByIndex[stepIdx]?.kind !=
+                ChatStepKind.userInput;
+            if (isFirstUserAtIndex && !alreadyKnownUser) newUserStep = true;
+            userStepUpdated = true;
+            if (isFirstUserAtIndex || _state.optimisticUserStep != null) {
+              parsedStep = _queue.confirmUserStep(parsedStep);
+            }
           }
           _state.activeStepsByIndex[stepIdx] = parsedStep;
           _state.invalidateSteps(split: false);
@@ -900,17 +931,22 @@ class TrajectoryController {
             .where((d) => !d.isNoop)
             .toList();
       }
-      final state = ConversationState.runState(
+      final detailed = ConversationState.runStateDetailed(
         runStatus,
         fullyIdle,
         waitingStep: waitingStep,
       );
-      if (state != null) {
+      final state = detailed?.state;
+      if (detailed != null && state != null) {
         _queue.bumpAgentStateEpoch(activeId);
         final wasBusy =
             !_state.activeFullyIdle ||
             _queue.messageQueues[activeId]?.pendingTurns.isNotEmpty == true;
-        _state.conversationRunStates[activeId] = state;
+        _state.setRunState(
+          activeId,
+          detailed.state,
+          inferredFromNotFullyIdle: detailed.inferredFromNotFullyIdle,
+        );
         if (state.idle) {
           _state.activeExecutionStatus = '';
           if (wasBusy &&
@@ -937,7 +973,7 @@ class TrajectoryController {
           _cancelCloudIdleRetry();
         }
       }
-      if (state != null || newUserStep) {
+      if (state != null || newUserStep || userStepUpdated) {
         final observedTurns = _queue.observedPendingTurns(
           activeId,
           _state.activeStepsByIndex.values,
@@ -959,12 +995,11 @@ class TrajectoryController {
       }
       slices.add(ChangeSlice.mainConversation);
       final runChanged = previousRun != _state.stateFor(activeId);
-      if (runChanged) slices.add(ChangeSlice.sidebar);
-      if (activeId == _state.splitCascadeId &&
-          (runChanged ||
-              hadPendingTurns !=
-                  (_queue.messageQueues[activeId]?.pendingTurns.isNotEmpty ==
-                      true))) {
+      final pendingChanged =
+          hadPendingTurns !=
+          (_queue.messageQueues[activeId]?.pendingTurns.isNotEmpty == true);
+      if (runChanged || pendingChanged) slices.add(ChangeSlice.sidebar);
+      if (activeId == _state.splitCascadeId && (runChanged || pendingChanged)) {
         slices.add(ChangeSlice.splitConversation);
       }
       return;

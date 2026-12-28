@@ -25,6 +25,16 @@ String? extractTrajectoryId(Object? payload) {
   return null;
 }
 
+/// Sidebar status indicator for a conversation.
+/// Priority: waitingForUser > generating > backgroundTask > draft > none.
+enum ConversationIndicator {
+  generating,
+  backgroundTask,
+  waitingForUser,
+  draft,
+  none,
+}
+
 class ConversationSummary {
   const ConversationSummary({
     required this.cascadeId,
@@ -100,6 +110,26 @@ class ConversationSummary {
       status.contains('CANCELLING') ||
       notFullyIdle ||
       hasRunningSubagents;
+
+  /// True when the agent itself is actively generating or running a turn,
+  /// distinguishing active generation from idle conversations with only
+  /// background tasks still running.
+  bool get isActivelyGenerating {
+    final upper = status.trim().toUpperCase();
+    if (upper.contains('RUNNING') ||
+        upper.contains('CANCELING') ||
+        upper.contains('CANCELLING') ||
+        upper.contains('PENDING') ||
+        upper.contains('STARTING') ||
+        upper.contains('RESUMING') ||
+        upper.contains('STOPPING') ||
+        upper.contains('FINISHING')) {
+      return true;
+    }
+    if (hasRunningSubagents) return true;
+    if (notFullyIdle && backgroundTaskCount == 0) return true;
+    return false;
+  }
 
   bool get isWaitingForUser =>
       status.contains('WAITING') || waitingStepCount > 0;

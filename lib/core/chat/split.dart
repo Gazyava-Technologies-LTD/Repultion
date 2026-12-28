@@ -72,6 +72,8 @@ class SplitChatController {
       if (!isCurrent()) {
         return;
       }
+      final hadPendingTurns =
+          _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
       final observedTurn = _history.mergeTrajectoryHistory(
         _state.splitStepsByIndex,
         rawSteps,
@@ -97,10 +99,14 @@ class SplitChatController {
           observedTurns: observedTurns,
         );
       }
+      final pendingChanged =
+          hadPendingTurns !=
+          (_queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true);
       _notify({
         ChangeSlice.splitConversation,
         if (observedTurn && _state.activeCascadeId == cascadeId)
           ChangeSlice.mainConversation,
+        if (pendingChanged) ChangeSlice.sidebar,
       });
     } catch (e) {
       _reportCaught('OPEN_SPLIT', e);
@@ -227,6 +233,12 @@ class SplitChatController {
           : 'Side Question';
       _state.sideQuestionEntries.removeWhere((e) => e.cascadeId == newId);
       _state.sideQuestionEntries.insert(0, (cascadeId: newId, title: label));
+      if (parentId != null && parentId.isNotEmpty) {
+        _state.sideQuestionParentIds[newId] = parentId;
+        if (lastStepIndex >= 0) {
+          _state.sideQuestionForkStepCounts[newId] = lastStepIndex + 1;
+        }
+      }
       if (_state.splitSelectionRevision == selection) {
         await _callOpenSplitConversation(newId, isSideQuestion: true);
       } else {

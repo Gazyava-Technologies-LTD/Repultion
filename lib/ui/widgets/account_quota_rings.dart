@@ -1,3 +1,5 @@
+import 'package:clock/clock.dart';
+
 import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
@@ -27,7 +29,7 @@ class AccountQuotaRings extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final now = DateTime.now();
+    final now = clock.now();
     return LayoutBuilder(
       builder: (context, constraints) {
         final stacked = constraints.maxWidth < inlineWidth(context);
@@ -121,7 +123,8 @@ class AccountQuotaRings extends StatelessWidget {
           if (limit.group.trim().isNotEmpty) limit.group.trim(),
           if (limits.length > 1)
             context.tr('{0} left', [_percent(limit.bucket.remainingFraction)]),
-          if (limit.bucket.resetTime != null) limit.bucket.resetLabel(context.uiLanguage),
+          if (limit.bucket.resetTime != null)
+            limit.bucket.resetCombinedLabel(context.uiLanguage),
         ].join(' · '),
       if (snapshot == null && !selected)
         context.tr('Click Refresh or switch to this account to check its limits.'),

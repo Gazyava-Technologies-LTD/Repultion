@@ -368,3 +368,153 @@ class _ExpressiveMorphPainter extends CustomPainter {
       oldDelegate.shapeColor != shapeColor ||
       oldDelegate.containerColor != containerColor;
 }
+
+/// 2×2 four-dot activity indicator matching Antigravity's sidebar generating
+/// spinner. Automatically pauses animation under reduced motion, disabled
+/// [TickerMode], or hidden app lifecycle states.
+class AgyFourDotSpinner extends StatefulWidget {
+  const AgyFourDotSpinner({
+    super.key,
+    this.size = 13,
+    this.color,
+    this.semanticsLabel,
+  });
+
+  final double size;
+  final Color? color;
+  final String? semanticsLabel;
+
+  @override
+  State<AgyFourDotSpinner> createState() => _AgyFourDotSpinnerState();
+}
+
+class _AgyFourDotSpinnerState extends State<AgyFourDotSpinner>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1200),
+  );
+  late final AppLifecycleListener _lifecycle;
+  ValueListenable<TickerModeData>? _ticking;
+  bool _reduceMotion = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onStateChange: (_) => _sync());
+  }
+
+  void _followTickerMode() {
+    final next = TickerMode.getValuesNotifier(context);
+    if (next != _ticking) {
+      _ticking?.removeListener(_sync);
+      _ticking = next..addListener(_sync);
+    }
+    _sync();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    _followTickerMode();
+  }
+
+  @override
+  void activate() {
+    super.activate();
+    _followTickerMode();
+  }
+
+  void _sync() {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    final visible =
+        lifecycle == null ||
+        lifecycle == AppLifecycleState.resumed ||
+        lifecycle == AppLifecycleState.inactive;
+    final active = !_reduceMotion && (_ticking?.value.enabled ?? true) && visible;
+    if (active) {
+      if (!_controller.isAnimating) {
+        _controller.repeat();
+      }
+    } else if (_controller.isAnimating) {
+      _controller.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ticking?.removeListener(_sync);
+    _lifecycle.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final color = widget.color ?? Theme.of(context).colorScheme.onSurfaceVariant;
+    return Semantics(
+      label: widget.semanticsLabel ?? context.tr('Generating response'),
+      child: SizedBox.square(
+        dimension: widget.size,
+        child: RepaintBoundary(
+          child: CustomPaint(
+            painter: _FourDotPainter(
+              progress: _reduceMotion ? null : _controller,
+              color: color,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FourDotPainter extends CustomPainter {
+  _FourDotPainter({required this.progress, required this.color})
+    : super(repaint: progress);
+
+  final Animation<double>? progress;
+  final Color color;
+
+  // Clockwise traversal: top-left, top-right, bottom-right, bottom-left.
+  static const List<Offset> _positions = [
+    Offset(0.28, 0.28),
+    Offset(0.72, 0.28),
+    Offset(0.72, 0.72),
+    Offset(0.28, 0.72),
+  ];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final side = math.min(size.width, size.height);
+    if (side <= 0) return;
+    final radius = (side * 0.14).clamp(1.2, 3.0);
+    final t = progress?.value;
+    final paint = Paint()
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
+
+    for (var i = 0; i < 4; i++) {
+      final double alpha;
+      if (t == null) {
+        // Static reduced-motion pattern.
+        alpha = 0.72;
+      } else {
+        final phase = (t * 4.0 - i) % 4.0;
+        final wave = 0.5 + 0.5 * math.cos(phase * math.pi / 2.0);
+        alpha = 0.26 + 0.74 * wave;
+      }
+      paint.color = color.withValues(alpha: alpha);
+      canvas.drawCircle(
+        Offset(_positions[i].dx * size.width, _positions[i].dy * size.height),
+        radius,
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _FourDotPainter oldDelegate) =>
+      oldDelegate.progress != progress || oldDelegate.color != color;
+}

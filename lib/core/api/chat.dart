@@ -49,6 +49,36 @@ mixin ChatApi {
   List<({String cascadeId, String title})> get sideQuestions =>
       conversationState.sideQuestions;
 
+  String? parentConversationIdFor(String? cascadeId) {
+    if (cascadeId == null || cascadeId.isEmpty) return null;
+    final recorded = conversationState.sideQuestionParentIds[cascadeId];
+    if (recorded != null && recorded.isNotEmpty) return recorded;
+    final summaryParent = conversationState
+        .summaryFor(cascadeId)
+        ?.parentConversationId
+        .trim();
+    if (summaryParent != null && summaryParent.isNotEmpty) {
+      return summaryParent;
+    }
+    if (cascadeId == conversationState.splitCascadeId) {
+      for (final step in conversationState.splitSteps) {
+        final src = step.forkSourceCascadeId;
+        if (src != null && src.isNotEmpty && src != cascadeId) {
+          return src;
+        }
+      }
+    }
+    return null;
+  }
+
+  int? sideQuestionForkStepCountFor(String? cascadeId) {
+    if (cascadeId == null || cascadeId.isEmpty) return null;
+    return conversationState.sideQuestionForkStepCounts[cascadeId];
+  }
+
+  bool isConversationActiveForFilter(ConversationSummary item) =>
+      messageQueue.isConversationActiveForFilter(item);
+
   void recordConversationSnippet(String cascadeId, String rawText) =>
       conversationState.recordConversationSnippet(cascadeId, rawText);
 
@@ -119,6 +149,14 @@ mixin ChatApi {
   int get newDraftRevision => chatDrafts.newDraftRevision;
 
   Listenable get draftChanges => chatDrafts.draftChanges;
+
+  Listenable get draftPresenceChanges => chatDrafts.draftPresenceChanges;
+
+  bool hasDraft(String? cascadeId, {bool split = false}) =>
+      chatDrafts.hasDraft(cascadeId, split: split);
+
+  ConversationIndicator indicatorFor(ConversationSummary item) =>
+      messageQueue.indicatorFor(item);
 
   String getDraftText(String? cascadeId, {bool split = false}) =>
       chatDrafts.getDraftText(cascadeId, split: split);

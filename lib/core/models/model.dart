@@ -1,3 +1,5 @@
+import 'package:clock/clock.dart';
+
 import 'parsing.dart';
 
 class ModelOption {
@@ -32,6 +34,8 @@ class ModelOption {
   final bool supportsImages;
   final double? quotaRemainingFraction;
   final String? quotaResetTime;
+
+  DateTime? get parsedQuotaResetTime => parseTimestamp(quotaResetTime);
 
   /// Splits e.g. `"Gemini 4 Neon (High)"` into `("Gemini 4 Neon", "High")`.
   (String family, String variant) get familyAndVariant {
@@ -78,7 +82,7 @@ class ModelOption {
     final rawResetTime = quota?['resetTime'];
     final resetTime = parseTimestamp(rawResetTime);
     final isActiveResetWindow =
-        resetTime != null && resetTime.isAfter(now ?? DateTime.now());
+        resetTime != null && resetTime.isAfter(now ?? clock.now());
     final resetTimeStr = rawResetTime is String
         ? rawResetTime
         : resetTime?.toUtc().toIso8601String();
@@ -123,6 +127,8 @@ class ModelFamilyGroup {
   final String description;
   final double? quotaRemainingFraction;
   final String? quotaResetTime;
+
+  DateTime? get parsedQuotaResetTime => parseTimestamp(quotaResetTime);
 
   ModelOption get defaultVariant {
     for (final v in variants) {
@@ -169,12 +175,27 @@ class ModelFamilyGroup {
           final desc = list
               .map((v) => v.description)
               .firstWhere((d) => d.isNotEmpty, orElse: () => '');
-          final quota = list
-              .map((v) => v.quotaRemainingFraction)
-              .firstWhere((q) => q != null, orElse: () => null);
-          final reset = list
-              .map((v) => v.quotaResetTime)
-              .firstWhere((r) => r != null && r.isNotEmpty, orElse: () => null);
+          final quotaSource =
+              list
+                  .where(
+                    (v) =>
+                        v.quotaRemainingFraction != null &&
+                        v.quotaResetTime != null &&
+                        v.quotaResetTime!.isNotEmpty,
+                  )
+                  .firstOrNull ??
+              list
+                  .where((v) => v.quotaRemainingFraction != null)
+                  .firstOrNull ??
+              list
+                  .where(
+                    (v) =>
+                        v.quotaResetTime != null &&
+                        v.quotaResetTime!.isNotEmpty,
+                  )
+                  .firstOrNull;
+          final quota = quotaSource?.quotaRemainingFraction;
+          final reset = quotaSource?.quotaResetTime;
           return ModelFamilyGroup(
             familyName: fam,
             provider: first.provider,
