@@ -2,12 +2,15 @@ use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_SOUND_BYTES: usize = 512 * 1024;
 const MIN_VALID_SOUND_BYTES: usize = 1024;
 const SOUND_COOLDOWN_MS: u64 = 2000;
 const MAX_ZIP_SEARCH_AFTER_NAME: usize = 16 * 1024 * 1024;
+const VOICE_PREVIEW_POLL_INTERVAL: Duration = Duration::from_millis(30);
+const MAX_VOICE_PREVIEW_DURATION: Duration = Duration::from_secs(15);
 
 const OFFICIAL_VOICE_PRESETS: &[&str] = &[
     "arlo", "cleo", "finn", "fola", "gero", "lora", "neno", "olin", "tari",
@@ -42,6 +45,19 @@ pub fn sound_filename_for_kind(kind: &str) -> Option<Cow<'static, str>> {
 
 fn is_voice_preview_kind(kind: &str) -> bool {
     kind.starts_with("voice:")
+}
+
+fn is_official_voice_filename(name: &str) -> bool {
+    let Some(stem) = name
+        .strip_prefix("voices/")
+        .and_then(|rest| rest.strip_suffix(".mp3"))
+    else {
+        return false;
+    };
+    let Some((preset, sample)) = stem.rsplit_once('_') else {
+        return false;
+    };
+    OFFICIAL_VOICE_PRESETS.contains(&preset) && matches!(sample, "1" | "2" | "3")
 }
 
 /// Checks whether bytes look like a valid MP3 stream (ID3v2 header or MPEG frame sync).
@@ -102,11 +118,15 @@ fn find_subslice(haystack: &[u8], needle: &[u8], start: usize) -> Option<usize> 
         .map(|rel| start + rel)
 }
 
-/// Extracts `entry_name` from a standard ZIP archive embedded at an arbitrary
-/// offset inside `data` (for example, `language_server`'s embedded UI bundle).
-/// Supports compression methods 0 (stored) and 8 (deflate).
-pub fn extract_embedded_zip_entry(data: &[u8], entry_name: &str) -> Option<Vec<u8>> {
-    let needle = entry_name.as_bytes();
+/// Extracts entries matching `include` from a standard ZIP archive embedded at an
+/// arbitrary offset inside `data` (for example, `language_server`'s embedded UI bundle),
+/// anchored by `anchor_name`. Supports compression methods 0 (stored) and 8 (deflate).
+fn extract_embedded_zip_entries(
+    data: &[u8],
+    anchor_name: &str,
+    mut include: impl FnMut(&str) -> bool,
+) -> Vec<(String, Vec<u8>)> {
+    let needle = anchor_name.as_bytes();
     let mut search_from = 0usize;
     while let Some(name_pos) = find_subslice(data, needle, search_from) {
         search_from = name_pos.saturating_add(needle.len());
@@ -119,25 +139,32 @@ pub fn extract_embedded_zip_entry(data: &[u8], entry_name: &str) -> Option<Vec<u
             if eocd_pos.saturating_add(22) > data.len() {
                 continue;
             }
-            let cd_size = read_u32_le(data, eocd_pos + 12)? as usize;
-            let cd_offset = read_u32_le(data, eocd_pos + 16)? as usize;
-            let total_entries = read_u16_le(data, eocd_pos + 10)? as usize;
-            let comment_len = read_u16_le(data, eocd_pos + 20)? as usize;
+            let Some(cd_size) = read_u32_le(data, eocd_pos + 12).map(|v| v as usize) else {
+                continue;
+            };
+            let Some(cd_offset) = read_u32_le(data, eocd_pos + 16).map(|v| v as usize) else {
+                continue;
+            };
+            let Some(total_entries) = read_u16_le(data, eocd_pos + 10).map(|v| v as usize) else {
+                continue;
+            };
+            let Some(comment_len) = read_u16_le(data, eocd_pos + 20).map(|v| v as usize) else {
+                continue;
+            };
             if eocd_pos.saturating_add(22).saturating_add(comment_len) > data.len() {
                 continue;
             }
-            let cd_start = match eocd_pos.checked_sub(cd_size) {
-                Some(v) => v,
-                None => continue,
+            let Some(cd_start) = eocd_pos.checked_sub(cd_size) else {
+                continue;
             };
-            let zip_start = match cd_start.checked_sub(cd_offset) {
-                Some(v) => v,
-                None => continue,
+            let Some(zip_start) = cd_start.checked_sub(cd_offset) else {
+                continue;
             };
             if data.get(zip_start..zip_start.saturating_add(4)) != Some(b"PK\x03\x04") {
                 continue;
             }
 
+            let mut results = Vec::new();
             let mut cur = cd_start;
             for _ in 0..total_entries {
                 if cur.saturating_add(46) > eocd_pos {
@@ -146,63 +173,112 @@ pub fn extract_embedded_zip_entry(data: &[u8], entry_name: &str) -> Option<Vec<u
                 if data.get(cur..cur + 4) != Some(b"PK\x01\x02") {
                     break;
                 }
-                let method = read_u16_le(data, cur + 10)?;
-                let comp_size = read_u32_le(data, cur + 20)? as usize;
-                let uncomp_size = read_u32_le(data, cur + 24)? as usize;
-                let fname_len = read_u16_le(data, cur + 28)? as usize;
-                let extra_len = read_u16_le(data, cur + 30)? as usize;
-                let fcomment_len = read_u16_le(data, cur + 32)? as usize;
-                let local_off = read_u32_le(data, cur + 42)? as usize;
+                let (
+                    Some(method),
+                    Some(comp_size),
+                    Some(uncomp_size),
+                    Some(fname_len),
+                    Some(extra_len),
+                    Some(fcomment_len),
+                    Some(local_off),
+                ) = (
+                    read_u16_le(data, cur + 10),
+                    read_u32_le(data, cur + 20).map(|v| v as usize),
+                    read_u32_le(data, cur + 24).map(|v| v as usize),
+                    read_u16_le(data, cur + 28).map(|v| v as usize),
+                    read_u16_le(data, cur + 30).map(|v| v as usize),
+                    read_u16_le(data, cur + 32).map(|v| v as usize),
+                    read_u32_le(data, cur + 42).map(|v| v as usize),
+                )
+                else {
+                    break;
+                };
 
                 let name_start = cur + 46;
-                let name_end = name_start.checked_add(fname_len)?;
+                let Some(name_end) = name_start.checked_add(fname_len) else {
+                    break;
+                };
                 if name_end > eocd_pos {
                     break;
                 }
                 let entry_bytes = &data[name_start..name_end];
-                cur = name_end
-                    .checked_add(extra_len)?
-                    .checked_add(fcomment_len)?;
+                let Some(next_cur) = name_end
+                    .checked_add(extra_len)
+                    .and_then(|v| v.checked_add(fcomment_len))
+                else {
+                    break;
+                };
+                cur = next_cur;
 
-                if entry_bytes != needle {
+                let Ok(entry_str) = std::str::from_utf8(entry_bytes) else {
+                    continue;
+                };
+                if !include(entry_str) {
                     continue;
                 }
                 if uncomp_size > MAX_SOUND_BYTES || comp_size > MAX_SOUND_BYTES {
-                    return None;
+                    continue;
                 }
 
-                let lfh = zip_start.checked_add(local_off)?;
-                if lfh.checked_add(30)? > data.len()
-                    || data.get(lfh..lfh.checked_add(4)?) != Some(b"PK\x03\x04")
+                let Some(lfh) = zip_start.checked_add(local_off) else {
+                    continue;
+                };
+                if lfh.checked_add(30).is_none_or(|end| end > data.len())
+                    || data.get(lfh..lfh + 4) != Some(b"PK\x03\x04")
                 {
-                    return None;
+                    continue;
                 }
-                let l_fname_len = read_u16_le(data, lfh + 26)? as usize;
-                let l_extra_len = read_u16_le(data, lfh + 28)? as usize;
-                let payload_start = lfh
-                    .checked_add(30)?
-                    .checked_add(l_fname_len)?
-                    .checked_add(l_extra_len)?;
-                let payload_end = payload_start.checked_add(comp_size)?;
-                let payload = data.get(payload_start..payload_end)?;
+                let (Some(l_fname_len), Some(l_extra_len)) = (
+                    read_u16_le(data, lfh + 26).map(|v| v as usize),
+                    read_u16_le(data, lfh + 28).map(|v| v as usize),
+                ) else {
+                    continue;
+                };
+                let Some(payload_start) = lfh
+                    .checked_add(30)
+                    .and_then(|v| v.checked_add(l_fname_len))
+                    .and_then(|v| v.checked_add(l_extra_len))
+                else {
+                    continue;
+                };
+                let Some(payload_end) = payload_start.checked_add(comp_size) else {
+                    continue;
+                };
+                let Some(payload) = data.get(payload_start..payload_end) else {
+                    continue;
+                };
 
                 let out = match method {
                     0 => payload.to_vec(),
-                    8 => miniz_oxide::inflate::decompress_to_vec_with_limit(
+                    8 => match miniz_oxide::inflate::decompress_to_vec_with_limit(
                         payload,
                         MAX_SOUND_BYTES,
-                    )
-                    .ok()?,
-                    _ => return None,
+                    ) {
+                        Ok(v) => v,
+                        Err(_) => continue,
+                    },
+                    _ => continue,
                 };
-                if out.len() > MAX_SOUND_BYTES {
-                    return None;
+                if out.len() <= MAX_SOUND_BYTES {
+                    results.push((entry_str.to_string(), out));
                 }
-                return Some(out);
+            }
+            if !results.is_empty() {
+                return results;
             }
         }
     }
-    None
+    Vec::new()
+}
+
+/// Extracts `entry_name` from a standard ZIP archive embedded at an arbitrary
+/// offset inside `data` (for example, `language_server`'s embedded UI bundle).
+/// Supports compression methods 0 (stored) and 8 (deflate).
+pub fn extract_embedded_zip_entry(data: &[u8], entry_name: &str) -> Option<Vec<u8>> {
+    extract_embedded_zip_entries(data, entry_name, |name| name == entry_name)
+        .into_iter()
+        .next()
+        .map(|(_, bytes)| bytes)
 }
 
 fn write_cache_atomic(dest: &Path, bytes: &[u8]) -> Option<PathBuf> {
@@ -271,7 +347,32 @@ pub fn resolve_sound_file(
     if let Some(bin) = binary_path {
         if bin.is_file() {
             if let Ok(data) = fs::read(bin) {
-                if let Some(bytes) = extract_embedded_zip_entry(&data, &filename) {
+                if is_voice_preview_kind(kind) {
+                    // Cache every official voice preview sample from the embedded ZIP
+                    // in a single pass so subsequent previews avoid re-reading the binary.
+                    let entries =
+                        extract_embedded_zip_entries(&data, &filename, is_official_voice_filename);
+                    let mut requested_path = None;
+                    for (entry_name, bytes) in entries {
+                        if bytes.len() < MIN_VALID_SOUND_BYTES || !is_valid_mp3_bytes(&bytes) {
+                            continue;
+                        }
+                        let dest = cache_path_for(data_dir, &entry_name);
+                        let written = if fs::metadata(&dest)
+                            .is_ok_and(|m| m.is_file() && m.len() >= MIN_VALID_SOUND_BYTES as u64)
+                        {
+                            Some(dest)
+                        } else {
+                            write_cache_atomic(&dest, &bytes)
+                        };
+                        if entry_name == filename {
+                            requested_path = written;
+                        }
+                    }
+                    if requested_path.is_some() {
+                        return requested_path;
+                    }
+                } else if let Some(bytes) = extract_embedded_zip_entry(&data, &filename) {
                     if bytes.len() >= MIN_VALID_SOUND_BYTES && is_valid_mp3_bytes(&bytes) {
                         return write_cache_atomic(&cached, &bytes);
                     }
@@ -292,7 +393,7 @@ pub fn resolve_sound_file(
 }
 
 #[cfg(target_os = "windows")]
-fn play_sound_file_blocking(path: &Path, volume: f64) {
+mod win_mci {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
 
@@ -306,11 +407,29 @@ fn play_sound_file_blocking(path: &Path, volume: f64) {
         ) -> u32;
     }
 
-    fn send_mci(cmd: &str) -> u32 {
+    pub fn send(cmd: &str) -> u32 {
         let wide: Vec<u16> = OsStr::new(cmd).encode_wide().chain(Some(0)).collect();
         unsafe { mciSendStringW(wide.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut()) }
     }
 
+    pub fn query(cmd: &str) -> (u32, String) {
+        let wide: Vec<u16> = OsStr::new(cmd).encode_wide().chain(Some(0)).collect();
+        let mut buf = [0u16; 64];
+        let rc = unsafe {
+            mciSendStringW(
+                wide.as_ptr(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        (rc, String::from_utf16_lossy(&buf[..end]))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn play_sound_file_blocking(path: &Path, volume: f64) {
     let normalized = path.to_string_lossy().replace('/', "\\");
     if normalized.contains('"') {
         return;
@@ -319,15 +438,52 @@ fn play_sound_file_blocking(path: &Path, volume: f64) {
     let alias = format!("agy_snd_{seq}");
     let vol = (volume.clamp(0.0, 1.0) * 1000.0).round() as u32;
 
-    if send_mci(&format!(
+    if win_mci::send(&format!(
         "open \"{normalized}\" type mpegvideo alias {alias}"
     )) != 0
     {
         return;
     }
-    let _ = send_mci(&format!("setaudio {alias} volume to {vol}"));
-    let _ = send_mci(&format!("play {alias} wait"));
-    let _ = send_mci(&format!("close {alias}"));
+    let _ = win_mci::send(&format!("setaudio {alias} volume to {vol}"));
+    let _ = win_mci::send(&format!("play {alias} wait"));
+    let _ = win_mci::send(&format!("close {alias}"));
+}
+
+#[cfg(target_os = "windows")]
+fn play_voice_preview_cancellable(
+    path: &Path,
+    volume: f64,
+    mut wait_cancelled: impl FnMut(Duration) -> bool,
+) {
+    let normalized = path.to_string_lossy().replace('/', "\\");
+    if normalized.contains('"') {
+        return;
+    }
+    let seq = MCI_ALIAS_SEQ.fetch_add(1, Ordering::Relaxed);
+    let alias = format!("agy_vp_{seq}");
+    let vol = (volume.clamp(0.0, 1.0) * 1000.0).round() as u32;
+
+    if win_mci::send(&format!(
+        "open \"{normalized}\" type mpegvideo alias {alias}"
+    )) != 0
+    {
+        return;
+    }
+    let _ = win_mci::send(&format!("setaudio {alias} volume to {vol}"));
+    if win_mci::send(&format!("play {alias}")) == 0 {
+        let started = Instant::now();
+        while !wait_cancelled(VOICE_PREVIEW_POLL_INTERVAL) {
+            if started.elapsed() >= MAX_VOICE_PREVIEW_DURATION {
+                break;
+            }
+            let (rc, mode) = win_mci::query(&format!("status {alias} mode"));
+            if rc != 0 || !mode.trim().eq_ignore_ascii_case("playing") {
+                break;
+            }
+        }
+        let _ = win_mci::send(&format!("stop {alias}"));
+    }
+    let _ = win_mci::send(&format!("close {alias}"));
 }
 
 #[cfg(target_os = "macos")]
@@ -337,6 +493,38 @@ fn play_sound_file_blocking(path: &Path, volume: f64) {
         .args(["-v", &vol])
         .arg(path)
         .status();
+}
+
+#[cfg(target_os = "macos")]
+fn play_voice_preview_cancellable(
+    path: &Path,
+    volume: f64,
+    mut wait_cancelled: impl FnMut(Duration) -> bool,
+) {
+    let vol = format!("{:.2}", volume.clamp(0.0, 1.0));
+    let Ok(mut child) = std::process::Command::new("afplay")
+        .args(["-v", &vol])
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    let started = Instant::now();
+    loop {
+        if child.try_wait().ok().flatten().is_some() {
+            break;
+        }
+        if started.elapsed() >= MAX_VOICE_PREVIEW_DURATION
+            || wait_cancelled(VOICE_PREVIEW_POLL_INTERVAL)
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -363,10 +551,165 @@ fn play_sound_file_blocking(path: &Path, _volume: f64) {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn play_voice_preview_cancellable(
+    path: &Path,
+    _volume: f64,
+    mut wait_cancelled: impl FnMut(Duration) -> bool,
+) {
+    let candidates: &[(&str, &[&str])] = &[
+        ("pw-play", &[]),
+        ("paplay", &[]),
+        ("mpg123", &["-q"]),
+        ("ffplay", &["-nodisp", "-autoexit", "-loglevel", "quiet"]),
+        ("gst-play-1.0", &["--quiet"]),
+    ];
+    for (bin, args) in candidates {
+        let Ok(mut child) = std::process::Command::new(bin)
+            .args(*args)
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        else {
+            continue;
+        };
+        let started = Instant::now();
+        let mut succeeded = false;
+        loop {
+            if let Ok(Some(status)) = child.try_wait() {
+                succeeded = status.success();
+                break;
+            }
+            if started.elapsed() >= MAX_VOICE_PREVIEW_DURATION
+                || wait_cancelled(VOICE_PREVIEW_POLL_INTERVAL)
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+        }
+        if succeeded {
+            break;
+        }
+    }
+}
+
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 fn play_sound_file_blocking(_path: &Path, _volume: f64) {}
 
-/// Dispatches non-blocking playback of an Antigravity notification sound.
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+fn play_voice_preview_cancellable(
+    _path: &Path,
+    _volume: f64,
+    _wait_cancelled: impl FnMut(Duration) -> bool,
+) {
+}
+
+struct VoicePreviewRequest {
+    kind: String,
+    volume: f64,
+    data_dir: PathBuf,
+    base_url: Option<String>,
+    binary_path: Option<PathBuf>,
+    rt_handle: tokio::runtime::Handle,
+    generation: u64,
+}
+
+struct VoicePreviewQueue {
+    generation: u64,
+    pending: Option<VoicePreviewRequest>,
+}
+
+struct VoicePreviewSlot {
+    queue: Mutex<VoicePreviewQueue>,
+    wake: Condvar,
+}
+
+impl VoicePreviewSlot {
+    fn new() -> Self {
+        Self {
+            queue: Mutex::new(VoicePreviewQueue {
+                generation: 0,
+                pending: None,
+            }),
+            wake: Condvar::new(),
+        }
+    }
+
+    fn enqueue(&self, req_builder: impl FnOnce(u64) -> VoicePreviewRequest) -> u64 {
+        let mut guard = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        guard.generation = guard.generation.wrapping_add(1).max(1);
+        let gen = guard.generation;
+        guard.pending = Some(req_builder(gen));
+        self.wake.notify_one();
+        gen
+    }
+
+    fn take_next(&self) -> VoicePreviewRequest {
+        let mut guard = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(req) = guard.pending.take() {
+                return req;
+            }
+            guard = self.wake.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn is_current(&self, generation: u64) -> bool {
+        let guard = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        guard.generation == generation
+    }
+
+    fn wait_cancelled_or_timeout(&self, generation: u64, timeout: Duration) -> bool {
+        let guard = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.generation != generation {
+            return true;
+        }
+        let (guard, _) = self
+            .wake
+            .wait_timeout_while(guard, timeout, |q| q.generation == generation)
+            .unwrap_or_else(|e| e.into_inner());
+        guard.generation != generation
+    }
+}
+
+static VOICE_PREVIEW_SLOT: OnceLock<Arc<VoicePreviewSlot>> = OnceLock::new();
+
+fn voice_preview_slot() -> &'static Arc<VoicePreviewSlot> {
+    VOICE_PREVIEW_SLOT.get_or_init(|| {
+        let slot = Arc::new(VoicePreviewSlot::new());
+        let worker_slot = Arc::clone(&slot);
+        let _ = std::thread::Builder::new()
+            .name("agy-voice-preview".to_string())
+            .spawn(move || loop {
+                let req = worker_slot.take_next();
+                if !worker_slot.is_current(req.generation) {
+                    continue;
+                }
+                let Some(path) = resolve_sound_file(
+                    &req.kind,
+                    &req.data_dir,
+                    req.base_url.as_deref(),
+                    req.binary_path.as_deref(),
+                    Some(&req.rt_handle),
+                ) else {
+                    continue;
+                };
+                if !worker_slot.is_current(req.generation) {
+                    continue;
+                }
+                play_voice_preview_cancellable(&path, req.volume, |dur| {
+                    worker_slot.wait_cancelled_or_timeout(req.generation, dur)
+                });
+            });
+        slot
+    })
+}
+
+/// Dispatches non-blocking playback of an Antigravity notification sound or
+/// cancellable single-slot voice preset preview.
 /// Returns `true` when the request was accepted and scheduled on a worker thread.
 pub fn play_notification_sound_async(
     kind: String,
@@ -382,7 +725,19 @@ pub fn play_notification_sound_async(
     if volume <= 0.0 || !volume.is_finite() {
         return false;
     }
-    if !is_voice_preview_kind(&kind) && !try_acquire_cooldown() {
+    if is_voice_preview_kind(&kind) {
+        voice_preview_slot().enqueue(|generation| VoicePreviewRequest {
+            kind,
+            volume,
+            data_dir,
+            base_url,
+            binary_path,
+            rt_handle,
+            generation,
+        });
+        return true;
+    }
+    if !try_acquire_cooldown() {
         return false;
     }
     let spawned = std::thread::Builder::new()
@@ -539,5 +894,81 @@ mod tests {
         assert!(sound_filename_for_kind("voice:arlo:0").is_none());
         assert!(sound_filename_for_kind("voice:arlo:4").is_none());
         assert!(sound_filename_for_kind("voice:unknown:1").is_none());
+    }
+
+    #[test]
+    fn voice_preview_extraction_caches_sibling_presets_in_one_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut mp3_a = b"ID3\x04\x00\x00\x00\x00\x00\x00".to_vec();
+        mp3_a.resize(1600, 0x31);
+        let mut mp3_b = b"ID3\x04\x00\x00\x00\x00\x00\x00".to_vec();
+        mp3_b.resize(1700, 0x32);
+        let zip = build_synthetic_zip(&[
+            ("voices/fola_1.mp3", &mp3_a, 8),
+            ("voices/olin_2.mp3", &mp3_b, 8),
+            ("voices/invalid.mp3", b"NOT_MP3", 0),
+        ]);
+        let fake_bin = tmp.path().join("language_server.exe");
+        fs::write(&fake_bin, &zip).unwrap();
+
+        let first = resolve_sound_file("voice:Fola:1", tmp.path(), None, Some(&fake_bin), None)
+            .expect("should extract requested sample");
+        assert_eq!(fs::read(&first).unwrap(), mp3_a);
+
+        // Sibling voice sample must already be cached without needing binary_path.
+        let sibling = resolve_sound_file("voice:Olin:2", tmp.path(), None, None, None)
+            .expect("sibling voice sample should be pre-cached");
+        assert_eq!(fs::read(&sibling).unwrap(), mp3_b);
+    }
+
+    #[test]
+    fn voice_preview_slot_supersedes_pending_and_wakes_active_wait() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let slot = Arc::new(VoicePreviewSlot::new());
+        let g1 = slot.enqueue(|generation| VoicePreviewRequest {
+            kind: "voice:fola:1".to_string(),
+            volume: 0.9,
+            data_dir: PathBuf::new(),
+            base_url: None,
+            binary_path: None,
+            rt_handle: rt.handle().clone(),
+            generation,
+        });
+        assert!(slot.is_current(g1));
+
+        // Enqueueing a newer preview immediately supersedes g1 and replaces pending.
+        let g2 = slot.enqueue(|generation| VoicePreviewRequest {
+            kind: "voice:olin:1".to_string(),
+            volume: 0.9,
+            data_dir: PathBuf::new(),
+            base_url: None,
+            binary_path: None,
+            rt_handle: rt.handle().clone(),
+            generation,
+        });
+        assert!(!slot.is_current(g1));
+        assert!(slot.is_current(g2));
+        let taken = slot.take_next();
+        assert_eq!(taken.kind, "voice:olin:1");
+        assert_eq!(taken.generation, g2);
+
+        // Active wait for g2 wakes immediately once g3 arrives.
+        let slot_for_wait = Arc::clone(&slot);
+        let waiter = std::thread::spawn(move || {
+            slot_for_wait.wait_cancelled_or_timeout(g2, Duration::from_secs(5))
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        let _g3 = slot.enqueue(|generation| VoicePreviewRequest {
+            kind: "voice:arlo:1".to_string(),
+            volume: 0.9,
+            data_dir: PathBuf::new(),
+            base_url: None,
+            binary_path: None,
+            rt_handle: rt.handle().clone(),
+            generation,
+        });
+        assert!(waiter.join().unwrap());
     }
 }
