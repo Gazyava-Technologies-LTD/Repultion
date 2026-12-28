@@ -234,7 +234,7 @@ echo "two" > "$PUB_REPO/a.txt"
 git -C "$PUB_REPO" add a.txt
 git -C "$PUB_REPO" commit -m "c2" >/dev/null
 PUB_C2="$(git -C "$PUB_REPO" rev-parse HEAD)"
-for asset in Repultion-linux-x64.tar.gz repultion-gentoo.zip Repultion-windows-x64.zip Repultion-windows-x64-setup.exe; do
+for asset in Repultion-linux-x64.tar.gz repultion-gentoo.zip repultion-bin-0.2.10-1-x86_64.pkg.tar.zst repultion-bin-1.0.1-1-x86_64.pkg.tar.zst Repultion-windows-x64.zip Repultion-windows-x64-setup.exe; do
   echo "data" > "$PUB_REPO/dist/$asset"
 done
 
@@ -257,7 +257,9 @@ rm -f "$GH_LOG"
 (cd "$PUB_REPO" && PATH="$FAKE_BIN:$PATH" DESKTOP_SERIES=0.2 GITHUB_REPOSITORY=owner/repo GITHUB_SHA="$PUB_C2" FAKE_MAIN_SHA="$PUB_C2" RELEASE_TAG=v0.2.10 GH_LOG="$GH_LOG" bash -euo pipefail "$PUBLISH_SCRIPT" >/dev/null)
 assert_file_contains "$GH_LOG" "release create v0.2.10" "publish creates new tag v0.2.10"
 assert_file_contains "$GH_LOG" "repultion-gentoo.zip" "publish includes the Gentoo overlay"
+assert_file_contains "$GH_LOG" "repultion-bin-0.2.10-1-x86_64.pkg.tar.zst" "publish includes the Arch package"
 assert_file_contains "$PUB_REPO/dist/SHA256SUMS" "  repultion-gentoo.zip" "publish checksums the Gentoo overlay"
+assert_file_contains "$PUB_REPO/dist/SHA256SUMS" "  repultion-bin-0.2.10-1-x86_64.pkg.tar.zst" "publish checksums the Arch package"
 
 git -C "$PUB_REPO" tag v0.2.10 "$PUB_C2"
 rm -f "$GH_LOG"
