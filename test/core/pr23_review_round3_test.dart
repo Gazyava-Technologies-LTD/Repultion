@@ -53,9 +53,6 @@ class _Round3Controller extends HermeticTestController {
     List<InstalledBackendVersion> installed,
   ) => backendUpdates.applyLocalBackends(currentVersion, installed);
 
-  void notifyPrimaryServerStatus(ServerStatus status) =>
-      backendUpdates.onPrimaryServerStatus(status);
-
   void setServerModels(List<ModelOption> models) {
     accountController.models = models;
     notifyListeners();
@@ -1070,7 +1067,7 @@ void main() {
     );
 
     test(
-      '6. Switching primary backend version or managedBackendsDir keeps OS leases held for still-running workers and live primary until they stop',
+      '6. Switching primary backend version, managedBackendsDir, or requesting async Stop keeps OS leases held until full native shutdown/dispose',
       timeout: const Timeout(Duration(seconds: 90)),
       () async {
         final tmp = Directory.systemTemp.createTempSync('agy_worker_root_leases_');
@@ -1108,8 +1105,9 @@ void main() {
           ),
         ];
 
+        var shutdownCalled = false;
         final backend = _ShutdownObservingBackend(
-          onShutdown: () {},
+          onShutdown: () => shutdownCalled = true,
           initialSettings: ClientSettings(
             languageServerPath: bin240.path,
             managedBackendsDir: rootA.path,
@@ -1135,26 +1133,17 @@ void main() {
         final workerStatus = ctrl.startPoolWorker('acc-2');
         expect(workerStatus.isRunning, isTrue);
 
-        // Switch primary to rootA/2.42.0 and confirm primary is now running on bin242
-        // while worker acc-2 is STILL running on 2.40.0.
+        // Switch primary to rootA/2.42.0 and refresh local backends while worker acc-2 still runs 2.40.0.
         ctrl.updateClientSettings(
           ctrl.settings.copyWith(languageServerPath: bin242.path),
         );
         ctrl.activeBinaryOverride = bin242.path;
         ctrl.setLocalBackends('2.42.0', installedA);
-        ctrl.notifyPrimaryServerStatus(
-          ServerStatus(
-            state: 'running',
-            port: 8888,
-            pid: 1234,
-            binaryPath: bin242.path,
-          ),
-        );
 
         expect(
           ctrl.canDeleteBackendVersion(installedA[1]),
           isFalse,
-          reason: '2.40.0 is still in use by live worker acc-2',
+          reason: '2.40.0 was launched in this session and may still be running',
         );
 
         final lockA240 = p.join(rootA.path, '.leases', '2.40.0.lock');
@@ -1165,7 +1154,7 @@ void main() {
           reason: 'External OS process must NOT acquire exclusive lock on 2.40.0 while worker acc-2 runs',
         );
 
-        // Now switch managedBackendsDir from rootA -> rootB while primary (2.42.0) and worker (2.40.0) are still running!
+        // Switch managedBackendsDir from rootA -> rootB while processes under rootA are still live.
         ctrl.updateClientSettings(
           ctrl.settings.copyWith(managedBackendsDir: rootB.path),
         );
@@ -1174,21 +1163,34 @@ void main() {
         expect(
           await peer.probe(lockA240, 'exclusive'),
           'BUSY',
-          reason: 'Switching managedBackendsDir must NOT drop lease for running worker under old rootA',
+          reason: 'Switching managedBackendsDir must NOT drop lease for launched worker under old rootA',
         );
         expect(
           await peer.probe(lockA242, 'exclusive'),
           'BUSY',
-          reason: 'Switching managedBackendsDir must NOT drop lease for running primary under old rootA',
+          reason: 'Switching managedBackendsDir must NOT drop lease for launched primary under old rootA',
         );
 
-        // Stop worker acc-2 -> 2.40.0 lease is released once worker stops, while primary 2.42.0 stays held.
+        // Requesting async stop on worker AND primary returns `stopped` before native terminate()
+        // joins the OS processes -> leases MUST remain BUSY until full native shutdown completes!
         ctrl.stopPoolWorker('acc-2');
-        expect(await peer.probe(lockA240, 'exclusive'), 'LOCKED');
-        expect(await peer.probe(lockA242, 'exclusive'), 'BUSY');
+        ctrl.stopServer();
+        expect(shutdownCalled, isFalse);
+        expect(
+          await peer.probe(lockA240, 'exclusive'),
+          'BUSY',
+          reason: 'Async poolStopWorker must NOT prematurely release 2.40.0 lease before full shutdown',
+        );
+        expect(
+          await peer.probe(lockA242, 'exclusive'),
+          'BUSY',
+          reason: 'Async stopServer must NOT prematurely release 2.42.0 lease before full shutdown',
+        );
 
-        // Disposing (after native shutdown) releases the remaining primary lease under rootA.
+        // Only after dispose() synchronously runs native shutdown() are BOTH leases released!
         ctrl.dispose();
+        expect(shutdownCalled, isTrue);
+        expect(await peer.probe(lockA240, 'exclusive'), 'LOCKED');
         expect(await peer.probe(lockA242, 'exclusive'), 'LOCKED');
       },
     );

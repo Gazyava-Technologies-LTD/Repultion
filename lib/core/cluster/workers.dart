@@ -24,7 +24,6 @@ class WorkerPool {
     required this.harness,
     required this._closeCustomStreamsForProfile,
     this._acquireBackendLease,
-    this._releaseWorkerBackendLease,
   });
 
   final String Function() _readPrimaryProfileId;
@@ -43,12 +42,10 @@ class WorkerPool {
   final AccountHarnessOrchestrator harness;
   final void Function(String? profileId, String reason)
   _closeCustomStreamsForProfile;
-  final bool Function(String? binaryPath, {String? workerId})?
-  _acquireBackendLease;
-  final void Function(String profileId)? _releaseWorkerBackendLease;
+  final bool Function(String? binaryPath)? _acquireBackendLease;
 
-  bool acquireBackendLease(String? binaryPath, {String? workerId}) =>
-      _acquireBackendLease?.call(binaryPath, workerId: workerId) ?? true;
+  bool acquireBackendLease(String? binaryPath) =>
+      _acquireBackendLease?.call(binaryPath) ?? true;
   final Set<String> quotaProbeWorkers = <String>{};
   final Map<String, Completer<ServerStatus>> poolWorkerReadyWaiters = {};
   final Map<String, ({ServerStatus status, String? email})> poolWorkers = {};
@@ -78,7 +75,6 @@ class WorkerPool {
       _cancelWorkerQuota(id);
     }
     _clearPendingRpcs('Worker stopped', workerId: id);
-    _releaseWorkerBackendLease?.call(id);
     _scheduleQuotaRefreshTimer();
   }
 
@@ -159,7 +155,7 @@ class WorkerPool {
     }
     final effectiveBinary =
         _session.settings.languageServerPath ?? _session.discoveredBinaryPath;
-    if (!acquireBackendLease(effectiveBinary, workerId: trimmed)) {
+    if (!acquireBackendLease(effectiveBinary)) {
       return ServerStatus(
         state: 'error',
         lastError:

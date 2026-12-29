@@ -113,10 +113,8 @@ class BackendUpdates {
   final Map<int, String> _pendingSwitchPaths = {};
   final Object _leaseOwner = Object();
   final Map<String, ({Directory root, String version})> _heldLeases = {};
-  final Map<String, ({Directory root, String version, String binaryPath})>
-  _primaryPinnedLeases = {};
-  final Map<String, ({Directory root, String version, String binaryPath})>
-  _workerPinnedLeases = {};
+  final Map<String, ({Directory root, String version})> _launchedProcessLeases =
+      {};
   ({Directory root, String version})? _heldExclusiveLock;
   bool _applyingBackendUpdate = false;
   String? _installingBackendVersion;
@@ -150,13 +148,16 @@ class BackendUpdates {
   /// `_session.lastError` if another window or process holds an exclusive
   /// delete/install lock on that version.
   ///
-  /// When [workerId] or [pinPrimary] is set, pins the exact `(root, version)`
-  /// so subsequent primary switches or `managedBackendsDir` changes keep the
-  /// lease held until that live process stops or native shutdown completes.
+  /// When [pinUntilShutdown] is `true` (used before launching any primary
+  /// server, pool worker, or quota probe process), pins the exact
+  /// `(root, version)` in [_launchedProcessLeases] until [dispose] runs after
+  /// synchronous native `_backend.shutdown()`. Because async stop requests
+  /// report `stopped` before child processes finish `terminate()`, keeping
+  /// launched versions pinned until full shutdown guarantees another process
+  /// cannot delete a binary that is still terminating.
   bool acquireLeaseForBinaryPath(
     String? binaryPath, {
-    String? workerId,
-    bool pinPrimary = false,
+    bool pinUntilShutdown = false,
   }) {
     if (_session.disposed) return false;
     _pruneLostLeases();
@@ -178,53 +179,10 @@ class BackendUpdates {
       }
       _heldLeases[leaseKey] = (root: root, version: ver);
     }
-    if (workerId != null && workerId.trim().isNotEmpty) {
-      _workerPinnedLeases[workerId.trim()] = (
-        root: root,
-        version: ver,
-        binaryPath: trimmed,
-      );
-    }
-    if (pinPrimary) {
-      _primaryPinnedLeases[leaseKey] = (
-        root: root,
-        version: ver,
-        binaryPath: trimmed,
-      );
+    if (pinUntilShutdown) {
+      _launchedProcessLeases[leaseKey] = (root: root, version: ver);
     }
     return true;
-  }
-
-  /// Releases the pinned lease for a stopped pool worker [profileId] and
-  /// reconciles held leases.
-  void releaseWorkerLease(String profileId) {
-    if (_workerPinnedLeases.remove(profileId.trim()) != null &&
-        !_session.disposed) {
-      syncHeldVersionLeases();
-    }
-  }
-
-  /// Reconciles primary-server pinned leases when native status confirms the
-  /// primary server stopped or switched to a different binary path.
-  void onPrimaryServerStatus(ServerStatus status) {
-    if (_session.disposed) return;
-    if (!status.isRunning && !status.isStarting) {
-      if (_primaryPinnedLeases.isNotEmpty) {
-        _primaryPinnedLeases.clear();
-        syncHeldVersionLeases();
-      }
-      return;
-    }
-    final livePath = status.binaryPath?.trim() ?? '';
-    if (status.isRunning && livePath.isNotEmpty) {
-      final before = _primaryPinnedLeases.length;
-      _primaryPinnedLeases.removeWhere(
-        (_, entry) => !sameBackendPath(entry.binaryPath, livePath),
-      );
-      if (_primaryPinnedLeases.length != before) {
-        syncHeldVersionLeases();
-      }
-    }
   }
 
   bool syncHeldVersionLeases() {
@@ -241,23 +199,22 @@ class BackendUpdates {
       );
     }
 
-    void addPath(String? candidate, {bool pinIfPrimaryLive = false}) {
+    void addPath(String? candidate, {bool pinIfLive = false}) {
       if (candidate == null || candidate.trim().isEmpty) return;
       final ver = managedBackendVersionForPath(root, candidate);
       if (ver == null) return;
       addLease(root, ver);
-      if (pinIfPrimaryLive &&
+      if (pinIfLive &&
           (_session.serverStatus.isRunning ||
               _session.serverStatus.isStarting)) {
-        _primaryPinnedLeases[_leaseMapKey(root, ver)] = (
+        _launchedProcessLeases[_leaseMapKey(root, ver)] = (
           root: root,
           version: ver,
-          binaryPath: candidate.trim(),
         );
       }
     }
 
-    addPath(_readActiveBackendBinaryPath(), pinIfPrimaryLive: true);
+    addPath(_readActiveBackendBinaryPath(), pinIfLive: true);
     addPath(_session.settings.languageServerPath);
     addPath(switchingBackendPath);
     for (final path in _pendingSwitchPaths.values) {
@@ -273,12 +230,9 @@ class BackendUpdates {
       );
       if (hasManagedCurrent) addLease(root, currentVer);
     }
-    // Always preserve leases pinned by live primary servers and pool workers,
-    // even across primary version switches and managedBackendsDir changes.
-    for (final entry in _primaryPinnedLeases.values) {
-      addLease(entry.root, entry.version);
-    }
-    for (final entry in _workerPinnedLeases.values) {
+    // Conservatively retain every managed (root, version) launched by a
+    // primary server, pool worker, or quota probe until full native shutdown.
+    for (final entry in _launchedProcessLeases.values) {
       addLease(entry.root, entry.version);
     }
 
@@ -310,8 +264,7 @@ class BackendUpdates {
   }
 
   void dispose() {
-    _primaryPinnedLeases.clear();
-    _workerPinnedLeases.clear();
+    _launchedProcessLeases.clear();
     final exclusive = _heldExclusiveLock;
     if (exclusive != null) {
       _heldExclusiveLock = null;
@@ -677,10 +630,7 @@ class BackendUpdates {
       return false;
     }
     final leaseKey = _leaseMapKey(_managedRoot, installed.version);
-    if (_primaryPinnedLeases.containsKey(leaseKey) ||
-        _workerPinnedLeases.values.any(
-          (w) => _leaseMapKey(w.root, w.version) == leaseKey,
-        )) {
+    if (_launchedProcessLeases.containsKey(leaseKey)) {
       return false;
     }
     if (BackendVersionLockCoordinator.isLeasedByAnother(
