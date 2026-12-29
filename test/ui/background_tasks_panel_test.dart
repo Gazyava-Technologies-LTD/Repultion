@@ -272,7 +272,10 @@ void main() {
             ),
           ),
         );
-        await tester.pumpAndSettle();
+        await pumpWidgetUntil(
+          tester,
+          () => find.text('line one').evaluate().isNotEmpty,
+        );
 
         expect(find.text('flutter build'), findsOneWidget);
         expect(find.text('line one'), findsOneWidget);

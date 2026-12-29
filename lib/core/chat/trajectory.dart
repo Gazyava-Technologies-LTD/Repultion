@@ -1035,8 +1035,8 @@ class TrajectoryController {
         final totalLen =
             ((bgTasksUpd['totalLength'] ?? bgTasksUpd['total_length']) as num?)
                 ?.toInt();
-        _state.activeBackgroundTasksRaw = applySparseIndexedList(
-          current: _state.activeBackgroundTasksRaw,
+        _state.activeBackgroundTaskSlots = applySparseIndexedSlots(
+          current: _state.activeBackgroundTaskSlots,
           incoming: rawList,
           indices: rawIndices,
           totalLength: totalLen,
@@ -1059,27 +1059,19 @@ class TrajectoryController {
           if (sec is! Map<String, dynamic>) continue;
           if (sec['key']?.toString() != 'background_tasks') continue;
           final rawItems = sec['items'] as List<dynamic>? ?? const <dynamic>[];
-          final parsedItems = [
-            for (final item in rawItems)
-              if (item is Map<String, dynamic>)
-                BackgroundTaskItem.fromAccumulatedItem(item),
-          ];
           final rawIndices = sec['indices'] as List<dynamic>?;
-          if (rawIndices != null && rawIndices.isNotEmpty) {
-            final totalLen =
-                ((sec['totalLength'] ?? sec['total_length']) as num?)?.toInt();
-            _state.activeAccumulatedBackgroundTasks = applySparseIndexedList(
-              current: _state.activeAccumulatedBackgroundTasks,
-              incoming: rawItems,
-              indices: rawIndices,
-              totalLength: totalLen,
-              parse: (raw) => raw is Map<String, dynamic>
-                  ? BackgroundTaskItem.fromAccumulatedItem(raw)
-                  : null,
-            );
-          } else {
-            _state.activeAccumulatedBackgroundTasks = parsedItems;
-          }
+          final totalLen =
+              ((sec['totalLength'] ?? sec['total_length']) as num?)?.toInt();
+          _state.activeAccumulatedBackgroundTaskSlots =
+              applySparseIndexedSlots(
+                current: _state.activeAccumulatedBackgroundTaskSlots,
+                incoming: rawItems,
+                indices: rawIndices,
+                totalLength: totalLen,
+                parse: (raw) => raw is Map<String, dynamic>
+                    ? BackgroundTaskItem.fromAccumulatedItem(raw)
+                    : null,
+              );
         }
       }
       final detailed = ConversationState.runStateDetailed(

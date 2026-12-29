@@ -1492,43 +1492,76 @@ class ChatController {
 
   static const int _maxBackgroundLogBytes = 512 * 1024;
 
-  /// Reads the latest log output for [task], preferring a local file tail
-  /// (<= 512 KB), then server `ReadFile`, then step / inline output.
+  static String _decodeTailBytes(List<int> bytes) {
+    final tail = bytes.length > _maxBackgroundLogBytes
+        ? bytes.sublist(bytes.length - _maxBackgroundLogBytes)
+        : bytes;
+    return utf8.decode(tail, allowMalformed: true);
+  }
+
+  /// Reads the latest log output for [task], choosing the local filesystem
+  /// asynchronously for local sessions or `ReadFile` RPC for SSH/Cloud sessions
+  /// (decoding Base64 `content` and preserving plain `text`), capped to the
+  /// trailing 512 KiB, then falling back to step / inline output.
   Future<String> readBackgroundTaskOutput(BackgroundTaskItem task) async {
-    final localPath = task.localLogPath;
-    if (localPath != null && localPath.isNotEmpty) {
-      try {
-        final file = File(localPath);
-        if (file.existsSync()) {
-          final raf = file.openSync(mode: FileMode.read);
-          try {
-            final len = raf.lengthSync();
-            if (len > _maxBackgroundLogBytes) {
-              raf.setPositionSync(len - _maxBackgroundLogBytes);
+    final uri = task.logUri.trim();
+    final isRemoteContext =
+        _session.activeRemoteId != null ||
+        _state.activeIsCloud ||
+        (uri.isNotEmpty &&
+            uri.contains('://') &&
+            !uri.toLowerCase().startsWith('file:'));
+
+    if (!isRemoteContext) {
+      final localPath = task.localLogPath;
+      if (localPath != null && localPath.isNotEmpty) {
+        try {
+          final file = File(localPath);
+          if (await file.exists()) {
+            final raf = await file.open(mode: FileMode.read);
+            try {
+              final len = await raf.length();
+              final toRead = len > _maxBackgroundLogBytes
+                  ? _maxBackgroundLogBytes
+                  : len;
+              if (len > _maxBackgroundLogBytes) {
+                await raf.setPosition(len - _maxBackgroundLogBytes);
+              }
+              final bytes = await raf.read(toRead);
+              return utf8.decode(bytes, allowMalformed: true);
+            } finally {
+              await raf.close();
             }
-            final bytes = raf.readSync(
-              len > _maxBackgroundLogBytes ? _maxBackgroundLogBytes : len,
-            );
-            return utf8.decode(bytes, allowMalformed: true);
-          } finally {
-            raf.closeSync();
           }
+        } catch (e) {
+          _reportCaught('BG_TASK_LOG', e, null, 'DEBUG');
         }
-      } catch (e) {
-        _reportCaught('BG_TASK_LOG', e, null, 'DEBUG');
       }
     }
 
-    final uri = task.logUri.trim();
     if (uri.isNotEmpty && _session.serverStatus.isRunning) {
       try {
         final resp = await _rpc('ReadFile', {
           'uri': uri,
           'userInitiated': true,
         });
-        final content = resp['content'] ?? resp['text'];
-        if (content is String && content.isNotEmpty) {
-          return content;
+        final rawContent = resp['content'];
+        if (rawContent is String && rawContent.isNotEmpty) {
+          List<int> bytes;
+          try {
+            bytes = base64.decode(rawContent);
+          } on FormatException {
+            bytes = utf8.encode(rawContent);
+          }
+          return _decodeTailBytes(bytes);
+        }
+        final rawText = resp['text'];
+        if (rawText is String && rawText.isNotEmpty) {
+          final encoded = utf8.encode(rawText);
+          if (encoded.length <= _maxBackgroundLogBytes) {
+            return rawText;
+          }
+          return _decodeTailBytes(encoded);
         }
       } catch (e) {
         _reportCaught('BG_TASK_LOG', e, null, 'DEBUG');

@@ -19,6 +19,31 @@ import '../../widgets/file_icon.dart';
 
 import 'navigation.dart';
 
+/// Test hook allowing per-directory non-recursive file watching (the Linux
+/// behavior where `Directory.watch(recursive: true)` is unavailable) to be
+/// exercised on any host platform.
+@visibleForTesting
+bool? debugForcePerDirectoryFileWatch;
+
+/// Test hook to inspect the number of active filesystem watch subscriptions
+/// held by the current workspace tree.
+@visibleForTesting
+int debugWorkspaceTreeWatchCount(AgyController ctrl) =>
+    _WorkspaceFileTree.activeWatchCount(ctrl);
+
+/// Test hook to inject a synthetic directory change into the active workspace
+/// tree watcher without relying on OS event latency.
+@visibleForTesting
+void debugDispatchWorkspaceDirChanged(
+  AgyController ctrl,
+  String dirPath, {
+  bool flushImmediately = false,
+}) => _WorkspaceFileTree.dispatchTestDirChange(
+  ctrl,
+  dirPath,
+  flushImmediately: flushImmediately,
+);
+
 typedef _FileTreeRow = ({WorkspaceEntry? entry, String directory, int depth});
 
 class _WorkspaceFileTree extends ChangeNotifier {
@@ -60,6 +85,29 @@ class _WorkspaceFileTree extends ChangeNotifier {
     return _trees[ctrl] = _WorkspaceFileTree(root, ctrl.workspaceGeneration);
   }
 
+  static int activeWatchCount(AgyController ctrl) =>
+      _trees[ctrl]?._watches.length ?? 0;
+
+  static void dispatchTestDirChange(
+    AgyController ctrl,
+    String dirPath, {
+    bool flushImmediately = false,
+  }) {
+    final tree = _trees[ctrl];
+    if (tree == null || tree._disposed) return;
+    tree._pendingChangedDirs.add(_normalizePath(dirPath));
+    if (flushImmediately) {
+      tree._watchDebounce?.cancel();
+      tree._watchDebounce = null;
+      tree._applyFsChanges(ctrl);
+    } else {
+      tree._schedulePendingFsChanges(
+        ctrl,
+        delay: const Duration(milliseconds: 400),
+      );
+    }
+  }
+
   final String rootUri;
   final int _generation;
   final _children = <String, List<WorkspaceEntry>>{};
@@ -69,11 +117,17 @@ class _WorkspaceFileTree extends ChangeNotifier {
   List<WorkspaceEntry>? _rowsRoot;
   List<_FileTreeRow>? _rows;
   bool refreshing = false;
+  bool _rootLoadInFlight = false;
   bool _disposed = false;
-  StreamSubscription<FileSystemEvent>? _watch;
-  String? _watchRoot;
+  bool _watching = false;
+  int _watchEpoch = 0;
+  final Map<String, StreamSubscription<FileSystemEvent>> _watches = {};
+  final Set<String> _startingWatchKeys = {};
   Timer? _watchDebounce;
   final _pendingChangedDirs = <String>{};
+
+  static bool get _usePerDirectoryWatch =>
+      debugForcePerDirectoryFileWatch ?? Platform.isLinux;
 
   static String _normalizePath(String path) {
     final normalized = p.normalize(path);
@@ -82,57 +136,128 @@ class _WorkspaceFileTree extends ChangeNotifier {
         : normalized;
   }
 
-  /// Watches a local workspace root so created, deleted and renamed entries
-  /// appear without the manual Refresh button. Remote (SSH/Cloud) roots keep
-  /// the manual refresh because the client has no local file system view.
+  /// Watches a local workspace root (and each expanded directory on Linux,
+  /// where recursive watching is unsupported) so created, deleted and renamed
+  /// entries appear without the manual Refresh button. Remote (SSH/Cloud)
+  /// roots keep the manual refresh because the client has no local FS view.
   void ensureWatching(AgyController ctrl) {
-    if (_disposed || _watch != null || !isCurrent(ctrl)) return;
-    if (ctrl.activeRemote != null || ctrl.isCloudMode) return;
-    if (!rootUri.startsWith('file:')) return;
-    final String rootPath;
-    try {
-      rootPath = fileUriToPath(rootUri);
-    } catch (_) {
+    if (_disposed || !isCurrent(ctrl)) return;
+    if (ctrl.activeRemote != null ||
+        ctrl.isCloudMode ||
+        !rootUri.startsWith('file:')) {
+      stopWatching();
       return;
     }
-    if (rootPath.isEmpty || _watchRoot == rootPath) return;
-    _watchRoot = rootPath;
-    unawaited(_startWatching(ctrl, rootPath));
+    _watching = true;
+    _syncWatches(ctrl);
   }
 
-  Future<void> _startWatching(AgyController ctrl, String rootPath) async {
-    final dir = Directory(rootPath);
-    final exists = await dir.exists();
-    if (!exists || _disposed || _watch != null || _watchRoot != rootPath) {
+  void _syncWatches(AgyController ctrl) {
+    if (!_watching || _disposed || !isCurrent(ctrl)) return;
+    if (ctrl.activeRemote != null ||
+        ctrl.isCloudMode ||
+        !rootUri.startsWith('file:')) {
+      stopWatching();
       return;
     }
+    final desired = <String, String>{};
+    void addUri(String uri) {
+      if (!uri.startsWith('file:')) return;
+      final String dirPath;
+      try {
+        dirPath = fileUriToPath(uri);
+      } catch (_) {
+        return;
+      }
+      if (dirPath.isEmpty) return;
+      desired[_normalizePath(dirPath)] = dirPath;
+    }
+
+    addUri(rootUri);
+    if (_usePerDirectoryWatch) {
+      for (final uri in _expanded) {
+        addUri(uri);
+      }
+    }
+
+    for (final key in _watches.keys.toList()) {
+      if (!desired.containsKey(key)) {
+        unawaited(_watches.remove(key)?.cancel());
+      }
+    }
+    _startingWatchKeys.removeWhere((key) => !desired.containsKey(key));
+
+    final epoch = _watchEpoch;
+    final recursive = !_usePerDirectoryWatch;
+    for (final entry in desired.entries) {
+      if (_watches.containsKey(entry.key) ||
+          _startingWatchKeys.contains(entry.key)) {
+        continue;
+      }
+      _startingWatchKeys.add(entry.key);
+      unawaited(
+        _startWatchForPath(
+          ctrl,
+          key: entry.key,
+          dirPath: entry.value,
+          recursive: recursive,
+          epoch: epoch,
+        ),
+      );
+    }
+  }
+
+  Future<void> _startWatchForPath(
+    AgyController ctrl, {
+    required String key,
+    required String dirPath,
+    required bool recursive,
+    required int epoch,
+  }) async {
     try {
-      _watch = dir
-          .watch(recursive: !Platform.isLinux)
+      final dir = Directory(dirPath);
+      final exists = await dir.exists();
+      if (!exists ||
+          _disposed ||
+          !_watching ||
+          epoch != _watchEpoch ||
+          !_startingWatchKeys.contains(key) ||
+          _watches.containsKey(key) ||
+          !isCurrent(ctrl)) {
+        return;
+      }
+      _watches[key] = dir
+          .watch(recursive: recursive)
           .listen(
             (event) => _onFsEvent(ctrl, event),
             onError: (Object error, StackTrace stack) {
               reportCaughtError('WORKSPACE_TREE_WATCH', error, stack, 'DEBUG');
-              _stopWatching();
+              unawaited(_watches.remove(key)?.cancel());
             },
             cancelOnError: true,
           );
     } on FileSystemException catch (error, stack) {
       reportCaughtError('WORKSPACE_TREE_WATCH', error, stack, 'DEBUG');
+    } finally {
+      _startingWatchKeys.remove(key);
     }
   }
 
   void stopWatching() {
     _stopWatching();
-    _watchRoot = null;
   }
 
   void _stopWatching() {
+    _watching = false;
+    _watchEpoch++;
     _watchDebounce?.cancel();
     _watchDebounce = null;
     _pendingChangedDirs.clear();
-    unawaited(_watch?.cancel());
-    _watch = null;
+    _startingWatchKeys.clear();
+    for (final sub in _watches.values) {
+      unawaited(sub.cancel());
+    }
+    _watches.clear();
   }
 
   void _onFsEvent(AgyController ctrl, FileSystemEvent event) {
@@ -147,19 +272,39 @@ class _WorkspaceFileTree extends ChangeNotifier {
         _normalizePath(p.dirname(event.destination!)),
       );
     }
+    _schedulePendingFsChanges(ctrl, delay: const Duration(milliseconds: 400));
+  }
+
+  void _schedulePendingFsChanges(
+    AgyController ctrl, {
+    Duration delay = Duration.zero,
+  }) {
+    if (_disposed || _pendingChangedDirs.isEmpty) return;
     _watchDebounce?.cancel();
-    _watchDebounce = Timer(const Duration(milliseconds: 400), () {
+    _watchDebounce = Timer(delay, () {
       _watchDebounce = null;
       _applyFsChanges(ctrl);
     });
   }
 
   void _applyFsChanges(AgyController ctrl) {
+    if (_disposed || !isCurrent(ctrl)) {
+      _pendingChangedDirs.clear();
+      return;
+    }
+    if (refreshing) {
+      // Preserve pending changes until refresh() completes.
+      return;
+    }
     final changed = Set<String>.of(_pendingChangedDirs);
     _pendingChangedDirs.clear();
-    if (_disposed || !isCurrent(ctrl) || refreshing) return;
-    final loaded = <String>[rootUri, ..._children.keys];
-    for (final uri in loaded) {
+    final trackedUris = <String>{
+      rootUri,
+      ..._children.keys,
+      ..._expanded,
+      ..._requests.keys,
+    };
+    for (final uri in trackedUris) {
       final String path;
       try {
         path = _normalizePath(fileUriToPath(uri));
@@ -168,9 +313,32 @@ class _WorkspaceFileTree extends ChangeNotifier {
       }
       if (!changed.contains(path)) continue;
       if (uri == rootUri && ctrl.currentDirUri == rootUri) {
-        unawaited(ctrl.loadDirectory(rootUri));
-      } else if (_children.containsKey(uri)) {
-        unawaited(load(ctrl, uri, force: true));
+        if (isLoading(rootUri) || _rootLoadInFlight) {
+          _pendingChangedDirs.add(path);
+        } else {
+          unawaited(_reloadRoot(ctrl));
+        }
+      } else if (_children.containsKey(uri) ||
+          _expanded.contains(uri) ||
+          isLoading(uri)) {
+        if (isLoading(uri)) {
+          _pendingChangedDirs.add(path);
+        } else {
+          unawaited(load(ctrl, uri, force: true));
+        }
+      }
+    }
+  }
+
+  Future<void> _reloadRoot(AgyController ctrl) async {
+    if (_rootLoadInFlight || _disposed || !isCurrent(ctrl)) return;
+    _rootLoadInFlight = true;
+    try {
+      await ctrl.loadDirectory(rootUri);
+    } finally {
+      _rootLoadInFlight = false;
+      if (!_disposed && isCurrent(ctrl) && _pendingChangedDirs.isNotEmpty) {
+        _schedulePendingFsChanges(ctrl);
       }
     }
   }
@@ -185,6 +353,7 @@ class _WorkspaceFileTree extends ChangeNotifier {
   }
 
   void _evictAndDispose() {
+    _stopWatching();
     _clear();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_disposed) dispose();
@@ -300,6 +469,7 @@ class _WorkspaceFileTree extends ChangeNotifier {
       if (cached != null) _children[entry.uri] = cached;
       load(ctrl, entry.uri);
     }
+    _syncWatches(ctrl);
     rows(ctrl);
     notifyListeners();
   }
@@ -349,7 +519,12 @@ class _WorkspaceFileTree extends ChangeNotifier {
     } finally {
       if (_requests[directory] == request) {
         _requests.remove(directory);
-        if (isCurrent(ctrl)) notifyListeners();
+        if (isCurrent(ctrl)) {
+          notifyListeners();
+          if (_pendingChangedDirs.isNotEmpty) {
+            _schedulePendingFsChanges(ctrl);
+          }
+        }
       }
     }
   }
@@ -363,12 +538,18 @@ class _WorkspaceFileTree extends ChangeNotifier {
     _rows = null;
     _rowsRoot = null;
     refreshing = true;
+    _syncWatches(ctrl);
     notifyListeners();
     try {
       await ctrl.loadDirectory(rootUri);
     } finally {
       refreshing = false;
-      if (isCurrent(ctrl)) notifyListeners();
+      if (isCurrent(ctrl)) {
+        notifyListeners();
+        if (_pendingChangedDirs.isNotEmpty) {
+          _schedulePendingFsChanges(ctrl);
+        }
+      }
     }
   }
 }
@@ -419,10 +600,13 @@ class InspectorFilesTab extends StatelessWidget {
     final artifacts = _collectArtifacts();
 
     void focusQuickOpen() {
-      if (!state.showFilesSidebar || !state.showFilesSidebarNarrow) {
+      if (!state.showFilesSidebar ||
+          !state.showFilesSidebarNarrow ||
+          !state.filesWorkspaceExpanded) {
         state.updatePanel(() {
           state.showFilesSidebar = true;
           state.showFilesSidebarNarrow = true;
+          state.filesWorkspaceExpanded = true;
         });
       }
       if (state.workspaceGrepMode) {
@@ -467,7 +651,7 @@ class InspectorFilesTab extends StatelessWidget {
                 child: hasOpenedFile
                     ? _editorPaneBody(
                         context,
-                        showSidebarToggle: !wide || !state.showFilesSidebar,
+                        showSidebarToggle: true,
                         isWideLayout: wide,
                       )
                     : _emptyEditorCenter(

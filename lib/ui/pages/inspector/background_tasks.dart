@@ -43,8 +43,26 @@ class _InspectorBackgroundTasksTabState
   String? _stoppingTaskId;
   bool _stoppingAllTasks = false;
   int _readSeq = 0;
+  (AgyController, int, String?, String?)? _activeScope;
+  (AgyController, int, String?, String)? _inFlightKey;
+  bool _pendingFinalRead = false;
+  bool _selectedWasRunning = false;
   (String, double, Brightness, Color)? _parsedLogKey;
   List<List<TextSpan>> _parsedLogLines = const [];
+
+  (AgyController, int, String?, String?) _scopeForTaskId(String? taskId) => (
+    widget.controller,
+    widget.controller.serverContext,
+    widget.controller.activeCascadeId,
+    taskId,
+  );
+
+  (AgyController, int, String?, String) _inFlightKeyFor(String taskId) => (
+    widget.controller,
+    widget.controller.serverContext,
+    widget.controller.activeCascadeId,
+    taskId,
+  );
 
   @override
   void initState() {
@@ -52,6 +70,7 @@ class _InspectorBackgroundTasksTabState
     _selectedTaskId = widget.focusedTaskId;
     _scrollCtrl.addListener(_onScroll);
     widget.controller.conversationChanges.addListener(_onConversationChanged);
+    widget.controller.serverChanges.addListener(_onConversationChanged);
     _syncSelectionAndPoll();
   }
 
@@ -62,9 +81,11 @@ class _InspectorBackgroundTasksTabState
       oldWidget.controller.conversationChanges.removeListener(
         _onConversationChanged,
       );
+      oldWidget.controller.serverChanges.removeListener(_onConversationChanged);
       widget.controller.conversationChanges.addListener(_onConversationChanged);
+      widget.controller.serverChanges.addListener(_onConversationChanged);
       _selectedTaskId = widget.focusedTaskId;
-      _output = '';
+      _resetOutputForScopeChange();
       _syncSelectionAndPoll();
       return;
     }
@@ -72,7 +93,7 @@ class _InspectorBackgroundTasksTabState
         widget.focusedTaskId != null &&
         widget.focusedTaskId!.isNotEmpty) {
       _selectedTaskId = widget.focusedTaskId;
-      _output = '';
+      _resetOutputForScopeChange();
       _syncSelectionAndPoll();
     }
   }
@@ -82,9 +103,20 @@ class _InspectorBackgroundTasksTabState
     _pollTimer?.cancel();
     _pollTimer = null;
     widget.controller.conversationChanges.removeListener(_onConversationChanged);
+    widget.controller.serverChanges.removeListener(_onConversationChanged);
     _scrollCtrl.removeListener(_onScroll);
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _resetOutputForScopeChange() {
+    _readSeq++;
+    _inFlightKey = null;
+    _pendingFinalRead = false;
+    _selectedWasRunning = false;
+    _output = '';
+    _loading = false;
+    _showJumpToBottom = false;
   }
 
   void _onScroll() {
@@ -98,17 +130,48 @@ class _InspectorBackgroundTasksTabState
 
   void _onConversationChanged() {
     if (!mounted) return;
-    final prevId = _selectedTaskId;
+    final prevScope = _activeScope;
+    final conversationChanged =
+        prevScope == null ||
+        prevScope.$1 != widget.controller ||
+        prevScope.$2 != widget.controller.serverContext ||
+        prevScope.$3 != widget.controller.activeCascadeId;
+    if (conversationChanged) {
+      _selectedTaskId = widget.focusedTaskId;
+    }
     final selected = _resolveSelected(widget.controller.activeBackgroundTasks);
-    if (selected?.id != prevId) {
+    final nextScope = _scopeForTaskId(selected?.id);
+    if (nextScope != prevScope) {
       setState(() {
         _selectedTaskId = selected?.id;
-        _output = '';
+        _activeScope = nextScope;
+        _resetOutputForScopeChange();
+        _selectedWasRunning = selected?.isRunning ?? false;
       });
-    } else {
-      setState(() {});
+      _configurePollTimer(selected);
+      if (selected != null) {
+        unawaited(_fetchOutput(selected));
+      }
+      return;
     }
+
+    final transitionedToDone =
+        _selectedWasRunning && selected != null && !selected.isRunning;
+    _selectedWasRunning = selected?.isRunning ?? false;
+    setState(() {});
     _configurePollTimer(selected);
+    if (transitionedToDone) {
+      _triggerFinalTailRead(selected);
+    }
+  }
+
+  void _triggerFinalTailRead(BackgroundTaskItem task) {
+    final key = _inFlightKeyFor(task.id);
+    if (_inFlightKey == key) {
+      _pendingFinalRead = true;
+      return;
+    }
+    unawaited(_fetchOutput(task, silent: true));
   }
 
   BackgroundTaskItem? _resolveSelected(List<BackgroundTaskItem> tasks) {
@@ -129,6 +192,8 @@ class _InspectorBackgroundTasksTabState
     final tasks = widget.controller.activeBackgroundTasks;
     final selected = _resolveSelected(tasks);
     _selectedTaskId = selected?.id;
+    _activeScope = _scopeForTaskId(selected?.id);
+    _selectedWasRunning = selected?.isRunning ?? false;
     _configurePollTimer(selected);
     if (selected != null) {
       unawaited(_fetchOutput(selected));
@@ -149,9 +214,18 @@ class _InspectorBackgroundTasksTabState
         return;
       }
       final current = _resolveSelected(widget.controller.activeBackgroundTasks);
-      if (current == null || !current.isRunning) {
+      if (current == null) {
         _pollTimer?.cancel();
         _pollTimer = null;
+        return;
+      }
+      if (!current.isRunning) {
+        _pollTimer?.cancel();
+        _pollTimer = null;
+        if (_selectedWasRunning) {
+          _selectedWasRunning = false;
+          _triggerFinalTailRead(current);
+        }
         return;
       }
       unawaited(_fetchOutput(current, silent: true));
@@ -162,7 +236,12 @@ class _InspectorBackgroundTasksTabState
     BackgroundTaskItem task, {
     bool silent = false,
   }) async {
+    final key = _inFlightKeyFor(task.id);
+    if (_inFlightKey == key) {
+      return;
+    }
     final seq = ++_readSeq;
+    _inFlightKey = key;
     final wasNearBottom =
         !_scrollCtrl.hasClients ||
         (_scrollCtrl.position.maxScrollExtent - _scrollCtrl.position.pixels) <
@@ -170,17 +249,42 @@ class _InspectorBackgroundTasksTabState
     if (!silent && mounted) {
       setState(() => _loading = true);
     }
-    final next = await widget.controller.readBackgroundTaskOutput(task);
-    if (!mounted || seq != _readSeq || _selectedTaskId != task.id) return;
-    setState(() {
-      _output = next;
-      _loading = false;
-    });
-    if (wasNearBottom && _scrollCtrl.hasClients) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !_scrollCtrl.hasClients) return;
-        _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
+    try {
+      final next = await widget.controller.readBackgroundTaskOutput(task);
+      if (!mounted || seq != _readSeq || _scopeForTaskId(_selectedTaskId) != (
+        key.$1,
+        key.$2,
+        key.$3,
+        key.$4,
+      )) {
+        return;
+      }
+      setState(() {
+        _output = next;
+        _loading = false;
       });
+      if (wasNearBottom && _scrollCtrl.hasClients) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_scrollCtrl.hasClients) return;
+          _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
+        });
+      }
+    } finally {
+      if (_readSeq == seq && _inFlightKey == key) {
+        _inFlightKey = null;
+        if (_pendingFinalRead && mounted) {
+          _pendingFinalRead = false;
+          final current = _resolveSelected(
+            widget.controller.activeBackgroundTasks,
+          );
+          if (current != null &&
+              _inFlightKeyFor(current.id) == key &&
+              _scopeForTaskId(_selectedTaskId) ==
+                  (key.$1, key.$2, key.$3, key.$4)) {
+            unawaited(_fetchOutput(current, silent: true));
+          }
+        }
+      }
     }
   }
 
@@ -193,8 +297,9 @@ class _InspectorBackgroundTasksTabState
     }
     setState(() {
       _selectedTaskId = task.id;
-      _output = '';
-      _showJumpToBottom = false;
+      _activeScope = _scopeForTaskId(task.id);
+      _resetOutputForScopeChange();
+      _selectedWasRunning = task.isRunning;
       _showTaskListNarrow = false;
     });
     _configurePollTimer(task);

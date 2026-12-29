@@ -264,19 +264,23 @@ class BackgroundTaskItem {
 }
 
 /// Applies a sparse indexed proto update (`indices`, `items`, `totalLength`)
-/// into a dense list of items, matching Antigravity's `backgroundTasksUpdate`.
-List<T> applySparseIndexedList<T>({
-  required List<T> current,
+/// while preserving empty (`null`) slots so subsequent sparse updates land at
+/// their exact server positions even when they arrive out of index order.
+List<T?> applySparseIndexedSlots<T>({
+  required List<T?> current,
   required List<dynamic> incoming,
   List<dynamic>? indices,
   int? totalLength,
   required T? Function(dynamic raw) parse,
 }) {
   if (indices == null || indices.isEmpty) {
-    final full = <T>[];
+    final full = <T?>[];
     for (final raw in incoming) {
       final parsed = parse(raw);
       if (parsed != null) full.add(parsed);
+    }
+    if (totalLength != null && totalLength >= 0 && full.length > totalLength) {
+      full.removeRange(totalLength, full.length);
     }
     return full;
   }
@@ -302,5 +306,24 @@ List<T> applySparseIndexedList<T>({
   if (totalLength != null && totalLength >= 0 && next.length > totalLength) {
     next.removeRange(totalLength, next.length);
   }
-  return [for (final item in next) ?item];
+  return next;
 }
+
+/// Applies a sparse indexed proto update (`indices`, `items`, `totalLength`)
+/// into a dense list of items, matching Antigravity's `backgroundTasksUpdate`.
+List<T> applySparseIndexedList<T>({
+  required List<T> current,
+  required List<dynamic> incoming,
+  List<dynamic>? indices,
+  int? totalLength,
+  required T? Function(dynamic raw) parse,
+}) => [
+  for (final item in applySparseIndexedSlots<T>(
+    current: List<T?>.from(current),
+    incoming: incoming,
+    indices: indices,
+    totalLength: totalLength,
+    parse: parse,
+  ))
+    ?item,
+];

@@ -407,9 +407,25 @@ class ConversationState {
   }
   final Set<String> activeTrackedNotFullyIdleIds = {};
   final Set<String> seededSummaryStreamIds = {};
-  List<BackgroundTaskItem> activeBackgroundTasksRaw = const [];
+  List<BackgroundTaskItem?> activeBackgroundTaskSlots = const [];
   bool activeHasLiveBackgroundTasksUpdate = false;
-  List<BackgroundTaskItem> activeAccumulatedBackgroundTasks = const [];
+  List<BackgroundTaskItem?> activeAccumulatedBackgroundTaskSlots = const [];
+
+  List<BackgroundTaskItem> get activeBackgroundTasksRaw => [
+    for (final item in activeBackgroundTaskSlots) ?item,
+  ];
+  set activeBackgroundTasksRaw(List<BackgroundTaskItem> items) {
+    activeBackgroundTaskSlots = List<BackgroundTaskItem?>.from(items);
+  }
+
+  List<BackgroundTaskItem> get activeAccumulatedBackgroundTasks => [
+    for (final item in activeAccumulatedBackgroundTaskSlots) ?item,
+  ];
+  set activeAccumulatedBackgroundTasks(List<BackgroundTaskItem> items) {
+    activeAccumulatedBackgroundTaskSlots = List<BackgroundTaskItem?>.from(
+      items,
+    );
+  }
   bool activeOpenElsewhere = false;
   bool openElsewhereDismissed = false;
 
@@ -1456,9 +1472,9 @@ class ConversationState {
   }
 
   void clearActiveBackgroundTasks() {
-    activeBackgroundTasksRaw = const [];
+    activeBackgroundTaskSlots = const [];
     activeHasLiveBackgroundTasksUpdate = false;
-    activeAccumulatedBackgroundTasks = const [];
+    activeAccumulatedBackgroundTaskSlots = const [];
   }
 
   int get activeBackgroundTaskCount {

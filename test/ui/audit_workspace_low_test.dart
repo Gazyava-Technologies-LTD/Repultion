@@ -681,7 +681,7 @@ void main() {
   );
 
   testWidgets(
-    'WS-23: overview does not mark stale stable totals with ≥ and clears oversized flag on snapshot change',
+    'WS-23: overview invalidates stale totals on diff change until new stats complete and clears oversized flag on snapshot change',
     (tester) async {
       final ctrl = _TestWorkspaceController();
       addTearDown(ctrl.dispose);
@@ -721,15 +721,17 @@ void main() {
       ];
       ctrl.notifyListeners();
       await tester.pump();
-      // Fallback displays lastStableOverviewTotals WITHOUT ≥ prefix.
-      expect(find.text('+2'), findsOneWidget);
-      expect(find.text('-1'), findsOneWidget);
-      expect(find.text('≥+2'), findsNothing);
-      expect(find.text('≥-1'), findsNothing);
+      // Stale totals (+2 -1) must be invalidated; partial totals shown until ready.
+      expect(find.text('+2'), findsNothing);
+      expect(find.text('≥+0'), findsOneWidget);
+      expect(find.text('≥-0'), findsOneWidget);
       pendingDiff.complete(
         const ComputedDiff(rawRows: [], addedCount: 1, removedCount: 0),
       );
       await tester.pumpAndSettle();
+      expect(find.text('+1'), findsOneWidget);
+      expect(find.text('-0'), findsOneWidget);
+      expect(find.textContaining('≥'), findsNothing);
 
       // Oversized flag is cleared when the same URI shrinks below the limit.
       final huge = List.generate(60000, (i) => 'line_$i = $i').join('\n');

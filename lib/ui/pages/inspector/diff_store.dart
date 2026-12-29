@@ -34,7 +34,10 @@ class ReviewDiffStore {
   final Set<String> collapsedDiffUris = {};
   final Map<String, ReviewDiffSnapshot> acceptedDiffsByUri = {};
   GlobalKey<VirtualizedReviewDiffListState> reviewListKey = GlobalKey();
-  ({String? cascadeId, int added, int removed})? lastStableOverviewTotals;
+  ({String? cascadeId, int diffVersion, int added, int removed})?
+  lastStableOverviewTotals;
+  int _diffVersion = 0;
+  int get diffVersion => _diffVersion;
   final reviewImageCache = ReviewImageCache();
   final _diffJobs = <String, ReviewDiffCacheEntry>{};
   final _reviewDiffRequests = <String>{};
@@ -164,8 +167,19 @@ class ReviewDiffStore {
     final diffs = ctrl.activeDiffs;
     if (identical(diffs, _diffInputs)) return;
     final previousDiffs = _diffInputs;
+    final previousSnapshots = previousDiffs == null
+        ? null
+        : {for (final diff in previousDiffs) diff.uri: snapshotOf(diff)};
     _diffInputs = diffs;
     final snapshots = {for (final diff in diffs) diff.uri: snapshotOf(diff)};
+    final diffsChanged =
+        previousSnapshots == null ||
+        previousSnapshots.length != snapshots.length ||
+        snapshots.entries.any((e) => previousSnapshots[e.key] != e.value);
+    if (diffsChanged) {
+      _diffVersion++;
+      lastStableOverviewTotals = null;
+    }
     for (final uri in _diffCache.keys.toList()) {
       if (_diffCache[uri]!.snapshot != snapshots[uri]) _removeCachedDiff(uri);
     }
@@ -216,6 +230,7 @@ class ReviewDiffStore {
     _diffStatsJobs.clear();
     _oversizedStatsSnapshots.clear();
     lastStableOverviewTotals = null;
+    _diffVersion++;
     _addedLinesCache.clear();
     _clearVisibleDiffs();
     _diffJobs.clear();
@@ -317,10 +332,14 @@ class ReviewDiffStore {
 
   void _pumpDiffQueue() {
     if (!isMounted() || readController().isInTray || !showsDiffs()) return;
-    while (_runningDiffUris.length < _diffConcurrency) {
+    while (_runningDiffUris.length + _runningDiffStatsUris.length <
+        _diffConcurrency) {
       final next = _diffJobs.entries
           .where(
-            (job) => !job.value.started && !_runningDiffUris.contains(job.key),
+            (job) =>
+                !job.value.started &&
+                !_runningDiffUris.contains(job.key) &&
+                !_runningDiffStatsUris.contains(job.key),
           )
           .firstOrNull;
       if (next == null) return;
@@ -350,6 +369,9 @@ class ReviewDiffStore {
             entry.diff!.addedCount,
             entry.diff!.removedCount,
           );
+          if (_diffStatsJobs[uri] == entry.snapshot) {
+            _diffStatsJobs.remove(uri);
+          }
         }
         final overflow =
             !_asyncDiffsFitInCache || entry.bytes > _diffCacheMaxBytes;
@@ -360,6 +382,7 @@ class ReviewDiffStore {
       if (identical(_diffJobs[uri], entry)) _diffJobs.remove(uri);
       _runningDiffUris.remove(uri);
       _pumpDiffQueue();
+      _pumpDiffStatsQueue();
     }
   }
 
@@ -376,9 +399,12 @@ class ReviewDiffStore {
     _diffStatsCache[uri] = (snapshot: snapshot, added: added, removed: removed);
   }
 
-  /// Lightweight `(added, removed)` lookup for Overview that never evicts or
-  /// re-queues heavy `ComputedDiff` rows, eliminating random Review count jumps.
-  ({int added, int removed})? diffStatsOrScheduleAsync(FileDiffItem d) {
+  /// Lightweight `(added, removed)` lookup for Overview and Review that never
+  /// evicts or re-queues heavy `ComputedDiff` rows, eliminating stale counts.
+  ({int added, int removed})? diffStatsOrScheduleAsync(
+    FileDiffItem d, {
+    bool pump = true,
+  }) {
     if (readController().isInTray) return null;
     final snapshot = snapshotOf(d);
     final statsHit = _diffStatsCache[d.uri];
@@ -428,7 +454,7 @@ class ReviewDiffStore {
     if (_oversizedStatsSnapshots[d.uri] == snapshot) {
       return null;
     }
-    if (estimatedDiffBytes(d.uri, snapshot) > _visibleDiffMaxBytes * 2) {
+    if (estimatedDiffBytes(d.uri, snapshot) > _visibleDiffMaxBytes) {
       _oversizedStatsSnapshots[d.uri] = snapshot;
       return null;
     }
@@ -436,21 +462,31 @@ class ReviewDiffStore {
     if (_diffStatsJobs[d.uri] != snapshot &&
         !_runningDiffStatsUris.contains(d.uri)) {
       _diffStatsJobs[d.uri] = snapshot;
-      _pumpDiffStatsQueue();
     }
+    if (pump) _pumpDiffStatsQueue();
     return null;
   }
 
   bool isStatsOversized(String uri) =>
       _oversizedStatsSnapshots.containsKey(uri);
 
+  void pumpDiffStatsQueue() => _pumpDiffStatsQueue();
+
   void _pumpDiffStatsQueue() {
-    if (!isMounted() || readController().isInTray || !showsOverview()) {
+    if (!isMounted() ||
+        readController().isInTray ||
+        (!showsOverview() && !showsDiffs())) {
       return;
     }
-    while (_runningDiffStatsUris.length < _diffConcurrency) {
+    while (_runningDiffUris.length + _runningDiffStatsUris.length <
+        _diffConcurrency) {
       final next = _diffStatsJobs.entries
-          .where((job) => !_runningDiffStatsUris.contains(job.key))
+          .where(
+            (job) =>
+                !_runningDiffStatsUris.contains(job.key) &&
+                !_runningDiffUris.contains(job.key) &&
+                !_diffJobs.containsKey(job.key),
+          )
           .firstOrNull;
       if (next == null) return;
       _runningDiffStatsUris.add(next.key);
@@ -483,9 +519,10 @@ class ReviewDiffStore {
           counts != null) {
         _recordDiffStats(uri, snapshot, counts.added, counts.removed);
       }
+      _pumpDiffQueue();
       _pumpDiffStatsQueue();
-      // Batch UI rebuild until the stats batch finishes so the Overview counter
-      // transitions atomically without intermediate jumps.
+      // Batch UI rebuild until the stats batch finishes so the Overview/Review
+      // counter transitions atomically without intermediate jumps.
       if (isMounted() &&
           !readController().isInTray &&
           _diffStatsJobs.isEmpty &&

@@ -62,6 +62,7 @@ class InspectorReviewTab extends StatelessWidget {
       }
 
       final changed = state.diffs.scheduleVisible(wanted);
+      state.diffs.pumpDiffStatsQueue();
       if (changed) state.updatePanel(() {});
     });
     if (!fromScroll) {
@@ -233,7 +234,7 @@ class InspectorReviewTab extends StatelessWidget {
         reviewTotalAdded += cachedDiff.addedCount;
         reviewTotalRemoved += cachedDiff.removedCount;
       } else {
-        final counts = state.diffs.diffStatsOrScheduleAsync(d);
+        final counts = state.diffs.diffStatsOrScheduleAsync(d, pump: false);
         if (counts != null) {
           reviewTotalAdded += counts.added;
           reviewTotalRemoved += counts.removed;
@@ -247,15 +248,18 @@ class InspectorReviewTab extends StatelessWidget {
       }
     }
     final activeId = ctrl.activeCascadeId;
+    final diffVersion = state.diffs.diffVersion;
     final fullUnfiltered = state.diffs.selectedTurnStepIndex == null;
     final usedStableFallback =
         fullUnfiltered &&
         !allStatsReady &&
         !hasOversizedDiff &&
-        state.diffs.lastStableOverviewTotals?.cascadeId == activeId;
+        state.diffs.lastStableOverviewTotals?.cascadeId == activeId &&
+        state.diffs.lastStableOverviewTotals?.diffVersion == diffVersion;
     if (fullUnfiltered && allStatsReady) {
       state.diffs.lastStableOverviewTotals = (
         cascadeId: activeId,
+        diffVersion: diffVersion,
         added: reviewTotalAdded,
         removed: reviewTotalRemoved,
       );

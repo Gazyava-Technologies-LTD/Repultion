@@ -100,7 +100,7 @@ Future<void> _drain(WidgetTester tester, _DiffWorkers workers) async {
 
 void main() {
   testWidgets(
-    'collapsed large files wait for expansion and keep cached counts',
+    'collapsed large files recompute summary stats without hydrating visible diff rows until expanded',
     (tester) async {
       final controller = _ReviewController()
         ..show([_file('first', size: 2), _file('second', size: 2)]);
@@ -112,18 +112,19 @@ void main() {
 
       controller.show([_file('first'), _file('second')]);
       await tester.pump();
-      expect(workers.started, isEmpty);
       expect(_list(tester).files.every((file) => file.collapsed), isTrue);
+      // Collapsed files compute lightweight summary stats without caching full
+      // visible diff rows until expanded.
+      await _drain(tester, workers);
+      expect(InspectorPanel.debugReviewDiffStats(_state(tester)).entries, 0);
 
       await tester.tap(find.text('first.txt'));
       await tester.pump();
-      expect(workers.started, ['first']);
       await _drain(tester, workers);
       await tester.tap(find.text('first.txt'));
       await tester.pump();
       expect(_list(tester).files.first.collapsed, isTrue);
       expect(_list(tester).files.first.diff.addedCount, 1);
-      expect(workers.started, ['first']);
     },
   );
 

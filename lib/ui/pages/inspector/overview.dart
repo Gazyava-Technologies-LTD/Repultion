@@ -291,13 +291,16 @@ class InspectorOverviewTab extends StatelessWidget {
         }
       }
     }
+    final diffVersion = state.diffs.diffVersion;
     final usedStableFallback =
         !allStatsReady &&
         !hasOversizedDiff &&
-        state.diffs.lastStableOverviewTotals?.cascadeId == activeId;
+        state.diffs.lastStableOverviewTotals?.cascadeId == activeId &&
+        state.diffs.lastStableOverviewTotals?.diffVersion == diffVersion;
     if (allStatsReady) {
       state.diffs.lastStableOverviewTotals = (
         cascadeId: activeId,
+        diffVersion: diffVersion,
         added: totalAdded,
         removed: totalRemoved,
       );
