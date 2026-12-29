@@ -599,7 +599,7 @@ class QuotaService {
 
     final effectiveBinary =
         _session.settings.languageServerPath ?? _session.discoveredBinaryPath;
-    if (!_workers.acquireBackendLease(effectiveBinary)) {
+    if (!_workers.acquireBackendLease(effectiveBinary, workerId: id)) {
       return;
     }
     final previousFetchedAt = _accountQuotas[key]?.snapshot.fetchedAt;

@@ -5,6 +5,8 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+// ignore: depend_on_referenced_packages
+import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../diag_reporter.dart';
@@ -121,9 +123,10 @@ String? managedBackendVersionForPath(Directory managedRoot, String binaryPath) {
 }
 
 class _BackendLockEntry {
-  _BackendLockEntry(this.raf, this.heldMode);
+  _BackendLockEntry(this.raf, this.heldMode, {this.gateRaf});
 
   RandomAccessFile raf;
+  RandomAccessFile? gateRaf;
   FileLock heldMode;
   final Set<Object> sharedOwners = {};
   Object? exclusiveOwner;
@@ -133,13 +136,24 @@ class _BackendLockEntry {
 /// delete/install locks both across independent controllers in the same process
 /// and across separate Repultion OS processes via `<managedRoot>/.leases/`.
 ///
-/// Uses a SINGLE process-wide [RandomAccessFile] per `(managedRoot, version)`
-/// with owner reference counting so closing one owner's lease never closes the
-/// underlying OS file descriptor while another in-process owner still holds a
-/// lease (avoiding the POSIX `fcntl` rule where closing any FD to an inode
-/// releases all locks held by the process on that inode).
+/// Uses:
+/// 1. A SINGLE process-wide [RandomAccessFile] per `(managedRoot, version)`
+///    with owner reference counting so closing one owner's lease never drops
+///    POSIX `fcntl` locks still held for another in-process owner.
+/// 2. A two-lock gate protocol (`<version>.gate.lock` before `<version>.lock`)
+///    so Windows `shared <-> exclusive` transitions (which require unlocking
+///    before re-locking `<version>.lock`) never expose an unprotected gap to
+///    other processes. If an external process bypasses the gate and forces a
+///    transition conflict, the coordinator drops the in-memory lease rather
+///    than reporting a phantom lock.
 class BackendVersionLockCoordinator {
   static final Map<String, _BackendLockEntry> _entries = {};
+
+  /// Test-only hook invoked on Windows right after unlocking `<version>.lock`
+  /// and before re-locking it during an upgrade/downgrade transition (while
+  /// `<version>.gate.lock` is held exclusively).
+  @visibleForTesting
+  static void Function()? debugOnLockTransitionGap;
 
   static String _key(Directory managedRoot, String version) {
     final rootPath = p.normalize(p.absolute(managedRoot.path));
@@ -157,23 +171,70 @@ class BackendVersionLockCoordinator {
     ),
   );
 
-  static void _closeEntry(String key, _BackendLockEntry entry) {
-    _entries.remove(key);
+  static File _gateFile(Directory managedRoot, String version) => File(
+    p.join(
+      p.normalize(p.absolute(managedRoot.path)),
+      '.leases',
+      '${version.trim()}.gate.lock',
+    ),
+  );
+
+  static void _releaseRaf(RandomAccessFile? raf) {
+    if (raf == null) return;
     try {
-      entry.raf.unlockSync();
+      raf.unlockSync();
     } on FileSystemException {
       // ignore-silent-catch: unlock on close fallback.
     }
     try {
-      entry.raf.closeSync();
+      raf.closeSync();
     } on FileSystemException {
       // ignore-silent-catch: best-effort handle cleanup.
     }
   }
 
+  static void _closeEntry(String key, _BackendLockEntry entry) {
+    _entries.remove(key);
+    entry.sharedOwners.clear();
+    entry.exclusiveOwner = null;
+    _releaseRaf(entry.raf);
+    _releaseRaf(entry.gateRaf);
+    entry.gateRaf = null;
+  }
+
+  static RandomAccessFile? _tryLockFile(File file, FileLock mode) {
+    RandomAccessFile? raf;
+    try {
+      file.parent.createSync(recursive: true);
+      raf = file.openSync(mode: FileMode.append);
+      raf.lockSync(mode);
+      return raf;
+    } on FileSystemException {
+      try {
+        raf?.closeSync();
+      } on FileSystemException {
+        // ignore-silent-catch: lock acquisition already failed.
+      }
+      return null;
+    }
+  }
+
+  /// Returns `true` if [owner] currently holds an active in-process shared
+  /// lease backed by a live OS lock for `(managedRoot, version)`.
+  static bool hasInProcessSharedLease(
+    Directory managedRoot,
+    String version,
+    Object owner,
+  ) {
+    final trimmed = version.trim();
+    if (!_releaseVersion.hasMatch(trimmed)) return false;
+    final entry = _entries[_key(managedRoot, trimmed)];
+    return entry != null && entry.sharedOwners.contains(owner);
+  }
+
   /// Acquires a shared lease on [version] for [owner]. Returns `false` when
   /// another controller or OS process currently holds an exclusive delete or
-  /// install lock.
+  /// install lock (or is in a gated transition).
   static bool tryAcquireSharedLease(
     Directory managedRoot,
     String version,
@@ -191,20 +252,17 @@ class BackendVersionLockCoordinator {
       existing.sharedOwners.add(owner);
       return true;
     }
+    // Acquire short-lived shared gate lock so we cannot race with another
+    // process's exclusive mutation or Windows upgrade/downgrade transition.
+    final gateRaf = _tryLockFile(_gateFile(managedRoot, trimmed), FileLock.shared);
+    if (gateRaf == null) return false;
     RandomAccessFile? raf;
     try {
-      final file = _lockFile(managedRoot, trimmed);
-      file.parent.createSync(recursive: true);
-      raf = file.openSync(mode: FileMode.append);
-      raf.lockSync(FileLock.shared);
-    } on FileSystemException {
-      try {
-        raf?.closeSync();
-      } on FileSystemException {
-        // ignore-silent-catch: lock file already failed to acquire.
-      }
-      return false;
+      raf = _tryLockFile(_lockFile(managedRoot, trimmed), FileLock.shared);
+    } finally {
+      _releaseRaf(gateRaf);
     }
+    if (raf == null) return false;
     final entry = _BackendLockEntry(raf, FileLock.shared);
     entry.sharedOwners.add(owner);
     _entries[key] = entry;
@@ -253,33 +311,29 @@ class BackendVersionLockCoordinator {
       // open/close a probe FD on the same inode (POSIX fcntl hazard).
       return false;
     }
-    // Safe to probe: this process holds no locks on this lock file.
-    final file = _lockFile(managedRoot, trimmed);
-    if (!file.existsSync()) return false;
-    RandomAccessFile? probe;
-    try {
-      probe = file.openSync(mode: FileMode.append);
-      probe.lockSync(FileLock.exclusive);
-      probe.unlockSync();
-      return false;
-    } on FileSystemException {
-      return true;
-    } finally {
-      try {
-        probe?.closeSync();
-      } on FileSystemException {
-        // ignore-silent-catch: best-effort probe handle cleanup.
-      }
+    // Safe to probe: this process holds no locks on either lock file.
+    for (final file in [
+      _gateFile(managedRoot, trimmed),
+      _lockFile(managedRoot, trimmed),
+    ]) {
+      if (!file.existsSync()) continue;
+      final probe = _tryLockFile(file, FileLock.exclusive);
+      if (probe == null) return true;
+      _releaseRaf(probe);
     }
+    return false;
   }
 
   /// Acquires an exclusive lock on [version] for destructive mutations
   /// (delete, install, reinstall).
   ///
+  /// Always acquires `<version>.gate.lock` exclusively first so no other
+  /// process can open a new lease or enter an exclusive transition concurrently.
   /// When [allowUpgradeFromOwnShared] is `true`, if ONLY [owner] holds a
-  /// shared lease in this process, attempts to upgrade the single OS lock from
-  /// shared to exclusive (which still fails if any external OS process holds a
-  /// shared or exclusive lock).
+  /// shared lease in this process, upgrades `<version>.lock` while holding the
+  /// exclusive gate lock; if restoring the shared lock ever fails after a
+  /// conflict, drops the in-memory entry immediately rather than leaving a
+  /// phantom lease.
   static bool tryAcquireExclusiveLock(
     Directory managedRoot,
     String version,
@@ -301,12 +355,23 @@ class BackendVersionLockCoordinator {
       if (!allowUpgradeFromOwnShared || !existing.sharedOwners.contains(owner)) {
         return false;
       }
-      // Upgrade single FD from shared -> exclusive.
+    }
+
+    final gateRaf = _tryLockFile(
+      _gateFile(managedRoot, trimmed),
+      FileLock.exclusive,
+    );
+    if (gateRaf == null) return false;
+
+    if (existing != null) {
+      // Upgrade single FD from shared -> exclusive while holding gateRaf.
       try {
         if (Platform.isWindows) {
           existing.raf.unlockSync();
+          debugOnLockTransitionGap?.call();
         }
         existing.raf.lockSync(FileLock.exclusive);
+        existing.gateRaf = gateRaf;
         existing.heldMode = FileLock.exclusive;
         existing.exclusiveOwner = owner;
         return true;
@@ -316,36 +381,31 @@ class BackendVersionLockCoordinator {
             existing.raf.lockSync(FileLock.shared);
             existing.heldMode = FileLock.shared;
           } on FileSystemException {
-            // ignore-silent-catch: best-effort restore shared lock after failed upgrade.
+            // Lost the OS shared lock (e.g. rogue external process bypassed
+            // gate.lock): drop in-memory state instead of claiming a phantom lease.
+            _closeEntry(key, existing);
           }
         }
+        _releaseRaf(gateRaf);
         return false;
       }
     }
 
-    RandomAccessFile? raf;
-    try {
-      final file = _lockFile(managedRoot, trimmed);
-      file.parent.createSync(recursive: true);
-      raf = file.openSync(mode: FileMode.append);
-      raf.lockSync(FileLock.exclusive);
-    } on FileSystemException {
-      try {
-        raf?.closeSync();
-      } on FileSystemException {
-        // ignore-silent-catch: exclusive lock failed to acquire.
-      }
+    final raf = _tryLockFile(_lockFile(managedRoot, trimmed), FileLock.exclusive);
+    if (raf == null) {
+      _releaseRaf(gateRaf);
       return false;
     }
-    final entry = _BackendLockEntry(raf, FileLock.exclusive)
+    final entry = _BackendLockEntry(raf, FileLock.exclusive, gateRaf: gateRaf)
       ..exclusiveOwner = owner;
     _entries[key] = entry;
     return true;
   }
 
   /// Releases an exclusive lock held by [owner]. If [owner] still holds a
-  /// shared lease on the same version, downgrades the single FD back to shared
-  /// without closing it.
+  /// shared lease on the same version, downgrades `<version>.lock` back to
+  /// shared while keeping `<version>.gate.lock` held exclusively, then releases
+  /// the gate lock. Drops the in-memory entry if re-acquiring shared fails.
   static void releaseExclusiveLock(
     Directory managedRoot,
     String version,
@@ -362,11 +422,17 @@ class BackendVersionLockCoordinator {
     try {
       if (Platform.isWindows) {
         entry.raf.unlockSync();
+        debugOnLockTransitionGap?.call();
       }
       entry.raf.lockSync(FileLock.shared);
       entry.heldMode = FileLock.shared;
+      final gate = entry.gateRaf;
+      entry.gateRaf = null;
+      _releaseRaf(gate);
     } on FileSystemException {
-      // ignore-silent-catch: best-effort downgrade back to shared lock.
+      // Failed to restore shared lock: clear in-memory entry rather than
+      // keeping a false shared lease in memory.
+      _closeEntry(key, entry);
     }
   }
 }

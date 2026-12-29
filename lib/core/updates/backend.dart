@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:path/path.dart' as p;
+
 import '../agy_ffi.dart';
 import '../diag_reporter.dart';
 import '../models.dart';
@@ -111,6 +113,10 @@ class BackendUpdates {
   final Map<int, String> _pendingSwitchPaths = {};
   final Object _leaseOwner = Object();
   final Map<String, ({Directory root, String version})> _heldLeases = {};
+  final Map<String, ({Directory root, String version, String binaryPath})>
+  _primaryPinnedLeases = {};
+  final Map<String, ({Directory root, String version, String binaryPath})>
+  _workerPinnedLeases = {};
   ({Directory root, String version})? _heldExclusiveLock;
   bool _applyingBackendUpdate = false;
   String? _installingBackendVersion;
@@ -118,43 +124,140 @@ class BackendUpdates {
   String? _deletingBackendPath;
   bool _deletingUnusedBackends = false;
 
+  static String _leaseMapKey(Directory root, String version) {
+    final normalized = p.normalize(p.absolute(root.path));
+    final canonRoot = Platform.isWindows || Platform.isMacOS
+        ? normalized.toLowerCase()
+        : normalized;
+    return '$canonRoot\x00${version.trim()}';
+  }
+
+  void _pruneLostLeases() {
+    for (final key in _heldLeases.keys.toList()) {
+      final held = _heldLeases[key]!;
+      if (!BackendVersionLockCoordinator.hasInProcessSharedLease(
+        held.root,
+        held.version,
+        _leaseOwner,
+      )) {
+        _heldLeases.remove(key);
+      }
+    }
+  }
+
   /// Ensures this controller holds a shared lease before starting, restarting,
   /// or switching to a managed backend binary. Returns `false` and records
   /// `_session.lastError` if another window or process holds an exclusive
   /// delete/install lock on that version.
-  bool acquireLeaseForBinaryPath(String? binaryPath) {
+  ///
+  /// When [workerId] or [pinPrimary] is set, pins the exact `(root, version)`
+  /// so subsequent primary switches or `managedBackendsDir` changes keep the
+  /// lease held until that live process stops or native shutdown completes.
+  bool acquireLeaseForBinaryPath(
+    String? binaryPath, {
+    String? workerId,
+    bool pinPrimary = false,
+  }) {
     if (_session.disposed) return false;
+    _pruneLostLeases();
     final trimmed = binaryPath?.trim() ?? '';
     if (trimmed.isEmpty) return true;
     final root = _managedRoot;
     final ver = managedBackendVersionForPath(root, trimmed);
     if (ver == null) return true;
-    final leaseKey = '${root.path}\x00$ver';
-    if (_heldLeases.containsKey(leaseKey)) return true;
-    if (!BackendVersionLockCoordinator.tryAcquireSharedLease(
-      root,
-      ver,
-      _leaseOwner,
-    )) {
-      _session.lastError =
-          'Cannot use language_server v$ver while another window is deleting or updating it.';
-      return false;
+    final leaseKey = _leaseMapKey(root, ver);
+    if (!_heldLeases.containsKey(leaseKey)) {
+      if (!BackendVersionLockCoordinator.tryAcquireSharedLease(
+        root,
+        ver,
+        _leaseOwner,
+      )) {
+        _session.lastError =
+            'Cannot use language_server v$ver while another window is deleting or updating it.';
+        return false;
+      }
+      _heldLeases[leaseKey] = (root: root, version: ver);
     }
-    _heldLeases[leaseKey] = (root: root, version: ver);
+    if (workerId != null && workerId.trim().isNotEmpty) {
+      _workerPinnedLeases[workerId.trim()] = (
+        root: root,
+        version: ver,
+        binaryPath: trimmed,
+      );
+    }
+    if (pinPrimary) {
+      _primaryPinnedLeases[leaseKey] = (
+        root: root,
+        version: ver,
+        binaryPath: trimmed,
+      );
+    }
     return true;
+  }
+
+  /// Releases the pinned lease for a stopped pool worker [profileId] and
+  /// reconciles held leases.
+  void releaseWorkerLease(String profileId) {
+    if (_workerPinnedLeases.remove(profileId.trim()) != null &&
+        !_session.disposed) {
+      syncHeldVersionLeases();
+    }
+  }
+
+  /// Reconciles primary-server pinned leases when native status confirms the
+  /// primary server stopped or switched to a different binary path.
+  void onPrimaryServerStatus(ServerStatus status) {
+    if (_session.disposed) return;
+    if (!status.isRunning && !status.isStarting) {
+      if (_primaryPinnedLeases.isNotEmpty) {
+        _primaryPinnedLeases.clear();
+        syncHeldVersionLeases();
+      }
+      return;
+    }
+    final livePath = status.binaryPath?.trim() ?? '';
+    if (status.isRunning && livePath.isNotEmpty) {
+      final before = _primaryPinnedLeases.length;
+      _primaryPinnedLeases.removeWhere(
+        (_, entry) => !sameBackendPath(entry.binaryPath, livePath),
+      );
+      if (_primaryPinnedLeases.length != before) {
+        syncHeldVersionLeases();
+      }
+    }
   }
 
   bool syncHeldVersionLeases() {
     if (_session.disposed) return false;
+    _pruneLostLeases();
     final root = _managedRoot;
-    final desiredVersions = <String>{};
-    void addPath(String? candidate) {
-      if (candidate == null || candidate.trim().isEmpty) return;
-      final ver = managedBackendVersionForPath(root, candidate);
-      if (ver != null) desiredVersions.add(ver);
+    final desired = <String, ({Directory root, String version})>{};
+    void addLease(Directory targetRoot, String version) {
+      final trimmed = version.trim();
+      if (trimmed.isEmpty) return;
+      desired[_leaseMapKey(targetRoot, trimmed)] = (
+        root: targetRoot,
+        version: trimmed,
+      );
     }
 
-    addPath(_readActiveBackendBinaryPath());
+    void addPath(String? candidate, {bool pinIfPrimaryLive = false}) {
+      if (candidate == null || candidate.trim().isEmpty) return;
+      final ver = managedBackendVersionForPath(root, candidate);
+      if (ver == null) return;
+      addLease(root, ver);
+      if (pinIfPrimaryLive &&
+          (_session.serverStatus.isRunning ||
+              _session.serverStatus.isStarting)) {
+        _primaryPinnedLeases[_leaseMapKey(root, ver)] = (
+          root: root,
+          version: ver,
+          binaryPath: candidate.trim(),
+        );
+      }
+    }
+
+    addPath(_readActiveBackendBinaryPath(), pinIfPrimaryLive: true);
     addPath(_session.settings.languageServerPath);
     addPath(switchingBackendPath);
     for (final path in _pendingSwitchPaths.values) {
@@ -168,14 +271,20 @@ class BackendUpdates {
             b.version.isNotEmpty &&
             compareSemver(b.version, currentVer) == 0,
       );
-      if (hasManagedCurrent) desiredVersions.add(currentVer);
+      if (hasManagedCurrent) addLease(root, currentVer);
+    }
+    // Always preserve leases pinned by live primary servers and pool workers,
+    // even across primary version switches and managedBackendsDir changes.
+    for (final entry in _primaryPinnedLeases.values) {
+      addLease(entry.root, entry.version);
+    }
+    for (final entry in _workerPinnedLeases.values) {
+      addLease(entry.root, entry.version);
     }
 
     for (final key in _heldLeases.keys.toList()) {
-      final held = _heldLeases[key]!;
-      if (!desiredVersions.contains(held.version) ||
-          !sameBackendPath(held.root.path, root.path)) {
-        _heldLeases.remove(key);
+      if (!desired.containsKey(key)) {
+        final held = _heldLeases.remove(key)!;
         BackendVersionLockCoordinator.releaseSharedLease(
           held.root,
           held.version,
@@ -185,15 +294,14 @@ class BackendUpdates {
     }
 
     var allAcquired = true;
-    for (final ver in desiredVersions) {
-      final leaseKey = '${root.path}\x00$ver';
-      if (_heldLeases.containsKey(leaseKey)) continue;
+    for (final entry in desired.entries) {
+      if (_heldLeases.containsKey(entry.key)) continue;
       if (BackendVersionLockCoordinator.tryAcquireSharedLease(
-        root,
-        ver,
+        entry.value.root,
+        entry.value.version,
         _leaseOwner,
       )) {
-        _heldLeases[leaseKey] = (root: root, version: ver);
+        _heldLeases[entry.key] = entry.value;
       } else {
         allAcquired = false;
       }
@@ -202,6 +310,8 @@ class BackendUpdates {
   }
 
   void dispose() {
+    _primaryPinnedLeases.clear();
+    _workerPinnedLeases.clear();
     final exclusive = _heldExclusiveLock;
     if (exclusive != null) {
       _heldExclusiveLock = null;
@@ -566,6 +676,13 @@ class BackendUpdates {
         compareSemver(installed.version, currentVer) == 0) {
       return false;
     }
+    final leaseKey = _leaseMapKey(_managedRoot, installed.version);
+    if (_primaryPinnedLeases.containsKey(leaseKey) ||
+        _workerPinnedLeases.values.any(
+          (w) => _leaseMapKey(w.root, w.version) == leaseKey,
+        )) {
+      return false;
+    }
     if (BackendVersionLockCoordinator.isLeasedByAnother(
       _managedRoot,
       installed.version,
@@ -880,6 +997,7 @@ class BackendUpdates {
           _leaseOwner,
           allowUpgradeFromOwnShared: reinstallPath != null,
         )) {
+      _pruneLostLeases();
       _session.lastError =
           'Cannot ${reinstallPath == null ? 'install' : 'reinstall'} v${release.version}: version is currently in use or locked by another window.';
       _notify({ChangeSlice.server});
@@ -903,6 +1021,7 @@ class BackendUpdates {
         release.version,
         _leaseOwner,
       );
+      _pruneLostLeases();
     }
 
     try {

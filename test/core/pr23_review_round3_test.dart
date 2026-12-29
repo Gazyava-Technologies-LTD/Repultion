@@ -53,6 +53,9 @@ class _Round3Controller extends HermeticTestController {
     List<InstalledBackendVersion> installed,
   ) => backendUpdates.applyLocalBackends(currentVersion, installed);
 
+  void notifyPrimaryServerStatus(ServerStatus status) =>
+      backendUpdates.onPrimaryServerStatus(status);
+
   void setServerModels(List<ModelOption> models) {
     accountController.models = models;
     notifyListeners();
@@ -353,50 +356,146 @@ Widget _wrap(Widget child, {double width = 520, double height = 640}) =>
       ),
     );
 
-/// Spawns a real child Dart OS process to acquire a shared or exclusive OS
-/// lock on [lockFilePath], emitting `LOCKED` or `BUSY` on stdout and holding
-/// the lock until stdin closes or receives `RELEASE\n`.
-Future<({Process proc, String status, Future<void> Function() release})>
-_spawnLockHelper(File helperScript, String lockFilePath, String mode) async {
-  final proc = await Process.start(_findDartExecutable(), [
-    helperScript.path,
-    lockFilePath,
-    mode,
-  ]);
-  final lineCompleter = Completer<String>();
-  final stderrBuf = StringBuffer();
-  proc.stderr.transform(utf8.decoder).listen(stderrBuf.write);
-  final sub = proc.stdout
-      .transform(utf8.decoder)
-      .transform(const LineSplitter())
-      .listen((line) {
-        if (!lineCompleter.isCompleted && line.trim().isNotEmpty) {
-          lineCompleter.complete(line.trim());
-        }
-      });
-  final status = await lineCompleter.future.timeout(
-    const Duration(seconds: 15),
-    onTimeout: () => throw TimeoutException(
-      'Lock helper timed out (stderr: $stderrBuf)',
-    ),
-  );
-  Future<void> release() async {
+/// Persistent child Dart OS process that holds/probes OS file locks on
+/// demand via line-based stdin/stdout commands (`HOLD <mode> <path>`,
+/// `PROBE <mode> <path>`, `RELEASE <path>`, `QUIT`), avoiding repeated cold
+/// Dart VM startups on loaded CI runners while still exercising real cross-OS-
+/// process file locking.
+class _OsLockPeer {
+  _OsLockPeer._(this._proc, this._lines, this._stderrBuf);
+
+  final Process _proc;
+  final StreamIterator<String> _lines;
+  final StringBuffer _stderrBuf;
+  bool _closed = false;
+
+  static Future<_OsLockPeer> start(Directory tmpDir) async {
+    final script = File(p.join(tmpDir.path, 'os_lock_peer.dart'))
+      ..writeAsStringSync('''
+import 'dart:convert';
+import 'dart:io';
+
+Future<void> main() async {
+  final held = <String, RandomAccessFile>{};
+  void releasePath(String path) {
+    final raf = held.remove(path);
+    if (raf == null) return;
     try {
-      proc.stdin.writeln('RELEASE');
-      await proc.stdin.flush();
-      await proc.stdin.close();
+      raf.unlockSync();
     } catch (_) {}
-    await proc.exitCode.timeout(
+    try {
+      raf.closeSync();
+    } catch (_) {}
+  }
+
+  await for (final raw in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
+    final line = raw.trim();
+    if (line.isEmpty) continue;
+    final parts = line.split('\t');
+    final cmd = parts[0];
+    if (cmd == 'QUIT') {
+      for (final key in held.keys.toList()) {
+        releasePath(key);
+      }
+      stdout.writeln('BYE');
+      await stdout.flush();
+      break;
+    }
+    if (cmd == 'RELEASE' && parts.length >= 2) {
+      releasePath(parts[1]);
+      stdout.writeln('RELEASED');
+      await stdout.flush();
+      continue;
+    }
+    if ((cmd == 'HOLD' || cmd == 'PROBE') && parts.length >= 3) {
+      final mode = parts[1] == 'exclusive' ? FileLock.exclusive : FileLock.shared;
+      final path = parts[2];
+      final file = File(path);
+      file.parent.createSync(recursive: true);
+      RandomAccessFile? raf;
+      try {
+        raf = file.openSync(mode: FileMode.append);
+        raf.lockSync(mode);
+      } on FileSystemException {
+        try {
+          raf?.closeSync();
+        } catch (_) {}
+        stdout.writeln('BUSY');
+        await stdout.flush();
+        continue;
+      }
+      if (cmd == 'PROBE') {
+        try {
+          raf.unlockSync();
+        } catch (_) {}
+        try {
+          raf.closeSync();
+        } catch (_) {}
+      } else {
+        releasePath(path);
+        held[path] = raf;
+      }
+      stdout.writeln('LOCKED');
+      await stdout.flush();
+      continue;
+    }
+    stdout.writeln('ERR');
+    await stdout.flush();
+  }
+}
+''');
+    final proc = await Process.start(_findDartExecutable(), [script.path]);
+    final stderrBuf = StringBuffer();
+    proc.stderr.transform(utf8.decoder).listen(stderrBuf.write);
+    final lines = StreamIterator<String>(
+      proc.stdout.transform(utf8.decoder).transform(const LineSplitter()),
+    );
+    return _OsLockPeer._(proc, lines, stderrBuf);
+  }
+
+  Future<String> _send(String command) async {
+    _proc.stdin.writeln(command);
+    await _proc.stdin.flush();
+    final hasNext = await _lines.moveNext().timeout(
+      const Duration(seconds: 20),
+      onTimeout: () => throw TimeoutException(
+        'OS lock peer timed out on "$command" (stderr: $_stderrBuf)',
+      ),
+    );
+    if (!hasNext) {
+      throw StateError('OS lock peer closed unexpectedly (stderr: $_stderrBuf)');
+    }
+    return _lines.current.trim();
+  }
+
+  Future<String> hold(String lockFilePath, String mode) =>
+      _send('HOLD\t$mode\t$lockFilePath');
+
+  Future<String> probe(String lockFilePath, String mode) =>
+      _send('PROBE\t$mode\t$lockFilePath');
+
+  Future<void> release(String lockFilePath) async {
+    if (_closed) return;
+    await _send('RELEASE\t$lockFilePath');
+  }
+
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    try {
+      _proc.stdin.writeln('QUIT');
+      await _proc.stdin.flush();
+      await _proc.stdin.close();
+    } catch (_) {}
+    await _proc.exitCode.timeout(
       const Duration(seconds: 5),
       onTimeout: () {
-        proc.kill();
+        _proc.kill();
         return -1;
       },
     );
-    await sub.cancel();
+    await _lines.cancel();
   }
-
-  return (proc: proc, status: status, release: release);
 }
 
 void main() {
@@ -473,6 +572,7 @@ void main() {
 
     test(
       '2a. Real 2-OS-process backend lock coordination: shared lease, POSIX single-FD refcount, and exclusive lock blocking start/worker/install',
+      timeout: const Timeout(Duration(seconds: 90)),
       () async {
         final tmp = Directory.systemTemp.createTempSync('agy_os_locks_');
         addTearDown(() {
@@ -491,36 +591,8 @@ void main() {
           ..createSync(recursive: true)
           ..writeAsStringSync('bin-242');
 
-        final helperScript = File(p.join(tmp.path, 'lock_helper.dart'))
-          ..writeAsStringSync('''
-import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
-
-Future<void> main(List<String> args) async {
-  final file = File(args[0]);
-  final mode = args[1] == 'exclusive' ? FileLock.exclusive : FileLock.shared;
-  file.parent.createSync(recursive: true);
-  final raf = file.openSync(mode: FileMode.append);
-  try {
-    raf.lockSync(mode);
-  } on FileSystemException {
-    raf.closeSync();
-    stdout.writeln('BUSY');
-    await stdout.flush();
-    exit(0);
-  }
-  stdout.writeln('LOCKED');
-  await stdout.flush();
-  await stdin.transform(utf8.decoder).transform(const LineSplitter()).first.catchError((_) => '');
-  try {
-    raf.unlockSync();
-  } catch (_) {}
-  try {
-    raf.closeSync();
-  } catch (_) {}
-}
-''');
+        final peer = await _OsLockPeer.start(tmp);
+        addTearDown(peer.close);
 
         final installed = [
           InstalledBackendVersion(
@@ -539,13 +611,7 @@ Future<void> main(List<String> args) async {
         final lock242Path = p.join(managedRoot.path, '.leases', '2.42.0.lock');
 
         // Case 1: Child OS process holds a shared lease on 2.40.0 -> parent cannot delete 2.40.0.
-        final childShared = await _spawnLockHelper(
-          helperScript,
-          lock240Path,
-          'shared',
-        );
-        addTearDown(childShared.release);
-        expect(childShared.status, 'LOCKED');
+        expect(await peer.hold(lock240Path, 'shared'), 'LOCKED');
 
         final backendA = _ShutdownObservingBackend(
           onShutdown: () {},
@@ -556,6 +622,7 @@ Future<void> main(List<String> args) async {
               AccountProfile(
                 id: 'acc-2',
                 appDataDir: 'acc-2',
+                email: 'acc2@example.com',
                 isolated: true,
               ),
             ],
@@ -575,7 +642,7 @@ Future<void> main(List<String> args) async {
         expect(await winA.deleteManagedBackendVersion('2.40.0'), isFalse);
         expect(bin240.existsSync(), isTrue);
 
-        await childShared.release();
+        await peer.release(lock240Path);
         expect(winA.canDeleteBackendVersion(installed[1]), isTrue);
 
         // Case 2 (POSIX single-FD refcount): winA and winB both lease 2.42.0.
@@ -589,36 +656,18 @@ Future<void> main(List<String> args) async {
         winB.setLocalBackends('2.42.0', installed);
 
         winA.dispose();
-        final probeWhileBAlive = await _spawnLockHelper(
-          helperScript,
-          lock242Path,
-          'exclusive',
-        );
-        await probeWhileBAlive.release();
         expect(
-          probeWhileBAlive.status,
+          await peer.probe(lock242Path, 'exclusive'),
           'BUSY',
           reason: 'Disposing winA must keep the OS shared lock intact for winB',
         );
 
         winB.dispose();
-        final probeAfterBDisposed = await _spawnLockHelper(
-          helperScript,
-          lock242Path,
-          'exclusive',
-        );
-        expect(probeAfterBDisposed.status, 'LOCKED');
-        await probeAfterBDisposed.release();
+        expect(await peer.probe(lock242Path, 'exclusive'), 'LOCKED');
 
         // Case 3: Child OS process holds an EXCLUSIVE lock on 2.40.0 (deleting/updating)
         // -> parent startServer, startPoolWorker, and install must ALL fail cleanly without starting native processes!
-        final childExcl = await _spawnLockHelper(
-          helperScript,
-          lock240Path,
-          'exclusive',
-        );
-        addTearDown(childExcl.release);
-        expect(childExcl.status, 'LOCKED');
+        expect(await peer.hold(lock240Path, 'exclusive'), 'LOCKED');
 
         final backendC = _ShutdownObservingBackend(
           onShutdown: () {},
@@ -630,6 +679,7 @@ Future<void> main(List<String> args) async {
               AccountProfile(
                 id: 'acc-2',
                 appDataDir: 'acc-2',
+                email: 'acc2@example.com',
                 isolated: true,
               ),
             ],
@@ -652,16 +702,11 @@ Future<void> main(List<String> args) async {
         final workerStatus = winC.startPoolWorker('acc-2');
         expect(backendC.poolStartCalls, 0);
         expect(workerStatus.state, 'error');
+        expect(workerStatus.lastError, contains('2.40.0'));
 
         // installAndSwitchBackendVersion for a non-installed version held exclusively by another process must refuse.
         final lock250Path = p.join(managedRoot.path, '.leases', '2.50.0.lock');
-        final childExcl250 = await _spawnLockHelper(
-          helperScript,
-          lock250Path,
-          'exclusive',
-        );
-        addTearDown(childExcl250.release);
-        expect(childExcl250.status, 'LOCKED');
+        expect(await peer.hold(lock250Path, 'exclusive'), 'LOCKED');
 
         await winC.installAndSwitchBackendVersion(
           const HubReleaseInfo(
@@ -673,8 +718,8 @@ Future<void> main(List<String> args) async {
         expect(winC.lastError, contains('2.50.0'));
         expect(winC.lastError, contains('locked'));
 
-        await childExcl250.release();
-        await childExcl.release();
+        await peer.release(lock250Path);
+        await peer.release(lock240Path);
       },
     );
 
@@ -1022,6 +1067,382 @@ Future<void> main(List<String> args) async {
         expect(allUniqueBaks.length, greaterThanOrEqualTo(2));
         expect(jsonDecode(prefsFile.readAsStringSync()), isA<Map<String, dynamic>>());
       },
+    );
+
+    test(
+      '6. Switching primary backend version or managedBackendsDir keeps OS leases held for still-running workers and live primary until they stop',
+      timeout: const Timeout(Duration(seconds: 90)),
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('agy_worker_root_leases_');
+        addTearDown(() {
+          if (tmp.existsSync()) {
+            try {
+              tmp.deleteSync(recursive: true);
+            } catch (_) {}
+          }
+        });
+        final rootA = Directory(p.join(tmp.path, 'backends_a'))
+          ..createSync(recursive: true);
+        final rootB = Directory(p.join(tmp.path, 'backends_b'))
+          ..createSync(recursive: true);
+        final bin240 = File(managedBackendBinaryPath(rootA, '2.40.0')!)
+          ..createSync(recursive: true)
+          ..writeAsStringSync('bin-240');
+        final bin242 = File(managedBackendBinaryPath(rootA, '2.42.0')!)
+          ..createSync(recursive: true)
+          ..writeAsStringSync('bin-242');
+
+        final peer = await _OsLockPeer.start(tmp);
+        addTearDown(peer.close);
+
+        final installedA = [
+          InstalledBackendVersion(
+            version: '2.42.0',
+            binaryPath: bin242.path,
+            source: 'managed',
+          ),
+          InstalledBackendVersion(
+            version: '2.40.0',
+            binaryPath: bin240.path,
+            source: 'managed',
+          ),
+        ];
+
+        final backend = _ShutdownObservingBackend(
+          onShutdown: () {},
+          initialSettings: ClientSettings(
+            languageServerPath: bin240.path,
+            managedBackendsDir: rootA.path,
+            accounts: const [
+              AccountProfile(id: 'default', appDataDir: 'antigravity'),
+              AccountProfile(
+                id: 'acc-2',
+                appDataDir: 'acc-2',
+                email: 'acc2@example.com',
+                isolated: true,
+              ),
+            ],
+            activeAccountId: 'default',
+          ),
+        );
+        final ctrl = _Round3Controller(backend: backend);
+        addTearDown(ctrl.dispose);
+        await ctrl.initialize();
+        ctrl.activeBinaryOverride = bin240.path;
+        ctrl.setLocalBackends('2.40.0', installedA);
+
+        // Start pool worker acc-2 while configured binary is rootA/2.40.0.
+        final workerStatus = ctrl.startPoolWorker('acc-2');
+        expect(workerStatus.isRunning, isTrue);
+
+        // Switch primary to rootA/2.42.0 and confirm primary is now running on bin242
+        // while worker acc-2 is STILL running on 2.40.0.
+        ctrl.updateClientSettings(
+          ctrl.settings.copyWith(languageServerPath: bin242.path),
+        );
+        ctrl.activeBinaryOverride = bin242.path;
+        ctrl.setLocalBackends('2.42.0', installedA);
+        ctrl.notifyPrimaryServerStatus(
+          ServerStatus(
+            state: 'running',
+            port: 8888,
+            pid: 1234,
+            binaryPath: bin242.path,
+          ),
+        );
+
+        expect(
+          ctrl.canDeleteBackendVersion(installedA[1]),
+          isFalse,
+          reason: '2.40.0 is still in use by live worker acc-2',
+        );
+
+        final lockA240 = p.join(rootA.path, '.leases', '2.40.0.lock');
+        final lockA242 = p.join(rootA.path, '.leases', '2.42.0.lock');
+        expect(
+          await peer.probe(lockA240, 'exclusive'),
+          'BUSY',
+          reason: 'External OS process must NOT acquire exclusive lock on 2.40.0 while worker acc-2 runs',
+        );
+
+        // Now switch managedBackendsDir from rootA -> rootB while primary (2.42.0) and worker (2.40.0) are still running!
+        ctrl.updateClientSettings(
+          ctrl.settings.copyWith(managedBackendsDir: rootB.path),
+        );
+        ctrl.setLocalBackends('2.42.0', const []);
+
+        expect(
+          await peer.probe(lockA240, 'exclusive'),
+          'BUSY',
+          reason: 'Switching managedBackendsDir must NOT drop lease for running worker under old rootA',
+        );
+        expect(
+          await peer.probe(lockA242, 'exclusive'),
+          'BUSY',
+          reason: 'Switching managedBackendsDir must NOT drop lease for running primary under old rootA',
+        );
+
+        // Stop worker acc-2 -> 2.40.0 lease is released once worker stops, while primary 2.42.0 stays held.
+        ctrl.stopPoolWorker('acc-2');
+        expect(await peer.probe(lockA240, 'exclusive'), 'LOCKED');
+        expect(await peer.probe(lockA242, 'exclusive'), 'BUSY');
+
+        // Disposing (after native shutdown) releases the remaining primary lease under rootA.
+        ctrl.dispose();
+        expect(await peer.probe(lockA242, 'exclusive'), 'LOCKED');
+      },
+    );
+
+    test(
+      '7. Windows shared <-> exclusive transition is sealed by gate.lock and never leaves a phantom lease on forced external conflict',
+      timeout: const Timeout(Duration(seconds: 90)),
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('agy_win_gate_');
+        addTearDown(() {
+          BackendVersionLockCoordinator.debugOnLockTransitionGap = null;
+          if (tmp.existsSync()) {
+            try {
+              tmp.deleteSync(recursive: true);
+            } catch (_) {}
+          }
+        });
+        final managedRoot = Directory(p.join(tmp.path, 'backends'))
+          ..createSync(recursive: true);
+        final dartExe = _findDartExecutable();
+
+        final gateProbeScript = File(p.join(tmp.path, 'gate_probe.dart'))
+          ..writeAsStringSync('''
+import 'dart:io';
+
+void main(List<String> args) {
+  final file = File(args[0]);
+  file.parent.createSync(recursive: true);
+  final raf = file.openSync(mode: FileMode.append);
+  try {
+    raf.lockSync(FileLock.exclusive);
+  } on FileSystemException {
+    raf.closeSync();
+    stdout.writeln('BUSY');
+    exit(0);
+  }
+  raf.unlockSync();
+  raf.closeSync();
+  stdout.writeln('LOCKED');
+}
+''');
+
+        final rogueSnatchScript = File(p.join(tmp.path, 'rogue_snatch.dart'))
+          ..writeAsStringSync('''
+import 'dart:io';
+
+void main(List<String> args) {
+  final lockFile = File(args[0]);
+  final triggerFile = File(args[1]);
+  final readyFile = File(args[2]);
+  final releaseFile = File(args[3]);
+  final startedFile = File(args[4]);
+  startedFile.writeAsStringSync('STARTED');
+  final deadline = DateTime.now().add(const Duration(seconds: 20));
+  while (!triggerFile.existsSync() && DateTime.now().isBefore(deadline)) {
+    sleep(const Duration(milliseconds: 5));
+  }
+  lockFile.parent.createSync(recursive: true);
+  final raf = lockFile.openSync(mode: FileMode.append);
+  try {
+    raf.lockSync(FileLock.exclusive);
+  } on FileSystemException {
+    raf.closeSync();
+    readyFile.writeAsStringSync('BUSY');
+    exit(0);
+  }
+  readyFile.writeAsStringSync('LOCKED');
+  while (!releaseFile.existsSync() && DateTime.now().isBefore(deadline)) {
+    sleep(const Duration(milliseconds: 10));
+  }
+  try {
+    raf.unlockSync();
+  } catch (_) {}
+  try {
+    raf.closeSync();
+  } catch (_) {}
+}
+''');
+
+        final owner = Object();
+        final gatePath = p.join(managedRoot.path, '.leases', '2.40.0.gate.lock');
+        final lockPath = p.join(managedRoot.path, '.leases', '2.40.0.lock');
+
+        Future<
+          ({
+            Process proc,
+            File trigger,
+            File ready,
+            File release,
+            Future<void> Function() stop,
+          })
+        >
+        startRogue(String tag) async {
+          final trigger = File(p.join(tmp.path, 'trigger_$tag'));
+          final ready = File(p.join(tmp.path, 'ready_$tag'));
+          final release = File(p.join(tmp.path, 'release_$tag'));
+          final started = File(p.join(tmp.path, 'started_$tag'));
+          final proc = await Process.start(dartExe, [
+            rogueSnatchScript.path,
+            lockPath,
+            trigger.path,
+            ready.path,
+            release.path,
+            started.path,
+          ]);
+          await pumpUntil(() => started.existsSync());
+          Future<void> stop() async {
+            if (!trigger.existsSync()) trigger.writeAsStringSync('go');
+            if (!release.existsSync()) release.writeAsStringSync('go');
+            await proc.exitCode.timeout(
+              const Duration(seconds: 5),
+              onTimeout: () {
+                proc.kill();
+                return -1;
+              },
+            );
+          }
+
+          return (
+            proc: proc,
+            trigger: trigger,
+            ready: ready,
+            release: release,
+            stop: stop,
+          );
+        }
+
+        // Part A: Normal gated upgrade & downgrade — another OS process trying gate.lock
+        // during the exact Windows unlock/lock transition gap MUST see BUSY!
+        expect(
+          BackendVersionLockCoordinator.tryAcquireSharedLease(
+            managedRoot,
+            '2.40.0',
+            owner,
+          ),
+          isTrue,
+        );
+        final gateStatusesDuringGap = <String>[];
+        BackendVersionLockCoordinator.debugOnLockTransitionGap = () {
+          final res = Process.runSync(dartExe, [gateProbeScript.path, gatePath]);
+          gateStatusesDuringGap.add(res.stdout.toString().trim());
+        };
+        expect(
+          BackendVersionLockCoordinator.tryAcquireExclusiveLock(
+            managedRoot,
+            '2.40.0',
+            owner,
+            allowUpgradeFromOwnShared: true,
+          ),
+          isTrue,
+        );
+        BackendVersionLockCoordinator.releaseExclusiveLock(
+          managedRoot,
+          '2.40.0',
+          owner,
+        );
+        BackendVersionLockCoordinator.debugOnLockTransitionGap = null;
+        expect(
+          BackendVersionLockCoordinator.hasInProcessSharedLease(
+            managedRoot,
+            '2.40.0',
+            owner,
+          ),
+          isTrue,
+        );
+        expect(
+          gateStatusesDuringGap,
+          ['BUSY', 'BUSY'],
+          reason: 'gate.lock must block external processes during BOTH upgrade and downgrade gaps',
+        );
+
+        // Part B: Forced rogue conflict during upgrade (external OS process bypasses gate.lock
+        // and grabs 2.40.0.lock directly in the transition gap) -> coordinator MUST NOT retain
+        // a phantom shared lease in memory!
+        final rogue1 = await startRogue('upgrade');
+        addTearDown(rogue1.stop);
+        BackendVersionLockCoordinator.debugOnLockTransitionGap = () {
+          rogue1.trigger.writeAsStringSync('go');
+          final deadline = DateTime.now().add(const Duration(seconds: 10));
+          while (!rogue1.ready.existsSync() &&
+              DateTime.now().isBefore(deadline)) {
+            sleep(const Duration(milliseconds: 5));
+          }
+        };
+        final upgradeWithRogue =
+            BackendVersionLockCoordinator.tryAcquireExclusiveLock(
+              managedRoot,
+              '2.40.0',
+              owner,
+              allowUpgradeFromOwnShared: true,
+            );
+        BackendVersionLockCoordinator.debugOnLockTransitionGap = null;
+        expect(rogue1.ready.readAsStringSync().trim(), 'LOCKED');
+        expect(upgradeWithRogue, isFalse);
+        expect(
+          BackendVersionLockCoordinator.hasInProcessSharedLease(
+            managedRoot,
+            '2.40.0',
+            owner,
+          ),
+          isFalse,
+          reason: 'Failed shared-lock restoration must drop in-memory lease instead of keeping a phantom lock',
+        );
+        await rogue1.stop();
+
+        // Part C: Forced rogue conflict during downgrade -> coordinator MUST drop phantom lease too!
+        expect(
+          BackendVersionLockCoordinator.tryAcquireSharedLease(
+            managedRoot,
+            '2.40.0',
+            owner,
+          ),
+          isTrue,
+        );
+        expect(
+          BackendVersionLockCoordinator.tryAcquireExclusiveLock(
+            managedRoot,
+            '2.40.0',
+            owner,
+            allowUpgradeFromOwnShared: true,
+          ),
+          isTrue,
+        );
+        final rogue2 = await startRogue('downgrade');
+        addTearDown(rogue2.stop);
+        BackendVersionLockCoordinator.debugOnLockTransitionGap = () {
+          rogue2.trigger.writeAsStringSync('go');
+          final deadline = DateTime.now().add(const Duration(seconds: 10));
+          while (!rogue2.ready.existsSync() &&
+              DateTime.now().isBefore(deadline)) {
+            sleep(const Duration(milliseconds: 5));
+          }
+        };
+        BackendVersionLockCoordinator.releaseExclusiveLock(
+          managedRoot,
+          '2.40.0',
+          owner,
+        );
+        BackendVersionLockCoordinator.debugOnLockTransitionGap = null;
+        expect(rogue2.ready.readAsStringSync().trim(), 'LOCKED');
+        expect(
+          BackendVersionLockCoordinator.hasInProcessSharedLease(
+            managedRoot,
+            '2.40.0',
+            owner,
+          ),
+          isFalse,
+          reason: 'Failed downgrade to shared must clear in-memory lease immediately',
+        );
+        await rogue2.stop();
+      },
+      skip: !Platform.isWindows
+          ? 'Windows-specific unlock/re-lock transition test'
+          : false,
     );
   });
 }

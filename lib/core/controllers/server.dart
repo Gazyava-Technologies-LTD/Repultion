@@ -175,7 +175,10 @@ class ServerController {
         binaryPath ??
         _session.settings.languageServerPath ??
         _session.discoveredBinaryPath;
-    if (!_updates.acquireLeaseForBinaryPath(effectiveBinary)) {
+    if (!_updates.acquireLeaseForBinaryPath(
+      effectiveBinary,
+      pinPrimary: true,
+    )) {
       _updates.switchingBackendPath = null;
       if (profileSwitchRequest == _account.profileSwitchRequest) {
         _session.switchingProfile = false;
@@ -330,6 +333,7 @@ class ServerController {
             serverChanged ||
             _session.serverProfileId == null);
     _session.serverStatus = status;
+    _updates.onPrimaryServerStatus(status);
     if (status.isRunning) {
       _session.serverProfileId =
           _session.startingProfileId ?? _session.serverProfileId;

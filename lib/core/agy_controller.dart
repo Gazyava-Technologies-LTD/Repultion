@@ -1100,8 +1100,12 @@ class AgyController extends ControllerNotifications
     harness: harness,
     closeCustomStreamsForProfile: (profileId, reason) =>
         _streams.closeCustomStreamsForProfile(profileId, reason),
-    acquireBackendLease: (binaryPath) =>
-        backendUpdates.acquireLeaseForBinaryPath(binaryPath),
+    acquireBackendLease: (binaryPath, {workerId}) =>
+        backendUpdates.acquireLeaseForBinaryPath(
+          binaryPath,
+          workerId: workerId,
+        ),
+    releaseWorkerBackendLease: backendUpdates.releaseWorkerLease,
   );
 
   @override
