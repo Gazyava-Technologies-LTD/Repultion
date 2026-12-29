@@ -2009,4 +2009,5 @@ const russian = <String, String>{
       'Написать @node-1 или @all на доску…',
   'Send to Swarm Board': 'Отправить на доску Swarm',
   'You': 'Вы',
+  'Maximize Width': 'Развернуть по ширине',
 };

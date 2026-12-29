@@ -849,6 +849,7 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
         return _buildTable(
           context,
           block.tableRows,
+          block.tableAlignments,
           entry,
           cacheInline: cacheInline,
         );
@@ -872,68 +873,31 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
   Widget _buildTable(
     BuildContext context,
     List<List<String>> rows,
+    List<TextAlign> alignments,
     _MdCacheEntry entry, {
     bool cacheInline = true,
   }) {
     if (rows.isEmpty) return const SizedBox.shrink();
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
     final colCount = rows.fold<int>(0, (m, r) => r.length > m ? r.length : m);
     if (colCount == 0) return const SizedBox.shrink();
 
-    final table = Table(
-      defaultColumnWidth:
-          colCount <= 5 ? const FlexColumnWidth() : const IntrinsicColumnWidth(),
-      defaultVerticalAlignment: TableCellVerticalAlignment.top,
-      border: TableBorder.symmetric(
-        inside: BorderSide(
-          color: scheme.outlineVariant.withValues(alpha: 0.25),
-          width: 0.8,
-        ),
-      ),
-      children: [
-        for (var rIdx = 0; rIdx < rows.length; rIdx++)
-          TableRow(
-            decoration: rIdx == 0
-                ? BoxDecoration(color: scheme.surfaceContainer)
-                : null,
-            children: [
-              for (var cIdx = 0; cIdx < colCount; cIdx++)
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 9,
-                  ),
-                  child: Text.rich(
-                    _inlineSpans(
-                      context,
-                      entry,
-                      cIdx < rows[rIdx].length ? rows[rIdx][cIdx] : '',
-                      textTheme.bodySmall?.copyWith(
-                        fontWeight: rIdx == 0
-                            ? FontWeight.w700
-                            : FontWeight.w400,
-                        height: 1.45,
-                      ),
-                      cacheInline: cacheInline,
-                    ),
-                  ),
-                ),
-            ],
+    return _MarkdownTableCard(
+      rows: rows,
+      alignments: alignments,
+      colCount: colCount,
+      buildCell: (ctx, text, isHeader, align) => Text.rich(
+        _inlineSpans(
+          ctx,
+          entry,
+          text,
+          Theme.of(ctx).textTheme.bodySmall?.copyWith(
+            fontWeight: isHeader ? FontWeight.w700 : FontWeight.w400,
+            height: 1.45,
           ),
-      ],
-    );
-
-    return Material(
-      color: scheme.surfaceContainerLow,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-      clipBehavior: Clip.antiAlias,
-      child: colCount <= 5
-          ? table
-          : SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: table,
-            ),
+          cacheInline: cacheInline,
+        ),
+        textAlign: align,
+      ),
     );
   }
 
@@ -1178,12 +1142,14 @@ Map<int, _InlineLinkBounds> _scanInlineLinks(String text) {
   final links = <int, _InlineLinkBounds>{};
   if (!text.contains('[')) return links;
 
-  // Scanning backwards gives each opening bracket the next closing bracket
-  // on its line. Each closing parenthesis is pushed and popped at most once.
+  // Scanning backwards gives each opening bracket its matching closing bracket
+  // on the same line while supporting balanced inner `[...]` pairs inside link
+  // labels (for example `[13. Poppy - new way out [E].flac](file:///...)`).
   final parentheses = <int>[];
   var matchedParenthesis = -1;
   var labelEnd = -1;
   var targetEnd = -1;
+  var innerBracketDepth = 0;
   for (var i = text.length - 1; i >= 0; i--) {
     switch (text.codeUnitAt(i)) {
       case 0x29: // )
@@ -1193,21 +1159,36 @@ Map<int, _InlineLinkBounds> _scanInlineLinks(String text) {
             ? -1
             : parentheses.removeLast();
       case 0x5d: // ]
-        labelEnd = i;
-        targetEnd = i + 1 < text.length && text.codeUnitAt(i + 1) == 0x28
-            ? matchedParenthesis
-            : -1;
+        final nextIsParen =
+            i + 1 < text.length &&
+            text.codeUnitAt(i + 1) == 0x28 &&
+            matchedParenthesis > i + 2;
+        if (nextIsParen) {
+          labelEnd = i;
+          targetEnd = matchedParenthesis;
+          innerBracketDepth = 0;
+        } else if (labelEnd != -1) {
+          innerBracketDepth++;
+        }
       case 0x5b: // [
-        final labelLength = labelEnd - i - 1;
-        final targetLength = targetEnd - labelEnd - 2;
-        if (labelLength > 0 &&
-            labelLength <= _inlineLinkPartLimit &&
-            targetLength > 0 &&
-            targetLength <= _inlineLinkPartLimit) {
-          links[i] = (labelEnd: labelEnd, targetEnd: targetEnd);
+        if (innerBracketDepth > 0) {
+          innerBracketDepth--;
+        } else if (labelEnd != -1) {
+          final labelLength = labelEnd - i - 1;
+          final targetLength = targetEnd - labelEnd - 2;
+          if (labelLength > 0 &&
+              labelLength <= _inlineLinkPartLimit &&
+              targetLength > 0 &&
+              targetLength <= _inlineLinkPartLimit) {
+            links[i] = (labelEnd: labelEnd, targetEnd: targetEnd);
+          }
+          labelEnd = -1;
+          targetEnd = -1;
         }
       case 0x0a || 0x0d || 0x2028 || 0x2029:
         labelEnd = -1;
+        targetEnd = -1;
+        innerBracketDepth = 0;
         parentheses.clear();
       default:
         if (parentheses.isNotEmpty &&
@@ -1511,6 +1492,7 @@ class _MdBlock {
     this.prefix = '•',
     this.indentLevel = 0,
     this.tableRows = const [],
+    this.tableAlignments = const [],
     this.taskChecked,
   });
 
@@ -1521,6 +1503,7 @@ class _MdBlock {
   final String prefix;
   final int indentLevel;
   final List<List<String>> tableRows;
+  final List<TextAlign> tableAlignments;
   final bool? taskChecked;
 }
 
@@ -1901,6 +1884,7 @@ _ParseTailResult _parseBlocksRange(
       flushParagraph();
       clearListContext();
       final tableRows = <List<String>>[_splitTableRow(trimmed)];
+      final tableAlignments = _parseTableAlignments(lines[idx].trim());
       var lastTableLine = idx;
       idx++; // skip separator row
       var tableClosed = false;
@@ -1916,7 +1900,13 @@ _ParseTailResult _parseBlocksRange(
         lastTableLine = idx;
         idx++;
       }
-      blocks.add(_MdBlock(kind: _MdKind.table, tableRows: tableRows));
+      blocks.add(
+        _MdBlock(
+          kind: _MdKind.table,
+          tableRows: tableRows,
+          tableAlignments: tableAlignments,
+        ),
+      );
       if (tableClosed) markSafeAfterLine(lastTableLine);
       continue;
     }
@@ -3014,4 +3004,348 @@ class _MarkdownCodeBlock extends StatelessWidget {
       ),
     );
   }
+}
+
+List<TextAlign> _parseTableAlignments(String sepLine) {
+  return [
+    for (final raw in _splitTableRow(sepLine))
+      () {
+        final t = raw.trim();
+        final left = t.startsWith(':');
+        final right = t.endsWith(':');
+        if (left && right) return TextAlign.center;
+        if (right) return TextAlign.right;
+        return TextAlign.left;
+      }(),
+  ];
+}
+
+String _stripInlineMarkupForMeasure(String raw) {
+  var s = raw.replaceAll(RegExp(r'\[([^\]]+)\]\([^)]+\)'), r'$1');
+  s = s.replaceAll('`', '').replaceAll('**', '').replaceAll('~~', '');
+  return s.trim();
+}
+
+String _serializeTableAsMarkdown(
+  List<List<String>> rows,
+  List<TextAlign> alignments,
+  int colCount,
+) {
+  if (rows.isEmpty || colCount == 0) return '';
+  String cell(List<String> row, int idx) =>
+      idx < row.length ? row[idx].replaceAll('|', r'\|') : '';
+  String alignToken(int idx) {
+    final a = idx < alignments.length ? alignments[idx] : TextAlign.left;
+    return switch (a) {
+      TextAlign.center => ':---:',
+      TextAlign.right => '---:',
+      _ => '---',
+    };
+  }
+
+  final buf = StringBuffer();
+  buf.writeln('| ${[for (var c = 0; c < colCount; c++) cell(rows[0], c)].join(' | ')} |');
+  buf.writeln('| ${[for (var c = 0; c < colCount; c++) alignToken(c)].join(' | ')} |');
+  for (var r = 1; r < rows.length; r++) {
+    buf.writeln('| ${[for (var c = 0; c < colCount; c++) cell(rows[r], c)].join(' | ')} |');
+  }
+  return buf.toString().trimRight();
+}
+
+class _MarkdownTableCard extends StatefulWidget {
+  const _MarkdownTableCard({
+    required this.rows,
+    required this.alignments,
+    required this.colCount,
+    required this.buildCell,
+  });
+
+  final List<List<String>> rows;
+  final List<TextAlign> alignments;
+  final int colCount;
+  final Widget Function(
+    BuildContext context,
+    String text,
+    bool isHeader,
+    TextAlign align,
+  )
+  buildCell;
+
+  @override
+  State<_MarkdownTableCard> createState() => _MarkdownTableCardState();
+}
+
+class _MarkdownTableCardState extends State<_MarkdownTableCard> {
+  bool _hovered = false;
+  bool _copied = false;
+  Timer? _copiedTimer;
+
+  @override
+  void dispose() {
+    _copiedTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _copyMarkdown() async {
+    final md = _serializeTableAsMarkdown(
+      widget.rows,
+      widget.alignments,
+      widget.colCount,
+    );
+    await Clipboard.setData(ClipboardData(text: md));
+    if (!mounted) return;
+    _copiedTimer?.cancel();
+    setState(() => _copied = true);
+    _copiedTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  void _openMaximized(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    showDialog<void>(
+      context: context,
+      animationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
+      builder: (dialogCtx) {
+        final mq = MediaQuery.sizeOf(dialogCtx);
+        return Dialog(
+          backgroundColor: scheme.surfaceContainerLow,
+          insetPadding: const EdgeInsets.all(24),
+          clipBehavior: Clip.antiAlias,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: (mq.width * 0.92).clamp(320.0, 1440.0),
+              maxHeight: (mq.height * 0.85).clamp(240.0, 960.0),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 10, 6),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Symbols.table_chart_rounded,
+                        size: 18,
+                        color: scheme.primary,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          dialogCtx.tr('Maximize Width'),
+                          style: Theme.of(dialogCtx).textTheme.titleSmall
+                              ?.copyWith(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: dialogCtx.tr('Copy as Markdown'),
+                        onPressed: () => unawaited(_copyMarkdown()),
+                        icon: Icon(
+                          _copied
+                              ? Symbols.check_rounded
+                              : Symbols.content_copy_rounded,
+                          size: 18,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: dialogCtx.tr('Close'),
+                        onPressed: () => Navigator.of(dialogCtx).pop(),
+                        icon: const Icon(Symbols.close_rounded, size: 18),
+                      ),
+                    ],
+                  ),
+                ),
+                Divider(
+                  height: 1,
+                  color: scheme.outlineVariant.withValues(alpha: 0.35),
+                ),
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(16),
+                    child: _buildTableBody(dialogCtx, allowToolbar: false),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  List<double> _computeColumnWeights() {
+    final weights = List<double>.filled(widget.colCount, 6.0);
+    for (var r = 0; r < widget.rows.length; r++) {
+      final row = widget.rows[r];
+      for (var c = 0; c < widget.colCount; c++) {
+        final text = c < row.length ? _stripInlineMarkupForMeasure(row[c]) : '';
+        // Cap long headers/cells so one wide cell does not starve numeric columns,
+        // while keeping narrow numeric columns compact.
+        final measured = (r == 0 ? text.length * 0.72 : text.length.toDouble())
+            .clamp(5.0, 26.0);
+        if (measured > weights[c]) weights[c] = measured;
+      }
+    }
+    return weights;
+  }
+
+  Widget _buildTableBody(BuildContext context, {required bool allowToolbar}) {
+    final scheme = Theme.of(context).colorScheme;
+    final weights = _computeColumnWeights();
+    final minWidths = [
+      for (final w in weights) (w * 6.0 + 26.0).clamp(58.0, 148.0),
+    ];
+    final totalMinWidth = minWidths.fold<double>(0.0, (a, b) => a + b);
+
+    final columnWidths = <int, TableColumnWidth>{
+      for (var c = 0; c < widget.colCount; c++) c: FlexColumnWidth(weights[c]),
+    };
+
+    Table buildTableWidget() => Table(
+      columnWidths: columnWidths,
+      defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+      border: TableBorder.symmetric(
+        inside: BorderSide(
+          color: scheme.outlineVariant.withValues(alpha: 0.25),
+          width: 0.8,
+        ),
+      ),
+      children: [
+        for (var rIdx = 0; rIdx < widget.rows.length; rIdx++)
+          TableRow(
+            decoration: rIdx == 0
+                ? BoxDecoration(color: scheme.surfaceContainer)
+                : null,
+            children: [
+              for (var cIdx = 0; cIdx < widget.colCount; cIdx++)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 9,
+                  ),
+                  child: widget.buildCell(
+                    context,
+                    cIdx < widget.rows[rIdx].length
+                        ? widget.rows[rIdx][cIdx]
+                        : '',
+                    rIdx == 0,
+                    cIdx < widget.alignments.length
+                        ? widget.alignments[cIdx]
+                        : TextAlign.left,
+                  ),
+                ),
+            ],
+          ),
+      ],
+    );
+
+    final content = LayoutBuilder(
+      builder: (context, constraints) {
+        final avail = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : totalMinWidth;
+        final table = buildTableWidget();
+        // Fit comfortably inside the chat width (wrapping headers cleanly to
+        // 2 lines like Antigravity) whenever columns stay readable; only fall
+        // back to horizontal scrolling on genuinely narrow viewports.
+        final fits = totalMinWidth <= avail * 1.12;
+        if (fits) return table;
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: SizedBox(width: totalMinWidth, child: table),
+        );
+      },
+    );
+
+    final card = Material(
+      color: scheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.35)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: content,
+    );
+
+    if (!allowToolbar) return card;
+
+    return MouseRegion(
+      onEnter: (_) {
+        if (!_hovered) setState(() => _hovered = true);
+      },
+      onExit: (_) {
+        if (_hovered) setState(() => _hovered = false);
+      },
+      child: Stack(
+        children: [
+          card,
+          Positioned(
+            top: 4,
+            right: 4,
+            child: AnimatedOpacity(
+              opacity: _hovered || _copied ? 1.0 : 0.0,
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : ExpressiveMotion.durationFast,
+              child: IgnorePointer(
+                ignoring: !_hovered && !_copied,
+                child: Material(
+                  color: scheme.surfaceContainerHighest.withValues(alpha: 0.92),
+                  elevation: 2,
+                  borderRadius: ExpressiveShape.radius(ExpressiveShape.full),
+                  clipBehavior: Clip.antiAlias,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: context.tr('Copy as Markdown'),
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 30,
+                          height: 30,
+                        ),
+                        padding: EdgeInsets.zero,
+                        iconSize: 15,
+                        onPressed: () => unawaited(_copyMarkdown()),
+                        icon: Icon(
+                          _copied
+                              ? Symbols.check_rounded
+                              : Symbols.content_copy_rounded,
+                          color: _copied
+                              ? scheme.primary
+                              : scheme.onSurfaceVariant,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: context.tr('Maximize Width'),
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 30,
+                          height: 30,
+                        ),
+                        padding: EdgeInsets.zero,
+                        iconSize: 15,
+                        onPressed: () => _openMaximized(context),
+                        icon: Icon(
+                          Symbols.open_in_full_rounded,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      _buildTableBody(context, allowToolbar: true);
 }

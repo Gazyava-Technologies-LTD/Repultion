@@ -1700,4 +1700,5 @@ const latvian = <String, String>{
       'Rakstīt @node-1 vai @all uz dēļa…',
   'Send to Swarm Board': 'Nosūtīt uz Swarm dēli',
   'You': 'Jūs',
+  'Maximize Width': 'Maksimizēt platumu',
 };

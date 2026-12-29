@@ -131,6 +131,26 @@ void main() {
     expect(find.byIcon(Symbols.check_box_rounded), findsOneWidget);
     expect(find.text('Todo item', findRichText: true), findsOneWidget);
     expect(find.text('Done item', findRichText: true), findsOneWidget);
+
+    // 6h. Inline markdown link containing nested balanced brackets like [E]
+    const bracketedLink =
+        '[13. Poppy - new way out [E].flac](file:///D:/Media/Music/Navidrome%20Void/13.%20Poppy%20-%20new%20way%20out%20%5BE%5D.flac)';
+    await pumpMd('Track: $bracketedLink, done.');
+    expect(
+      find.text('13. Poppy - new way out [E].flac', findRichText: true),
+      findsOneWidget,
+    );
+    expect(find.textContaining('file:///D:/Media', findRichText: true), findsNothing);
+
+    // 6i. 6-column table with GFM alignment wraps cleanly without horizontal clipping
+    await pumpMd(
+      '| Трек | Вокал (`UVR-MDX-NET-Voc_FT`, DirectML) | Пословный align (`WAV2VEC2`, CPU) | Слов | `avg_score` | Низкая уверенность (<0.35) |\n'
+      '| :--- | :---: | :---: | :---: | :---: | :---: |\n'
+      '| in_the_end.elrc | 17 с | 11.4 с | 380 | `0.590` | 89 / 380 (23%) |\n',
+    );
+    expect(find.byType(Table), findsOneWidget);
+    expect(find.text('89 / 380 (23%)', findRichText: true), findsOneWidget);
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }
