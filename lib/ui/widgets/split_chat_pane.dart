@@ -1082,8 +1082,12 @@ class _SplitComposerState extends State<_SplitComposer> {
         isImeComposing(_inputCtrl.value)) {
       return;
     }
+    if (!ctrl.canSendWithSplitModel) {
+      unawaited(ctrl.sendSplitMessage(text));
+      return;
+    }
     ctrl.clearDraft(id, split: true);
-    ctrl.sendSplitMessage(text);
+    unawaited(ctrl.sendSplitMessage(text));
   }
 
   @override

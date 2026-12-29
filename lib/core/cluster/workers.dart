@@ -23,6 +23,7 @@ class WorkerPool {
     required this._reportCaught,
     required this.harness,
     required this._closeCustomStreamsForProfile,
+    this._acquireBackendLease,
   });
 
   final String Function() _readPrimaryProfileId;
@@ -41,6 +42,10 @@ class WorkerPool {
   final AccountHarnessOrchestrator harness;
   final void Function(String? profileId, String reason)
   _closeCustomStreamsForProfile;
+  final bool Function(String? binaryPath)? _acquireBackendLease;
+
+  bool acquireBackendLease(String? binaryPath) =>
+      _acquireBackendLease?.call(binaryPath) ?? true;
   final Set<String> quotaProbeWorkers = <String>{};
   final Map<String, Completer<ServerStatus>> poolWorkerReadyWaiters = {};
   final Map<String, ({ServerStatus status, String? email})> poolWorkers = {};
@@ -147,6 +152,16 @@ class WorkerPool {
         _reportCaught('POOL_PROMOTE_PROBE', e);
       }
       removePoolWorker(trimmed);
+    }
+    final effectiveBinary =
+        _session.settings.languageServerPath ?? _session.discoveredBinaryPath;
+    if (!acquireBackendLease(effectiveBinary)) {
+      return ServerStatus(
+        state: 'error',
+        lastError:
+            _session.lastError ??
+            'Backend binary is currently locked by another window.',
+      );
     }
     final status = _backend.poolStartWorkerAsync(
       profileId: trimmed,

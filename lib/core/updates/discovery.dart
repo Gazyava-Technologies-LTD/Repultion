@@ -120,12 +120,26 @@ String? managedBackendVersionForPath(Directory managedRoot, String binaryPath) {
       : null;
 }
 
-/// Coordinates standalone managed backend version leases and deletion locks
-/// both across independent controllers in the same process and across separate
-/// Repultion window processes via OS file locks (`<managedRoot>/.leases/`).
+class _BackendLockEntry {
+  _BackendLockEntry(this.raf, this.heldMode);
+
+  RandomAccessFile raf;
+  FileLock heldMode;
+  final Set<Object> sharedOwners = {};
+  Object? exclusiveOwner;
+}
+
+/// Coordinates standalone managed backend version leases and exclusive
+/// delete/install locks both across independent controllers in the same process
+/// and across separate Repultion OS processes via `<managedRoot>/.leases/`.
+///
+/// Uses a SINGLE process-wide [RandomAccessFile] per `(managedRoot, version)`
+/// with owner reference counting so closing one owner's lease never closes the
+/// underlying OS file descriptor while another in-process owner still holds a
+/// lease (avoiding the POSIX `fcntl` rule where closing any FD to an inode
+/// releases all locks held by the process on that inode).
 class BackendVersionLockCoordinator {
-  static final Map<String, Set<Object>> _inProcessLeases = {};
-  static final Set<String> _inProcessDeleting = {};
+  static final Map<String, _BackendLockEntry> _entries = {};
 
   static String _key(Directory managedRoot, String version) {
     final rootPath = p.normalize(p.absolute(managedRoot.path));
@@ -143,20 +157,39 @@ class BackendVersionLockCoordinator {
     ),
   );
 
-  /// Acquires a shared lease on [version] for [owner]. Returns `null` when
-  /// another controller or process currently holds an exclusive delete lock.
-  static ({bool acquired, RandomAccessFile? raf}) tryAcquireSharedLease(
+  static void _closeEntry(String key, _BackendLockEntry entry) {
+    _entries.remove(key);
+    try {
+      entry.raf.unlockSync();
+    } on FileSystemException {
+      // ignore-silent-catch: unlock on close fallback.
+    }
+    try {
+      entry.raf.closeSync();
+    } on FileSystemException {
+      // ignore-silent-catch: best-effort handle cleanup.
+    }
+  }
+
+  /// Acquires a shared lease on [version] for [owner]. Returns `false` when
+  /// another controller or OS process currently holds an exclusive delete or
+  /// install lock.
+  static bool tryAcquireSharedLease(
     Directory managedRoot,
     String version,
     Object owner,
   ) {
     final trimmed = version.trim();
-    if (!_releaseVersion.hasMatch(trimmed)) {
-      return (acquired: false, raf: null);
-    }
+    if (!_releaseVersion.hasMatch(trimmed)) return false;
     final key = _key(managedRoot, trimmed);
-    if (_inProcessDeleting.contains(key)) {
-      return (acquired: false, raf: null);
+    final existing = _entries[key];
+    if (existing != null) {
+      if (existing.exclusiveOwner != null &&
+          !identical(existing.exclusiveOwner, owner)) {
+        return false;
+      }
+      existing.sharedOwners.add(owner);
+      return true;
     }
     RandomAccessFile? raf;
     try {
@@ -170,41 +203,35 @@ class BackendVersionLockCoordinator {
       } on FileSystemException {
         // ignore-silent-catch: lock file already failed to acquire.
       }
-      return (acquired: false, raf: null);
+      return false;
     }
-    _inProcessLeases.putIfAbsent(key, () => <Object>{}).add(owner);
-    return (acquired: true, raf: raf);
+    final entry = _BackendLockEntry(raf, FileLock.shared);
+    entry.sharedOwners.add(owner);
+    _entries[key] = entry;
+    return true;
   }
 
-  /// Releases a previously acquired shared lease.
+  /// Releases a previously acquired shared lease for [owner]. Keeps the OS lock
+  /// open until the last in-process shared/exclusive owner releases it.
   static void releaseSharedLease(
     Directory managedRoot,
     String version,
     Object owner,
-    RandomAccessFile? raf,
   ) {
     final key = _key(managedRoot, version);
-    final owners = _inProcessLeases[key];
-    if (owners != null) {
-      owners.remove(owner);
-      if (owners.isEmpty) _inProcessLeases.remove(key);
-    }
-    if (raf != null) {
-      try {
-        raf.unlockSync();
-      } on FileSystemException {
-        // ignore-silent-catch: unlock on close fallback.
-      }
-      try {
-        raf.closeSync();
-      } on FileSystemException {
-        // ignore-silent-catch: best-effort handle cleanup.
-      }
+    final entry = _entries[key];
+    if (entry == null) return;
+    entry.sharedOwners.remove(owner);
+    if (entry.sharedOwners.isEmpty && entry.exclusiveOwner == null) {
+      _closeEntry(key, entry);
     }
   }
 
-  /// Returns `true` if another controller instance or OS process currently
-  /// holds a shared lease or exclusive delete lock on [version].
+  /// Returns `true` if another controller instance or external OS process
+  /// currently holds a shared lease or exclusive lock on [version].
+  ///
+  /// Never opens or closes a probe file descriptor while this process already
+  /// holds a lock on the same lock file (which would drop POSIX `fcntl` locks).
   static bool isLeasedByAnother(
     Directory managedRoot,
     String version,
@@ -213,12 +240,20 @@ class BackendVersionLockCoordinator {
     final trimmed = version.trim();
     if (!_releaseVersion.hasMatch(trimmed)) return false;
     final key = _key(managedRoot, trimmed);
-    if (_inProcessDeleting.contains(key)) return true;
-    final owners = _inProcessLeases[key];
-    if (owners != null && owners.any((o) => !identical(o, owner))) {
-      return true;
+    final existing = _entries[key];
+    if (existing != null) {
+      if (existing.exclusiveOwner != null &&
+          !identical(existing.exclusiveOwner, owner)) {
+        return true;
+      }
+      if (existing.sharedOwners.any((o) => !identical(o, owner))) {
+        return true;
+      }
+      // This process already holds the single FD for `owner` alone; do not
+      // open/close a probe FD on the same inode (POSIX fcntl hazard).
+      return false;
     }
-    // Check cross-process OS lock if another window created a lock file.
+    // Safe to probe: this process holds no locks on this lock file.
     final file = _lockFile(managedRoot, trimmed);
     if (!file.existsSync()) return false;
     RandomAccessFile? probe;
@@ -238,25 +273,56 @@ class BackendVersionLockCoordinator {
     }
   }
 
-  /// Acquires an exclusive delete lock on [version], failing immediately if
-  /// any controller or OS process holds a lease or active delete lock.
-  static ({bool acquired, RandomAccessFile? raf}) tryAcquireDeleteLock(
+  /// Acquires an exclusive lock on [version] for destructive mutations
+  /// (delete, install, reinstall).
+  ///
+  /// When [allowUpgradeFromOwnShared] is `true`, if ONLY [owner] holds a
+  /// shared lease in this process, attempts to upgrade the single OS lock from
+  /// shared to exclusive (which still fails if any external OS process holds a
+  /// shared or exclusive lock).
+  static bool tryAcquireExclusiveLock(
     Directory managedRoot,
     String version,
-    Object owner,
-  ) {
+    Object owner, {
+    bool allowUpgradeFromOwnShared = false,
+  }) {
     final trimmed = version.trim();
-    if (!_releaseVersion.hasMatch(trimmed)) {
-      return (acquired: false, raf: null);
-    }
+    if (!_releaseVersion.hasMatch(trimmed)) return false;
     final key = _key(managedRoot, trimmed);
-    if (_inProcessDeleting.contains(key)) {
-      return (acquired: false, raf: null);
+    final existing = _entries[key];
+    if (existing != null) {
+      if (existing.exclusiveOwner != null) {
+        return identical(existing.exclusiveOwner, owner);
+      }
+      final otherShared = existing.sharedOwners.any(
+        (o) => !identical(o, owner),
+      );
+      if (otherShared) return false;
+      if (!allowUpgradeFromOwnShared || !existing.sharedOwners.contains(owner)) {
+        return false;
+      }
+      // Upgrade single FD from shared -> exclusive.
+      try {
+        if (Platform.isWindows) {
+          existing.raf.unlockSync();
+        }
+        existing.raf.lockSync(FileLock.exclusive);
+        existing.heldMode = FileLock.exclusive;
+        existing.exclusiveOwner = owner;
+        return true;
+      } on FileSystemException {
+        if (Platform.isWindows) {
+          try {
+            existing.raf.lockSync(FileLock.shared);
+            existing.heldMode = FileLock.shared;
+          } on FileSystemException {
+            // ignore-silent-catch: best-effort restore shared lock after failed upgrade.
+          }
+        }
+        return false;
+      }
     }
-    final owners = _inProcessLeases[key];
-    if (owners != null && owners.isNotEmpty) {
-      return (acquired: false, raf: null);
-    }
+
     RandomAccessFile? raf;
     try {
       final file = _lockFile(managedRoot, trimmed);
@@ -269,30 +335,38 @@ class BackendVersionLockCoordinator {
       } on FileSystemException {
         // ignore-silent-catch: exclusive lock failed to acquire.
       }
-      return (acquired: false, raf: null);
+      return false;
     }
-    _inProcessDeleting.add(key);
-    return (acquired: true, raf: raf);
+    final entry = _BackendLockEntry(raf, FileLock.exclusive)
+      ..exclusiveOwner = owner;
+    _entries[key] = entry;
+    return true;
   }
 
-  static void releaseDeleteLock(
+  /// Releases an exclusive lock held by [owner]. If [owner] still holds a
+  /// shared lease on the same version, downgrades the single FD back to shared
+  /// without closing it.
+  static void releaseExclusiveLock(
     Directory managedRoot,
     String version,
-    RandomAccessFile? raf,
+    Object owner,
   ) {
     final key = _key(managedRoot, version);
-    _inProcessDeleting.remove(key);
-    if (raf != null) {
-      try {
-        raf.unlockSync();
-      } on FileSystemException {
-        // ignore-silent-catch: unlock on close fallback.
+    final entry = _entries[key];
+    if (entry == null || !identical(entry.exclusiveOwner, owner)) return;
+    entry.exclusiveOwner = null;
+    if (entry.sharedOwners.isEmpty) {
+      _closeEntry(key, entry);
+      return;
+    }
+    try {
+      if (Platform.isWindows) {
+        entry.raf.unlockSync();
       }
-      try {
-        raf.closeSync();
-      } on FileSystemException {
-        // ignore-silent-catch: best-effort handle cleanup.
-      }
+      entry.raf.lockSync(FileLock.shared);
+      entry.heldMode = FileLock.shared;
+    } on FileSystemException {
+      // ignore-silent-catch: best-effort downgrade back to shared lock.
     }
   }
 }

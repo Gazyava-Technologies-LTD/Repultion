@@ -597,6 +597,11 @@ class QuotaService {
       return;
     }
 
+    final effectiveBinary =
+        _session.settings.languageServerPath ?? _session.discoveredBinaryPath;
+    if (!_workers.acquireBackendLease(effectiveBinary)) {
+      return;
+    }
     final previousFetchedAt = _accountQuotas[key]?.snapshot.fetchedAt;
     if (_workers.poolWorkers.containsKey(id)) _workers.removePoolWorker(id);
     _workers.quotaProbeWorkers.add(id);

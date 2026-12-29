@@ -588,7 +588,7 @@ class MessageQueue {
     if (model != null && model.isCustom && !model.hasValidProtocolModel) {
       _session.lastError =
           'Custom model "${model.label}" has an unknown or unavailable base model.';
-      _notify({});
+      _notify({ChangeSlice.server});
       return;
     }
     if (_retryUnconfirmedSend(cascadeId, trimmed, const [])) return;
@@ -1481,6 +1481,14 @@ class MessageQueue {
     return null;
   }
 
+  bool canSendWithModel(ModelOption? model) =>
+      _validateSendModelSelection(
+        model: model,
+        battleEnabled: false,
+        battleModels: const [],
+      ) ==
+      null;
+
   bool get canSendWithActiveModel {
     final selectedId = _state.activeCascadeId;
     final battleEnabled = _state.isBestOfNEnabledFor(selectedId);
@@ -2137,7 +2145,43 @@ class MessageQueue {
       final Future<Map<String, dynamic>> response;
       final battlePayload = message.battlePayload;
       if (battlePayload != null) {
-        response = _rpc('StartBattleMode', battlePayload);
+        final updatedItems = buildUserMessageItems(text);
+        final updatedMedia = [
+          for (final attachment in sendableAttachments)
+            attachment.toMediaJson(),
+        ];
+        Map<String, dynamic> rebuildForkRequest(Map<String, dynamic> base) {
+          final copy = Map<String, dynamic>.from(base)
+            ..['cascadeId'] = cascadeId
+            ..['items'] = updatedItems;
+          if (updatedMedia.isNotEmpty) {
+            copy['media'] = updatedMedia;
+          } else {
+            copy.remove('media');
+          }
+          return copy;
+        }
+
+        final rawRequests = battlePayload['requests'];
+        final rebuiltRequests = rawRequests is List
+            ? [
+                for (final entry in rawRequests)
+                  if (entry is Map)
+                    rebuildForkRequest(Map<String, dynamic>.from(entry)),
+              ]
+            : <Map<String, dynamic>>[];
+        final rawPrimary = battlePayload['request'];
+        final rebuiltPrimary = rebuiltRequests.isNotEmpty
+            ? rebuiltRequests.first
+            : (rawPrimary is Map
+                  ? rebuildForkRequest(Map<String, dynamic>.from(rawPrimary))
+                  : rebuildForkRequest(message._request));
+        final rebuiltPayload = <String, dynamic>{
+          ...battlePayload,
+          'request': rebuiltPrimary,
+          if (rebuiltRequests.isNotEmpty) 'requests': rebuiltRequests,
+        };
+        response = _rpc('StartBattleMode', rebuiltPayload);
       } else {
         final deliveryStrategy =
             immediate || _session.settings.queuedMessageDelivery == 'immediate'

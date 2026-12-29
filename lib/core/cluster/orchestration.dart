@@ -185,6 +185,26 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     return (id: null, option: null);
   }
 
+  /// Resolves the effective pool-compatible model for a run node, explicitly
+  /// distinguishing an absent per-node override (uses the snapped run default)
+  /// from an explicit override. Shared by both preflight and execution so quota
+  /// checks always evaluate the exact model that will run.
+  ({String? id, ModelOption? option}) _resolveEffectiveRunModel(
+    String? nodeOverride,
+  ) {
+    final trimmedOverride = nodeOverride?.trim() ?? '';
+    if (trimmedOverride.isNotEmpty) {
+      return _resolvePoolCompatibleModel(trimmedOverride);
+    }
+    if (_runDefaultModelId != null || _runDefaultModelOption != null) {
+      return (id: _runDefaultModelId, option: _runDefaultModelOption);
+    }
+    return _resolvePoolCompatibleModel(
+      _controller.selectedModelOption?.id ?? _controller.settings.selectedModel,
+      preferredOption: _controller.selectedModelOption,
+    );
+  }
+
   Timer? _progressNotifyTimer;
   bool _hasPendingProgressNotify = false;
 
@@ -720,24 +740,14 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     _phase = HarnessPhase.preflight;
     notifyListeners();
 
-    final defaultModel = _runDefaultModelId;
-    ModelOption? resolveModelOption(String? modelId) {
-      final id = modelId?.trim() ?? '';
-      if (id.isNotEmpty) {
-        return _resolvePoolCompatibleModel(id).option;
-      }
-      return _runDefaultModelOption;
-    }
     final preflightErrors = await Future.wait([
       for (final acc in bootedAccounts)
         () {
-          final targetModelId =
-              _resolvePoolCompatibleModel(snappedNodeOverrides[acc.id]).id ??
-              defaultModel;
+          final target = _resolveEffectiveRunModel(snappedNodeOverrides[acc.id]);
           return _nodes.preflightCheckNode(
             acc.id,
-            modelId: targetModelId,
-            modelOption: resolveModelOption(targetModelId),
+            modelId: target.id,
+            modelOption: target.option,
             isCancelled: stale,
           );
         }(),
@@ -796,7 +806,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
             workspaceContext: wsContext,
             workspaceMode: _runWorkspaceMode,
           ),
-          modelId: _nodeModelOverrides[lead.id] ?? defaultModel,
+          modelId: _resolveEffectiveRunModel(snappedNodeOverrides[lead.id]).id,
           workspaceUriOverride: null,
           includeWorkspace: false,
           isCoordinator: true,
@@ -1142,17 +1152,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
             : 'node_$sliceProfileId',
         profileId: execProfileId,
         prompt: effectivePrompt,
-        modelId:
-            (slice.modelOverride != null &&
-                slice.modelOverride!.trim().isNotEmpty
-            ? _resolvePoolCompatibleModel(slice.modelOverride).id
-            : null) ??
-            _runDefaultModelId ??
-            _resolvePoolCompatibleModel(
-              _controller.selectedModelOption?.id ??
-                  _controller.settings.selectedModel,
-              preferredOption: _controller.selectedModelOption,
-            ).id,
+        modelId: _resolveEffectiveRunModel(slice.modelOverride).id,
         workspaceUriOverride: effectiveWorkspaceUriOverride,
         includeWorkspace: includeWorkerWorkspace,
         onCascadeStarted: (cid) => _updateSliceByProfile(

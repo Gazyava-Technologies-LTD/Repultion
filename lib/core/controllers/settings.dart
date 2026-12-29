@@ -997,29 +997,106 @@ class SettingsController {
 
   bool get uiPreferencesReadFailed => _uiPreferencesReadFailed;
 
-  /// Backs up a corrupted/oversized `ui_preferences.json` to `.bak` and resets
-  /// preferences so saving custom models and UI state can resume cleanly.
+  @visibleForTesting
+  Future<void> Function(
+    String filePath,
+    double? normalized,
+    int homeGreetingNext,
+    List<Map<String, dynamic>> customModelsJson,
+    String? trustedRoot,
+  )?
+  debugWriteUiPreferences;
+
+  @visibleForTesting
+  void Function(File source, String backupPath)? debugBackupUiPreferences;
+
+  static String _pickUniqueBackupPath(String originalPath) {
+    final base = '$originalPath.bak';
+    if (FileSystemEntity.typeSync(base, followLinks: false) ==
+        FileSystemEntityType.notFound) {
+      return base;
+    }
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    for (var seq = 0; seq < 1000; seq++) {
+      final candidate = seq == 0 ? '$base.$stamp' : '$base.$stamp.$seq';
+      if (FileSystemEntity.typeSync(candidate, followLinks: false) ==
+          FileSystemEntityType.notFound) {
+        return candidate;
+      }
+    }
+    throw FileSystemException(
+      'Unable to allocate a unique backup path for ui_preferences.json',
+      originalPath,
+    );
+  }
+
+  /// Backs up a corrupted/oversized `ui_preferences.json` to a unique,
+  /// non-existing `.bak` file and atomically writes fresh preferences.
+  ///
+  /// Refuses to overwrite the original file or clear [uiPreferencesReadFailed]
+  /// unless BOTH the backup verification and atomic write succeed.
   Future<bool> resetCorruptedUiPreferences() async {
     if (_session.disposed) return false;
     final file = _uiPreferencesFile;
     if (file == null) return false;
     final trustedRoot = _uiPreferencesTrustedRoot;
+    final epoch = _uiPreferencesEpoch;
     try {
       _assertUiPrefsSafe(file, trustedRoot: trustedRoot);
-      if (FileSystemEntity.typeSync(file.path, followLinks: false) ==
-          FileSystemEntityType.file) {
-        final backupPath = '${file.path}.bak';
-        if (FileSystemEntity.typeSync(backupPath, followLinks: false) !=
-            FileSystemEntityType.link) {
+      final sourceType = FileSystemEntity.typeSync(
+        file.path,
+        followLinks: false,
+      );
+      if (sourceType == FileSystemEntityType.file) {
+        final expectedBytes = file.lengthSync();
+        final backupPath = _pickUniqueBackupPath(file.path);
+        final backupHook = debugBackupUiPreferences;
+        if (backupHook != null) {
+          backupHook(file, backupPath);
+        } else {
           file.copySync(backupPath);
         }
+        final backupType = FileSystemEntity.typeSync(
+          backupPath,
+          followLinks: false,
+        );
+        if (backupType != FileSystemEntityType.file ||
+            File(backupPath).lengthSync() != expectedBytes) {
+          throw FileSystemException(
+            'Backup verification failed for ui_preferences.json',
+            backupPath,
+          );
+        }
+      } else if (sourceType != FileSystemEntityType.notFound) {
+        throw FileSystemException(
+          'Refusing to reset non-regular ui_preferences.json entry',
+          file.path,
+        );
       }
     } catch (e, stack) {
       _reportCaught('UI_PREFS', e, stack, 'WARN');
-      _session.lastError = 'Failed to back up corrupted ui_preferences.json: $e';
+      _session.lastError =
+          'Failed to back up corrupted ui_preferences.json: $e';
       _notify({ChangeSlice.server});
       return false;
     }
+
+    await flushUiPreferences();
+    if (_session.disposed || epoch != _uiPreferencesEpoch) return false;
+
+    try {
+      final writer = debugWriteUiPreferences ?? _writeUiPreferences;
+      await writer(file.path, null, 0, const [], trustedRoot);
+    } catch (e, stack) {
+      _reportCaught('UI_PREFS', e, stack, 'WARN');
+      if (!_session.disposed) {
+        _session.lastError = 'Failed to write reset ui_preferences.json: $e';
+        _notify({ChangeSlice.server});
+      }
+      return false;
+    }
+    if (_session.disposed || epoch != _uiPreferencesEpoch) return false;
+
     _uiPreferencesReadFailed = false;
     _inspectorWidth = null;
     _homeGreetingNext = 0;
@@ -1029,8 +1106,6 @@ class SettingsController {
       ChangeSlice.mainConversation,
       ChangeSlice.server,
     });
-    _enqueueUiPreferencesWrite();
-    await flushUiPreferences();
     return true;
   }
 

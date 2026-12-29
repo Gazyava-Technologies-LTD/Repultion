@@ -262,6 +262,8 @@ class AgyController extends ControllerNotifications
       _backend.shutdown();
     } catch (e, st) {
       _reportCaught(scope, e, st);
+    } finally {
+      backendUpdates.dispose();
     }
   }
 
@@ -275,7 +277,6 @@ class AgyController extends ControllerNotifications
     _events.cancelPoll();
     pluginController.access.cancelAuthPollTimers();
     settingsController.stopWatching();
-    backendUpdates.dispose();
     _server.cancelFollowup();
     accountController.cancelModelsRetry();
     _trajectory.cancelCloudSync();
@@ -297,6 +298,7 @@ class AgyController extends ControllerNotifications
     voiceController.dispose();
     unregisterDiagLogSink(_diagSink);
     _shutdownBackendOnce('CORE_SHUTDOWN');
+    backendUpdates.dispose();
     super.dispose();
   }
 
@@ -1098,6 +1100,8 @@ class AgyController extends ControllerNotifications
     harness: harness,
     closeCustomStreamsForProfile: (profileId, reason) =>
         _streams.closeCustomStreamsForProfile(profileId, reason),
+    acquireBackendLease: (binaryPath) =>
+        backendUpdates.acquireLeaseForBinaryPath(binaryPath),
   );
 
   @override

@@ -110,16 +110,42 @@ class BackendUpdates {
   String? switchingBackendPath;
   final Map<int, String> _pendingSwitchPaths = {};
   final Object _leaseOwner = Object();
-  final Map<String, ({Directory root, String version, RandomAccessFile? raf})>
-  _heldLeases = {};
+  final Map<String, ({Directory root, String version})> _heldLeases = {};
+  ({Directory root, String version})? _heldExclusiveLock;
   bool _applyingBackendUpdate = false;
   String? _installingBackendVersion;
   String? _deletingBackendVersion;
   String? _deletingBackendPath;
   bool _deletingUnusedBackends = false;
 
-  void syncHeldVersionLeases() {
-    if (_session.disposed) return;
+  /// Ensures this controller holds a shared lease before starting, restarting,
+  /// or switching to a managed backend binary. Returns `false` and records
+  /// `_session.lastError` if another window or process holds an exclusive
+  /// delete/install lock on that version.
+  bool acquireLeaseForBinaryPath(String? binaryPath) {
+    if (_session.disposed) return false;
+    final trimmed = binaryPath?.trim() ?? '';
+    if (trimmed.isEmpty) return true;
+    final root = _managedRoot;
+    final ver = managedBackendVersionForPath(root, trimmed);
+    if (ver == null) return true;
+    final leaseKey = '${root.path}\x00$ver';
+    if (_heldLeases.containsKey(leaseKey)) return true;
+    if (!BackendVersionLockCoordinator.tryAcquireSharedLease(
+      root,
+      ver,
+      _leaseOwner,
+    )) {
+      _session.lastError =
+          'Cannot use language_server v$ver while another window is deleting or updating it.';
+      return false;
+    }
+    _heldLeases[leaseKey] = (root: root, version: ver);
+    return true;
+  }
+
+  bool syncHeldVersionLeases() {
+    if (_session.disposed) return false;
     final root = _managedRoot;
     final desiredVersions = <String>{};
     void addPath(String? candidate) {
@@ -134,8 +160,6 @@ class BackendUpdates {
     for (final path in _pendingSwitchPaths.values) {
       addPath(path);
     }
-    final installing = _installingBackendVersion?.trim() ?? '';
-    if (installing.isNotEmpty) desiredVersions.add(installing);
     final currentVer = backendUpdateStatus.currentVersion.trim();
     if (currentVer.isNotEmpty) {
       final hasManagedCurrent = backendUpdateStatus.installedBackends.any(
@@ -156,32 +180,42 @@ class BackendUpdates {
           held.root,
           held.version,
           _leaseOwner,
-          held.raf,
         );
       }
     }
 
+    var allAcquired = true;
     for (final ver in desiredVersions) {
       final leaseKey = '${root.path}\x00$ver';
       if (_heldLeases.containsKey(leaseKey)) continue;
-      final res = BackendVersionLockCoordinator.tryAcquireSharedLease(
+      if (BackendVersionLockCoordinator.tryAcquireSharedLease(
         root,
         ver,
         _leaseOwner,
-      );
-      if (res.acquired) {
-        _heldLeases[leaseKey] = (root: root, version: ver, raf: res.raf);
+      )) {
+        _heldLeases[leaseKey] = (root: root, version: ver);
+      } else {
+        allAcquired = false;
       }
     }
+    return allAcquired;
   }
 
   void dispose() {
+    final exclusive = _heldExclusiveLock;
+    if (exclusive != null) {
+      _heldExclusiveLock = null;
+      BackendVersionLockCoordinator.releaseExclusiveLock(
+        exclusive.root,
+        exclusive.version,
+        _leaseOwner,
+      );
+    }
     for (final held in _heldLeases.values.toList()) {
       BackendVersionLockCoordinator.releaseSharedLease(
         held.root,
         held.version,
         _leaseOwner,
-        held.raf,
       );
     }
     _heldLeases.clear();
@@ -562,17 +596,18 @@ class BackendUpdates {
     }
     final managedRoot = _managedRoot;
     final managedPath = _managedPath(target);
-    final deleteLock = BackendVersionLockCoordinator.tryAcquireDeleteLock(
+    if (!BackendVersionLockCoordinator.tryAcquireExclusiveLock(
       managedRoot,
       version,
       _leaseOwner,
-    );
-    if (!deleteLock.acquired) {
+      allowUpgradeFromOwnShared: false,
+    )) {
       _session.lastError =
           'Cannot delete v$version: version is currently in use by another window.';
       _notify({ChangeSlice.server});
       return false;
     }
+    _heldExclusiveLock = (root: managedRoot, version: version);
     _deletingBackendVersion = version;
     _deletingBackendPath = managedPath;
     _notify({ChangeSlice.server});
@@ -598,10 +633,11 @@ class BackendUpdates {
       }
       return false;
     } finally {
-      BackendVersionLockCoordinator.releaseDeleteLock(
+      _heldExclusiveLock = null;
+      BackendVersionLockCoordinator.releaseExclusiveLock(
         managedRoot,
         version,
-        deleteLock.raf,
+        _leaseOwner,
       );
       _deletingBackendVersion = null;
       _deletingBackendPath = null;
@@ -627,12 +663,15 @@ class BackendUpdates {
         if (_session.disposed) break;
         if (!canDeleteBackendVersion(target)) continue;
         final managedPath = _managedPath(target);
-        final deleteLock = BackendVersionLockCoordinator.tryAcquireDeleteLock(
+        if (!BackendVersionLockCoordinator.tryAcquireExclusiveLock(
           managedRoot,
           target.version,
           _leaseOwner,
-        );
-        if (!deleteLock.acquired) continue;
+          allowUpgradeFromOwnShared: false,
+        )) {
+          continue;
+        }
+        _heldExclusiveLock = (root: managedRoot, version: target.version);
         _deletingBackendPath = managedPath;
         try {
           final freed = deleter != null
@@ -650,10 +689,11 @@ class BackendUpdates {
           reportCaughtError('DELETE_BACKEND', e, stack);
           failed.add('v${target.version}');
         } finally {
-          BackendVersionLockCoordinator.releaseDeleteLock(
+          _heldExclusiveLock = null;
+          BackendVersionLockCoordinator.releaseExclusiveLock(
             managedRoot,
             target.version,
-            deleteLock.raf,
+            _leaseOwner,
           );
           _deletingBackendPath = null;
         }
@@ -721,26 +761,10 @@ class BackendUpdates {
     }
     final request = ++_backendSwitchRequest;
     _pendingSwitchPaths[request] = trimmed;
-    final targetVersion = managedBackendVersionForPath(_managedRoot, trimmed);
-    if (targetVersion != null &&
-        !_heldLeases.containsKey('${_managedRoot.path}\x00$targetVersion')) {
-      final lease = BackendVersionLockCoordinator.tryAcquireSharedLease(
-        _managedRoot,
-        targetVersion,
-        _leaseOwner,
-      );
-      if (!lease.acquired) {
-        _pendingSwitchPaths.remove(request);
-        _session.lastError =
-            'Cannot switch to language_server v$targetVersion while another window is deleting it.';
-        _notify({ChangeSlice.server});
-        return false;
-      }
-      _heldLeases['${_managedRoot.path}\x00$targetVersion'] = (
-        root: _managedRoot,
-        version: targetVersion,
-        raf: lease.raf,
-      );
+    if (!acquireLeaseForBinaryPath(trimmed)) {
+      _pendingSwitchPaths.remove(request);
+      _notify({ChangeSlice.server});
+      return false;
     }
     _notify({ChangeSlice.server});
     try {
@@ -847,11 +871,40 @@ class BackendUpdates {
       return;
     }
     final previousError = _session.lastError;
+    final needsExclusiveMutation = existing == null || reinstallPath != null;
+    final lockRoot = _managedRoot;
+    if (needsExclusiveMutation &&
+        !BackendVersionLockCoordinator.tryAcquireExclusiveLock(
+          lockRoot,
+          release.version,
+          _leaseOwner,
+          allowUpgradeFromOwnShared: reinstallPath != null,
+        )) {
+      _session.lastError =
+          'Cannot ${reinstallPath == null ? 'install' : 'reinstall'} v${release.version}: version is currently in use or locked by another window.';
+      _notify({ChangeSlice.server});
+      return;
+    }
+    if (needsExclusiveMutation) {
+      _heldExclusiveLock = (root: lockRoot, version: release.version);
+    }
     _applyingBackendUpdate = true;
     _installingBackendVersion = release.version;
     _backendInstallStage = 'Preparing v${release.version}…';
     _backendInstallProgress = 0.0;
     _notify({ChangeSlice.server});
+    var releasedExclusive = !needsExclusiveMutation;
+    void releaseInstallLock() {
+      if (releasedExclusive) return;
+      releasedExclusive = true;
+      _heldExclusiveLock = null;
+      BackendVersionLockCoordinator.releaseExclusiveLock(
+        lockRoot,
+        release.version,
+        _leaseOwner,
+      );
+    }
+
     try {
       if (existing != null && reinstallPath == null) {
         await _switchBackendBinary(existing.binaryPath, verify: true);
@@ -869,6 +922,7 @@ class BackendUpdates {
         },
       );
       if (_session.disposed) return;
+      releaseInstallLock();
       if (reinstallPath != null) {
         _failedManagedVerification.remove(reinstallPath);
         _alphaInstallationGeneration++;
@@ -891,6 +945,7 @@ class BackendUpdates {
         _notify({});
       }
     } finally {
+      releaseInstallLock();
       _applyingBackendUpdate = false;
       _installingBackendVersion = null;
       _backendInstallStage = '';

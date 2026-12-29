@@ -651,7 +651,8 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         expect(ctrl.slashCommands.map((c) => c.name), ['/cmd_MODEL_NEON']);
 
-        // Item 12: modelSelectorLock propagates to active and split panes and clears cleanly.
+        // Item 12: host-driven modelSelectorLock UI API (no language_server RPC emits it yet;
+        // verifies local lock propagation to active/split panes and clean clearing).
         await ctrl.selectConversation('conv-a');
         await ctrl.openSplitConversation('conv-b');
         ctrl.setModelSelectorLock(
