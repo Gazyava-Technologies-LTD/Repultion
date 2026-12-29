@@ -73,6 +73,9 @@ mixin ChatApi {
       split: split,
       cascadeId: cid,
     );
+    if (!split) {
+      chatController.syncSlashCommands();
+    }
   }
 
   void setModelSelectorLock(

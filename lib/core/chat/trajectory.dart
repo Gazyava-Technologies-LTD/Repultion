@@ -22,6 +22,7 @@ class TrajectoryController {
     required this._reportCaught,
     required this._desktop,
     required this._refreshConversations,
+    this._refreshSlashCommands,
   });
 
   final ServerSession _session;
@@ -35,6 +36,7 @@ class TrajectoryController {
   final ReportCaught _reportCaught;
   final DesktopService _desktop;
   final Future<void> Function() _refreshConversations;
+  final Future<void> Function()? _refreshSlashCommands;
   Timer? _cloudSyncTimer;
   Timer? _cloudIdleRetryTimer;
   int _cloudIdleRetryAttempt = 0;
@@ -548,11 +550,15 @@ class TrajectoryController {
     List<dynamic>? indices,
     bool replace = false,
   }) {
-    _state.observeGeneratorMetadatasModel(
+    final modelChanged = _state.observeGeneratorMetadatasModel(
       cascadeId,
       list,
       isRunning: !_state.stateFor(cascadeId).idle || _readActiveIsRunning(),
     );
+    if (modelChanged && cascadeId == _state.activeCascadeId) {
+      final refreshSlash = _refreshSlashCommands;
+      if (refreshSlash != null) unawaited(refreshSlash());
+    }
     if (replace && list.isNotEmpty) {
       _state.genCallUsage.clear();
       _state.stepTokenUsage.clear();

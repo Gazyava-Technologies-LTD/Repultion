@@ -140,6 +140,16 @@ class _TestCtrl extends HermeticTestController {
     );
   }
 
+  void observeActiveSteps(String cascadeId, List<ChatStep> steps) {
+    for (final step in steps) {
+      conversationState.activeStepsByIndex[step.index] = step;
+    }
+    conversationState.observeStepsModel(
+      cascadeId,
+      conversationState.activeStepsByIndex.values,
+    );
+  }
+
   void setRunningModel(String cascadeId, String label) {
     conversationState.recordRunningModel(cascadeId, label);
   }
@@ -353,7 +363,8 @@ void main() {
     ctrl.observeGenMeta('chat-c', backend.genMetadataByCascade['chat-c']!);
     expect(ctrl.selectedModelOption?.id, 'MODEL_CLAUDE_OPUS');
 
-    // Once a newer turn (step 3) runs on Helium, trajectory observation updates it.
+    // Metadata from the same turn (even with a larger step index) updates only
+    // the running model label and keeps the manual Opus pick for the next send.
     ctrl.observeGenMeta(
       'chat-c',
       [
@@ -364,6 +375,27 @@ void main() {
       ],
       isRunning: true,
     );
+    expect(ctrl.selectedModelOption?.id, 'MODEL_CLAUDE_OPUS');
+
+    // Once a real new user turn (step 2 userInput -> step 3 Helium) runs,
+    // trajectory observation unlocks the manual pick and reflects Helium.
+    ctrl.observeActiveSteps('chat-c', [
+      ChatStep.fromJson(2, {
+        'type': 'CORTEX_STEP_TYPE_USER_INPUT',
+        'userInput': {'userResponse': 'Prompt 2'},
+      }),
+      ChatStep.fromJson(3, {
+        'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        'status': 'CORTEX_STEP_STATUS_DONE',
+        'plannerResponse': {'response': 'Reply 2'},
+        'metadata': {
+          'modelInfo': {
+            'model': 'MODEL_HELIUM_LOW',
+            'displayName': 'Gemini 4 Helium (Low)',
+          },
+        },
+      }),
+    ]);
     expect(ctrl.selectedModelOption?.id, 'MODEL_HELIUM_LOW');
   });
 

@@ -426,6 +426,8 @@ const latvian = <String, String>{
   'Display name': 'Parādāmais nosaukums',
   'Model name': 'Modeļa nosaukums',
   'Base model (optional)': 'Bāzes modelis (neobligāti)',
+  'A custom model with this name already exists.':
+      'Pielāgots modelis ar šādu nosaukumu jau pastāv.',
   'No custom models configured yet.': 'Pielāgotie modeļi vēl nav pievienoti.',
   'Best of N': 'Best of N',
   'Best of N ({0})': 'Best of N ({0})',

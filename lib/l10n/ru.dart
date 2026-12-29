@@ -701,6 +701,8 @@ const russian = <String, String>{
   'Display name': 'Отображаемое имя',
   'Model name': 'Имя модели',
   'Base model (optional)': 'Базовая модель (необязательно)',
+  'A custom model with this name already exists.':
+      'Пользовательская модель с таким названием уже существует.',
   'No custom models configured yet.': 'Пользовательские модели пока не добавлены.',
   'Best of N': 'Best of N',
   'Best of N ({0})': 'Best of N ({0})',

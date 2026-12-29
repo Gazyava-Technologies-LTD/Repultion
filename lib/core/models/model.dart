@@ -77,13 +77,33 @@ class ModelOption {
     return v;
   }
 
-  Map<String, dynamic> toModelOrAliasJson() {
-    if (modelEnum != null) {
-      return {'model': modelEnum};
+  /// True when this model can produce a valid protocol `ModelOrAlias` specifier
+  /// (non-disabled, and for custom models backed by a real server `modelEnum`
+  /// or `alias` rather than the synthetic `custom:<label>` UI ID).
+  bool get hasValidProtocolModel {
+    if (disabled) return false;
+    if (validPlanModelEnum != null) return true;
+    if (alias != null && alias.toString().trim().isNotEmpty) return true;
+    return !isCustom && id.trim().isNotEmpty;
+  }
+
+  Map<String, dynamic>? toRequestedModelOrAliasJson() {
+    final validEnum = validPlanModelEnum;
+    if (validEnum != null) {
+      return {'model': validEnum};
     }
-    if (alias != null) {
+    if (alias != null && alias.toString().trim().isNotEmpty) {
       return {'alias': alias};
     }
+    if (!isCustom && id.trim().isNotEmpty) {
+      return {'model': id};
+    }
+    return null;
+  }
+
+  Map<String, dynamic> toModelOrAliasJson() {
+    final requested = toRequestedModelOrAliasJson();
+    if (requested != null) return requested;
     return {'model': id};
   }
 
@@ -293,19 +313,32 @@ class CustomModelConfig {
       );
 
   ModelOption toModelOption({List<ModelOption> baseModels = const []}) {
+    final serverModels = baseModels.where((m) => !m.isCustom).toList();
     ModelOption? base;
     if (baseModelId.isNotEmpty) {
-      for (final m in baseModels) {
+      for (final m in serverModels) {
         if (m.id == baseModelId ||
             m.modelEnum?.toString() == baseModelId ||
+            m.alias?.toString() == baseModelId ||
             m.label == baseModelId) {
           base = m;
           break;
         }
       }
+    } else if (serverModels.isNotEmpty) {
+      for (final m in serverModels) {
+        if (m.isRecommended && !m.disabled) {
+          base = m;
+          break;
+        }
+      }
+      base ??= serverModels.firstWhere(
+        (m) => !m.disabled,
+        orElse: () => serverModels.first,
+      );
     }
-    final resolvedEnum = base?.validPlanModelEnum ??
-        (baseModelId.isNotEmpty ? baseModelId : null);
+    final resolvedEnum = base?.validPlanModelEnum;
+    final resolvedAlias = resolvedEnum == null ? base?.alias : null;
     final override = <String, dynamic>{
       'displayName': label,
       'chatModelName': modelName,
@@ -317,7 +350,7 @@ class CustomModelConfig {
       label: label,
       id: optionId,
       modelEnum: resolvedEnum,
-      alias: base?.alias,
+      alias: resolvedAlias,
       provider: 'custom',
       description: modelName,
       tagTitle: 'Custom',

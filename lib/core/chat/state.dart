@@ -278,6 +278,12 @@ class ConversationState {
   /// an explicit pick until a new turn advances past it.
   final Map<String, int> conversationModelPickSteps = {};
 
+  /// Latest `userInput` step index when the user explicitly picked a model in a
+  /// conversation. Additional steps or metadata from the same in-flight turn
+  /// update only [runningModelLabels] and do not clear the manual pick until a
+  /// new user turn starts.
+  final Map<String, int> conversationModelPickUserSteps = {};
+
   /// Display label of the model actively executing the current turn per
   /// conversation (decoupled from the picker so switching models mid-turn does
   /// not misreport the running turn's model).
@@ -434,30 +440,116 @@ class ConversationState {
   }) {
     final models = scopedModels ?? _readModels();
     if (models.isEmpty) return option;
+    final hasEnabledReplacement = models.any((m) => !m.disabled);
+    ModelOption? accept(ModelOption candidate) {
+      if (candidate.disabled && hasEnabledReplacement) return null;
+      return candidate;
+    }
+
     for (final m in models) {
-      if (m.id == option.id) return m;
+      if (m.id == option.id) return accept(m);
+    }
+    if (option.isCustom) {
+      final optName = option.customModelInfoOverride?['modelName']
+          ?.toString()
+          .trim();
+      for (final m in models) {
+        if (!m.isCustom) continue;
+        if (m.label == option.label ||
+            (optName != null &&
+                optName.isNotEmpty &&
+                m.customModelInfoOverride?['modelName']?.toString().trim() ==
+                    optName)) {
+          return accept(m);
+        }
+      }
+      return requireMembership ? null : (hasEnabledReplacement ? null : option);
     }
     if (option.modelEnum != null) {
       for (final m in models) {
+        if (m.isCustom) continue;
         if (m.modelEnum == option.modelEnum ||
             (m.modelEnum != null &&
                 m.modelEnum.toString() == option.modelEnum.toString())) {
-          return m;
+          return accept(m);
         }
       }
     }
     if (option.alias != null) {
       for (final m in models) {
+        if (m.isCustom) continue;
         if (m.alias == option.alias ||
             (m.alias != null && m.alias.toString() == option.alias.toString())) {
-          return m;
+          return accept(m);
         }
       }
     }
     for (final m in models) {
-      if (m.label == option.label) return m;
+      if (m.label == option.label) return accept(m);
     }
     return requireMembership ? null : option;
+  }
+
+  ModelOption? _matchCustomModelOption(
+    List<ModelOption> models, {
+    String? modelName,
+    String? displayLabel,
+  }) {
+    final cleanLabel = displayLabel?.trim() ?? '';
+    final cleanName = modelName?.trim() ?? '';
+    if (cleanLabel.isEmpty && cleanName.isEmpty) return null;
+    final customModels = models.where((m) => m.isCustom).toList();
+    if (customModels.isEmpty) return null;
+    if (cleanLabel.isNotEmpty) {
+      for (final m in customModels) {
+        if (m.label == cleanLabel || m.id == 'custom:$cleanLabel') return m;
+      }
+      final lowerLabel = cleanLabel.toLowerCase();
+      for (final m in customModels) {
+        if (m.label.toLowerCase() == lowerLabel ||
+            m.id.toLowerCase() == 'custom:$lowerLabel') {
+          return m;
+        }
+      }
+    }
+    if (cleanName.isNotEmpty) {
+      for (final m in customModels) {
+        final ovName = m.customModelInfoOverride?['modelName']
+            ?.toString()
+            .trim();
+        final ovChat = m.customModelInfoOverride?['chatModelName']
+            ?.toString()
+            .trim();
+        if (m.id == cleanName ||
+            m.label == cleanName ||
+            ovName == cleanName ||
+            ovChat == cleanName) {
+          return m;
+        }
+      }
+      final lowerName = cleanName.toLowerCase();
+      for (final m in customModels) {
+        final ovName =
+            m.customModelInfoOverride?['modelName']
+                ?.toString()
+                .trim()
+                .toLowerCase() ??
+            '';
+        final ovChat =
+            m.customModelInfoOverride?['chatModelName']
+                ?.toString()
+                .trim()
+                .toLowerCase() ??
+            '';
+        if (m.id.toLowerCase() == lowerName ||
+            m.label.toLowerCase() == lowerName ||
+            ovName == lowerName ||
+            ovChat == lowerName) {
+          return m;
+        }
+      }
+    }
+    return null;
   }
 
   ModelOption? matchModelOption({
@@ -465,13 +557,25 @@ class ConversationState {
     Object? alias,
     String? modelName,
     String? displayLabel,
+    bool preferCustom = false,
     List<ModelOption>? scopedModels,
   }) {
     final models = scopedModels ?? _readModels();
     if (models.isEmpty) return null;
+    if (preferCustom ||
+        (modelName != null && modelName.trim().isNotEmpty) ||
+        (displayLabel != null && displayLabel.trim().isNotEmpty)) {
+      final customMatch = _matchCustomModelOption(
+        models,
+        modelName: modelName,
+        displayLabel: displayLabel,
+      );
+      if (customMatch != null) return customMatch;
+    }
     if (_isValidModelValue(modelEnum)) {
       final enumStr = modelEnum.toString().trim();
       for (final m in models) {
+        if (m.isCustom) continue;
         if (m.modelEnum == modelEnum ||
             (m.modelEnum != null && m.modelEnum.toString() == enumStr) ||
             m.id == enumStr) {
@@ -482,6 +586,7 @@ class ConversationState {
     if (_isValidModelValue(alias)) {
       final aliasStr = alias.toString().trim();
       for (final m in models) {
+        if (m.isCustom) continue;
         if (m.alias == alias ||
             (m.alias != null && m.alias.toString() == aliasStr) ||
             m.id == aliasStr) {
@@ -600,6 +705,24 @@ class ConversationState {
     return summaryCount > 0 ? summaryCount - 1 : -1;
   }
 
+  int _currentUserStepWatermarkFor(String cascadeId) {
+    Iterable<ChatStep>? steps;
+    if (cascadeId == activeCascadeId && activeStepsByIndex.isNotEmpty) {
+      steps = activeStepsByIndex.values;
+    } else if (cascadeId == splitCascadeId && splitStepsByIndex.isNotEmpty) {
+      steps = splitStepsByIndex.values;
+    }
+    var maxUser = -1;
+    if (steps != null) {
+      for (final step in steps) {
+        if (step.kind == ChatStepKind.userInput && step.index > maxUser) {
+          maxUser = step.index;
+        }
+      }
+    }
+    return maxUser;
+  }
+
   void pickModelForConversation(
     String cascadeId,
     ModelOption model, {
@@ -610,6 +733,9 @@ class ConversationState {
     conversationModelHints.remove(cascadeId);
     conversationModelPickSteps[cascadeId] =
         atStep ?? _currentStepWatermarkFor(cascadeId);
+    conversationModelPickUserSteps[cascadeId] = _currentUserStepWatermarkFor(
+      cascadeId,
+    );
   }
 
   void seedConversationModel(
@@ -646,7 +772,9 @@ class ConversationState {
     Object? alias,
     String? modelName,
     String? label,
+    bool preferCustom = false,
     int? stepWatermark,
+    int? userStepWatermark,
     bool updateRunningLabel = false,
   }) {
     if (cascadeId.isEmpty) return false;
@@ -657,6 +785,7 @@ class ConversationState {
           alias: alias,
           modelName: modelName,
           displayLabel: label,
+          preferCustom: preferCustom,
           scopedModels: _modelsForCascade(cascadeId),
         );
     final effectiveLabel = (resolved?.label ?? label ?? modelName ?? '').trim();
@@ -671,10 +800,18 @@ class ConversationState {
 
     final pickAt = conversationModelPickSteps[cascadeId];
     if (pickAt != null) {
-      if (stepWatermark == null || stepWatermark <= pickAt) {
+      final pickUserAt = conversationModelPickUserSteps[cascadeId];
+      final hasNewUserTurn =
+          pickUserAt != null &&
+          userStepWatermark != null &&
+          userStepWatermark > pickUserAt &&
+          stepWatermark != null &&
+          stepWatermark > userStepWatermark;
+      if (!hasNewUserTurn) {
         return changed;
       }
       conversationModelPickSteps.remove(cascadeId);
+      conversationModelPickUserSteps.remove(cascadeId);
     }
 
     if (resolved != null) {
@@ -729,6 +866,7 @@ class ConversationState {
       modelName: info?.modelName,
       label: label,
       stepWatermark: latestModelStep.index,
+      userStepWatermark: lastUserIndex,
       updateRunningLabel: inCurrentTurn && isRunning,
     );
   }
@@ -869,6 +1007,7 @@ class ConversationState {
       alias: alias,
       modelName: modelName,
       label: customLabel,
+      preferCustom: customLabel != null && customLabel.isNotEmpty,
       stepWatermark: stepWatermark,
       updateRunningLabel: isRunning,
     );
@@ -909,6 +1048,7 @@ class ConversationState {
     conversationModels.remove(cascadeId);
     conversationModelHints.remove(cascadeId);
     conversationModelPickSteps.remove(cascadeId);
+    conversationModelPickUserSteps.remove(cascadeId);
     runningModelLabels.remove(cascadeId);
     conversationOrchestratorExecutors.remove(cascadeId);
     modelSelectorLocks.remove(cascadeId);
@@ -921,6 +1061,7 @@ class ConversationState {
     conversationModels.clear();
     conversationModelHints.clear();
     conversationModelPickSteps.clear();
+    conversationModelPickUserSteps.clear();
     runningModelLabels.clear();
     conversationOrchestratorExecutors.clear();
     modelSelectorLocks.clear();

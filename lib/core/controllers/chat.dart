@@ -386,6 +386,8 @@ class ChatController {
     _notify(slices);
   }
 
+  void syncSlashCommands() => unawaited(_refreshSlashCommands());
+
   Map<String, dynamic> buildMessageRequest({
     required bool isCloud,
     required ModelOption? model,
@@ -401,6 +403,7 @@ class ChatController {
       _ => 'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO',
     };
     final planModel = model?.validPlanModelEnum;
+    final requestedModel = model?.toRequestedModelOrAliasJson();
     final execModel = model?.isOrchestrator == true
         ? (hasExplicitOrchestratorExecutor
               ? orchestratorExecutor
@@ -412,7 +415,7 @@ class ChatController {
     final customModelName = customOverride?['modelName']?.toString().trim();
     final plannerConfig = <String, dynamic>{
       'planModel': ?planModel,
-      if (model != null) 'requestedModel': model.toModelOrAliasJson(),
+      'requestedModel': ?requestedModel,
       if (customModelName != null && customModelName.isNotEmpty)
         'modelName': customModelName,
       if (customOverride != null && customOverride.isNotEmpty)
@@ -512,7 +515,7 @@ class ChatController {
       _onActiveConversationChanged?.call(cascadeId);
       _releaseInactiveCaches();
     }
-    if (_state.activeIsCloud != prevIsCloud) {
+    if (switching || _state.activeIsCloud != prevIsCloud) {
       unawaited(_refreshSlashCommands());
     }
     _notify({
@@ -573,7 +576,9 @@ class ChatController {
         }
       }
       _state.lastWaitingStepIndex = maxWaiting;
-      _state.observeStepsModel(cascadeId, _state.activeStepsByIndex.values);
+      if (_state.observeStepsModel(cascadeId, _state.activeStepsByIndex.values)) {
+        unawaited(_refreshSlashCommands());
+      }
       _state.failedHistoryLoads.remove(cascadeId);
     } catch (e) {
       _reportCaught('SELECT_CONVERSATION', e);
@@ -691,7 +696,8 @@ class ChatController {
       _onActiveConversationChanged?.call(null);
       _releaseInactiveCaches();
     }
-    if (_state.activeIsCloud != prevIsCloud && _session.serverStatus.isRunning) {
+    if ((switching || _state.activeIsCloud != prevIsCloud) &&
+        _session.serverStatus.isRunning) {
       unawaited(_refreshSlashCommands());
     }
     if (!preserveDraft) _clearDraft(null);

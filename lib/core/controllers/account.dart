@@ -49,7 +49,10 @@ class AccountController {
     this._refreshCloudEnvironments,
     this._hasCloudUnavailableReason,
     this._isClusterRunActive,
-  });
+    List<ModelOption> Function()? readCustomModelOptions,
+  }) : _readCustomModelOptions = readCustomModelOptions ?? _emptyCustomModels;
+
+  static List<ModelOption> _emptyCustomModels() => const [];
 
   final ServerSession _session;
   final List<AccountProfile> Function() _readAccounts;
@@ -90,9 +93,11 @@ class AccountController {
   final Future<void> Function()? _refreshCloudEnvironments;
   final bool Function()? _hasCloudUnavailableReason;
   final bool Function()? _isClusterRunActive;
+  final List<ModelOption> Function() _readCustomModelOptions;
   Timer? _modelsRetryTimer;
   int _modelsRetryAttempts = 0;
   int _modelsRequestSeq = 0;
+  int _remoteModelsRequestSeq = 0;
   int profileSwitchRequest = 0;
 
   AuthStatus authStatus = const AuthStatus();
@@ -245,20 +250,24 @@ class AccountController {
       _readAccounts().where((a) => a.isPro).toList();
 
   ModelOption? get selectedModelOption {
-    if (models.isEmpty) return null;
+    final available = [...models, ..._readCustomModelOptions()];
+    if (available.isEmpty) return null;
     final rawSel = _session.settings.selectedModel;
     final sel = (rawSel != null && rawSel.isNotEmpty)
         ? (deprecatedModelReplacements[rawSel] ?? rawSel)
         : rawSel;
     if (sel != null && sel.isNotEmpty) {
-      for (final m in models) {
+      for (final m in available) {
         if ((m.id == sel || m.label == sel) && !m.disabled) return m;
       }
     }
     for (final m in models) {
       if (m.isRecommended && !m.disabled) return m;
     }
-    return models.firstWhere((m) => !m.disabled, orElse: () => models.first);
+    return available.firstWhere(
+      (m) => !m.disabled,
+      orElse: () => available.first,
+    );
   }
 
   Future<void> refreshAuthAndProfile() async {
@@ -266,6 +275,7 @@ class AccountController {
     final context = _session.serverContext;
     final profileId = _session.serverProfileId;
     final modelsSeq = _modelsRequestSeq;
+    final remoteSeq = _remoteModelsRequestSeq;
     if (profileId == null) return;
     try {
       // Query auth and user status in parallel so the UI updates immediately without
@@ -364,8 +374,14 @@ class AccountController {
         planName: plan,
         isPro: isPro,
       );
-      if (remoteModelConfig != null && modelsSeq == _modelsRequestSeq) {
-        if (_applyRemoteModelConfigData(remoteModelConfig)) {
+      if (gotUserStatus && remoteSeq == _remoteModelsRequestSeq) {
+        if (remoteModelConfig != null) {
+          if (_applyRemoteModelConfigData(remoteModelConfig)) {
+            _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
+          }
+        } else if (remoteModels.isNotEmpty || _remoteSelectedModelId != null) {
+          remoteModels = const [];
+          _remoteSelectedModelId = null;
           _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
         }
       }
@@ -900,9 +916,12 @@ class AccountController {
       if (_session.disposed || context != _session.serverContext) return;
       cancelModelsRetry();
       _modelsRequestSeq++;
+      _remoteModelsRequestSeq++;
       _quota.forgetActiveQuota();
       authStatus = const AuthStatus();
       models = const [];
+      remoteModels = const [];
+      _remoteSelectedModelId = null;
       modelModes = const [];
       unawaited(_refreshSlashCommands(clearOnError: true));
       final activeId = _session.serverProfileId ?? _readActiveAccount().id;
@@ -1026,6 +1045,7 @@ class AccountController {
     }
 
     if (!loaded && isCurrent()) {
+      final remoteSeq = _remoteModelsRequestSeq;
       try {
         final userResp = await _rpc('GetUserStatus');
         if (!isCurrent()) return;
@@ -1035,9 +1055,15 @@ class AccountController {
           loaded = _applyModelConfigData(embedded);
           if (loaded) _notify({ChangeSlice.settings});
         }
-        final remoteOverride = us?['remoteCascadeModelConfigOverride'];
-        if (remoteOverride is Map<String, dynamic>) {
-          if (_applyRemoteModelConfigData(remoteOverride)) {
+        if (us != null && remoteSeq == _remoteModelsRequestSeq) {
+          final remoteOverride = us['remoteCascadeModelConfigOverride'];
+          if (remoteOverride is Map<String, dynamic>) {
+            if (_applyRemoteModelConfigData(remoteOverride)) {
+              _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
+            }
+          } else if (remoteModels.isNotEmpty || _remoteSelectedModelId != null) {
+            remoteModels = const [];
+            _remoteSelectedModelId = null;
             _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
           }
         }
@@ -1072,6 +1098,7 @@ class AccountController {
 
   void resetProfile() {
     _modelsRequestSeq++;
+    _remoteModelsRequestSeq++;
     _submittingAuthCodeContext = null;
     _submitAuthCodeSeq++;
     _loggingOutContext = null;

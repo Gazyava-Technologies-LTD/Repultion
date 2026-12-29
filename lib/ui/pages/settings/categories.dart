@@ -337,69 +337,96 @@ Future<void> _showCustomModelDialog(
   try {
     final saved = await showManagedDialog<CustomModelConfig>(
       context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: Text(
-          existing == null
-              ? dialogCtx.tr('Add custom model')
-              : dialogCtx.tr('Edit custom model'),
-        ),
-        content: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 400),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                key: const ValueKey('custom_model_label_field'),
-                controller: labelCtrl,
-                decoration: InputDecoration(
-                  labelText: dialogCtx.tr('Display name'),
-                  hintText: 'My Custom Model',
-                ),
+      builder: (dialogCtx) {
+        String? validationError;
+        return StatefulBuilder(
+          builder: (dialogCtx, setDialogState) => AlertDialog(
+            title: Text(
+              existing == null
+                  ? dialogCtx.tr('Add custom model')
+                  : dialogCtx.tr('Edit custom model'),
+            ),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 400),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    key: const ValueKey('custom_model_label_field'),
+                    controller: labelCtrl,
+                    onChanged: (_) {
+                      if (validationError != null) {
+                        setDialogState(() => validationError = null);
+                      }
+                    },
+                    decoration: InputDecoration(
+                      labelText: dialogCtx.tr('Display name'),
+                      hintText: 'My Custom Model',
+                      errorText: validationError,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    key: const ValueKey('custom_model_name_field'),
+                    controller: modelNameCtrl,
+                    decoration: InputDecoration(
+                      labelText: dialogCtx.tr('Model name'),
+                      hintText: 'gemini-custom-preview',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    key: const ValueKey('custom_model_base_field'),
+                    controller: baseIdCtrl,
+                    decoration: InputDecoration(
+                      labelText: dialogCtx.tr('Base model (optional)'),
+                      hintText: ctrl.models.isNotEmpty
+                          ? ctrl.models.first.id
+                          : '',
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 10),
-              TextField(
-                key: const ValueKey('custom_model_name_field'),
-                controller: modelNameCtrl,
-                decoration: InputDecoration(
-                  labelText: dialogCtx.tr('Model name'),
-                  hintText: 'gemini-custom-preview',
-                ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogCtx).pop(),
+                child: Text(dialogCtx.tr('Cancel')),
               ),
-              const SizedBox(height: 10),
-              TextField(
-                key: const ValueKey('custom_model_base_field'),
-                controller: baseIdCtrl,
-                decoration: InputDecoration(
-                  labelText: dialogCtx.tr('Base model (optional)'),
-                  hintText: ctrl.models.isNotEmpty ? ctrl.models.first.id : '',
-                ),
+              FilledButton(
+                key: const ValueKey('custom_model_save_button'),
+                onPressed: () {
+                  final label = labelCtrl.text.trim();
+                  final name = modelNameCtrl.text.trim();
+                  if (label.isEmpty || name.isEmpty) return;
+                  final duplicate = ctrl.customModels.any(
+                    (c) =>
+                        c.label == label &&
+                        (existing == null || c.label != existing.label),
+                  );
+                  if (duplicate) {
+                    setDialogState(
+                      () => validationError = dialogCtx.tr(
+                        'A custom model with this name already exists.',
+                      ),
+                    );
+                    return;
+                  }
+                  Navigator.of(dialogCtx).pop(
+                    CustomModelConfig(
+                      label: label,
+                      modelName: name,
+                      baseModelId: baseIdCtrl.text.trim(),
+                      thinkingLevel: existing?.thinkingLevel ?? '',
+                    ),
+                  );
+                },
+                child: Text(dialogCtx.tr('Save')),
               ),
             ],
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogCtx).pop(),
-            child: Text(dialogCtx.tr('Cancel')),
-          ),
-          FilledButton(
-            key: const ValueKey('custom_model_save_button'),
-            onPressed: () {
-              final label = labelCtrl.text.trim();
-              final name = modelNameCtrl.text.trim();
-              if (label.isEmpty || name.isEmpty) return;
-              Navigator.of(dialogCtx).pop(
-                CustomModelConfig(
-                  label: label,
-                  modelName: name,
-                  baseModelId: baseIdCtrl.text.trim(),
-                ),
-              );
-            },
-            child: Text(dialogCtx.tr('Save')),
-          ),
-        ],
-      ),
+        );
+      },
     );
     if (saved != null) {
       ctrl.saveCustomModel(saved, oldLabel: existing?.label);

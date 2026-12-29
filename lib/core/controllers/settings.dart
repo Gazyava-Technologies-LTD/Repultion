@@ -793,6 +793,19 @@ class SettingsController {
     }
   }
 
+  static const int kMaxUiPreferencesBytes = 65536;
+  bool _uiPreferencesReadFailed = false;
+
+  static String _encodeUiPreferencesPayload({
+    required double? normalized,
+    required int homeGreetingNext,
+    required List<Map<String, dynamic>> customModelsJson,
+  }) => jsonEncode({
+    'inspectorWidth': ?normalized,
+    if (homeGreetingNext != 0) 'homeGreetingNext': homeGreetingNext,
+    if (customModelsJson.isNotEmpty) 'customModels': customModelsJson,
+  });
+
   void loadUiPreferences(String? dataDir, {String? homeDir}) {
     if (_session.disposed) return;
     final file = File(p.normalize(uiPreferencesFile(dataDir).absolute.path));
@@ -814,39 +827,58 @@ class SettingsController {
     double? parsed;
     int parsedGreeting = 0;
     var parsedCustomModels = const <CustomModelConfig>[];
+    var readFailed = false;
     try {
       _assertUiPrefsSafe(file, trustedRoot: trustedRoot);
       final fileType = FileSystemEntity.typeSync(file.path, followLinks: false);
-      if (fileType == FileSystemEntityType.file && file.lengthSync() <= 65536) {
-        final decoded = jsonDecode(file.readAsStringSync());
-        if (decoded is Map<String, dynamic>) {
-          final raw = decoded['inspectorWidth'];
-          if (raw is num && raw.isFinite && raw > 0) {
-            parsed = raw.toDouble();
-          }
-          final rawGreeting = decoded['homeGreetingNext'];
-          if (rawGreeting is int && rawGreeting >= 0) {
-            parsedGreeting = rawGreeting % kHomeGreetingCount;
-          }
-          final rawCustom = decoded['customModels'];
-          if (rawCustom is List) {
-            parsedCustomModels = List<CustomModelConfig>.unmodifiable(
-              [
-                for (final item in rawCustom)
-                  if (item is Map<String, dynamic>)
-                    CustomModelConfig.fromJson(item),
-              ].where((c) => c.label.isNotEmpty && c.modelName.isNotEmpty),
-            );
+      if (fileType == FileSystemEntityType.file) {
+        if (file.lengthSync() > kMaxUiPreferencesBytes) {
+          readFailed = true;
+          _reportCaught(
+            'UI_PREFS',
+            FileSystemException(
+              'UI preferences file exceeds $kMaxUiPreferencesBytes byte limit',
+              file.path,
+            ),
+            StackTrace.current,
+            'WARN',
+          );
+        } else {
+          final decoded = jsonDecode(file.readAsStringSync());
+          if (decoded is Map<String, dynamic>) {
+            final raw = decoded['inspectorWidth'];
+            if (raw is num && raw.isFinite && raw > 0) {
+              parsed = raw.toDouble();
+            }
+            final rawGreeting = decoded['homeGreetingNext'];
+            if (rawGreeting is int && rawGreeting >= 0) {
+              parsedGreeting = rawGreeting % kHomeGreetingCount;
+            }
+            final rawCustom = decoded['customModels'];
+            if (rawCustom is List) {
+              parsedCustomModels = List<CustomModelConfig>.unmodifiable(
+                [
+                  for (final item in rawCustom)
+                    if (item is Map<String, dynamic>)
+                      CustomModelConfig.fromJson(item),
+                ].where((c) => c.label.isNotEmpty && c.modelName.isNotEmpty),
+              );
+            }
+          } else {
+            readFailed = true;
           }
         }
       }
     } catch (e, stack) {
       _reportCaught('UI_PREFS', e, stack, 'DEBUG');
+      readFailed = true;
       parsed = null;
       parsedGreeting = 0;
       parsedCustomModels = const [];
     }
     if (_session.disposed) return;
+    _uiPreferencesReadFailed = readFailed;
+    if (readFailed) return;
     _homeGreetingNext = parsedGreeting;
     final customChanged =
         jsonEncode([for (final c in _customModels) c.toJson()]) !=
@@ -883,12 +915,19 @@ class SettingsController {
           staged.path,
         );
       }
-      final payload = jsonEncode({
-        'inspectorWidth': ?normalized,
-        if (homeGreetingNext != 0) 'homeGreetingNext': homeGreetingNext,
-        if (customModelsJson.isNotEmpty) 'customModels': customModelsJson,
-      });
-      staged.writeAsStringSync(payload, flush: true);
+      final payload = _encodeUiPreferencesPayload(
+        normalized: normalized,
+        homeGreetingNext: homeGreetingNext,
+        customModelsJson: customModelsJson,
+      );
+      final encodedBytes = utf8.encode(payload);
+      if (encodedBytes.length > kMaxUiPreferencesBytes) {
+        throw FileSystemException(
+          'UI preferences exceed $kMaxUiPreferencesBytes byte limit',
+          filePath,
+        );
+      }
+      staged.writeAsBytesSync(encodedBytes, flush: true);
       _assertUiPrefsSafe(file, trustedRoot: trustedRoot);
       staged.renameSync(file.path);
     } finally {
@@ -922,7 +961,7 @@ class SettingsController {
 
   void _enqueueUiPreferencesWrite() {
     final file = _uiPreferencesFile;
-    if (file == null || _session.disposed) return;
+    if (file == null || _session.disposed || _uiPreferencesReadFailed) return;
     final filePath = file.path;
     final trustedRoot = _uiPreferencesTrustedRoot;
     final epoch = _uiPreferencesEpoch;
@@ -966,11 +1005,22 @@ class SettingsController {
     return current;
   }
 
-  void saveCustomModel(CustomModelConfig config, {String? oldLabel}) {
-    if (_session.disposed) return;
+  bool saveCustomModel(CustomModelConfig config, {String? oldLabel}) {
+    if (_session.disposed) return false;
     final label = config.label.trim();
     final modelName = config.modelName.trim();
-    if (label.isEmpty || modelName.isEmpty) return;
+    if (label.isEmpty || modelName.isEmpty) return false;
+    final prevKey = oldLabel?.trim();
+    final isEditing = prevKey != null && prevKey.isNotEmpty;
+    final collides = _customModels.any(
+      (existing) =>
+          existing.label == label && (!isEditing || existing.label != prevKey),
+    );
+    if (collides) {
+      _session.lastError = 'A custom model named "$label" already exists.';
+      _notify({});
+      return false;
+    }
     final normalized = CustomModelConfig(
       label: label,
       modelName: modelName,
@@ -979,24 +1029,30 @@ class SettingsController {
     );
     final next = <CustomModelConfig>[];
     var replaced = false;
-    final prevKey = oldLabel?.trim();
     for (final existing in _customModels) {
-      if (prevKey != null && prevKey.isNotEmpty && existing.label == prevKey) {
+      if (isEditing && existing.label == prevKey) {
         next.add(normalized);
         replaced = true;
-      } else if (existing.label == label) {
-        if (!replaced) {
-          next.add(normalized);
-          replaced = true;
-        }
       } else {
         next.add(existing);
       }
     }
     if (!replaced) next.add(normalized);
+    final payload = _encodeUiPreferencesPayload(
+      normalized: _inspectorWidth,
+      homeGreetingNext: _homeGreetingNext,
+      customModelsJson: [for (final c in next) c.toJson()],
+    );
+    if (utf8.encode(payload).length > kMaxUiPreferencesBytes) {
+      _session.lastError =
+          'Custom models exceed the ${kMaxUiPreferencesBytes ~/ 1024} KiB preferences limit.';
+      _notify({});
+      return false;
+    }
     _customModels = List<CustomModelConfig>.unmodifiable(next);
     _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
     _enqueueUiPreferencesWrite();
+    return true;
   }
 
   void removeCustomModel(String label) {

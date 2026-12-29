@@ -438,13 +438,18 @@ class AgyController extends ControllerNotifications
         : [...models, ...customModelOptions];
   }
 
-  void saveCustomModel(CustomModelConfig config, {String? oldLabel}) {
-    settingsController.saveCustomModel(config, oldLabel: oldLabel);
+  bool saveCustomModel(CustomModelConfig config, {String? oldLabel}) {
+    final saved = settingsController.saveCustomModel(
+      config,
+      oldLabel: oldLabel,
+    );
+    if (!saved) return false;
     conversationState.handleCustomModelUpdated(
       config.toModelOption(baseModels: models),
       oldLabel: oldLabel,
     );
     chatController.notifyConversationSlices(split: false);
+    return true;
   }
 
   void removeCustomModel(String label) {
@@ -934,6 +939,7 @@ class AgyController extends ControllerNotifications
     reportCaught: _reportCaught,
     desktop: desktopService,
     refreshConversations: refreshConversations,
+    refreshSlashCommands: refreshSlashCommands,
   );
 
   @override
@@ -1151,6 +1157,7 @@ class AgyController extends ControllerNotifications
     hasCloudUnavailableReason: () => cloudUnavailableReason != null,
     isClusterRunActive: () =>
         harness.isRunning || harness.phase == HarnessPhase.awaitingPlanApproval,
+    readCustomModelOptions: () => customModelOptions,
   );
 
   @override

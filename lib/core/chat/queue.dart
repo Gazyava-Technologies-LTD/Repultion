@@ -582,6 +582,12 @@ class MessageQueue {
         !_session.serverStatus.isRunning) {
       return;
     }
+    if (model != null && model.isCustom && !model.hasValidProtocolModel) {
+      _session.lastError =
+          'Custom model "${model.label}" has an unknown or unavailable base model.';
+      _notify({});
+      return;
+    }
     if (_retryUnconfirmedSend(cascadeId, trimmed, const [])) return;
     final request = _buildMessageRequest(
       isCloud: _state.isCloudConversation(cascadeId),
@@ -1172,6 +1178,12 @@ class MessageQueue {
     final wasActivelyGenerating = selectedId != null && _readActiveGenerating();
     final isCloudConv = _readActiveIsCloud();
     final model = _readSelectedModelOption();
+    if (model != null && model.isCustom && !model.hasValidProtocolModel) {
+      _session.lastError =
+          'Custom model "${model.label}" has an unknown or unavailable base model.';
+      _notify({});
+      return;
+    }
     final battleEnabled = _state.isBestOfNEnabledFor(selectedId);
     final battleModels = battleEnabled
         ? _state.bestOfNModelsFor(selectedId)
@@ -1340,9 +1352,16 @@ class MessageQueue {
       for (final attachment in attachments)
         if (attachment.hasSendableMedia) attachment.toMediaJson(),
     ];
+    final validModels = models.where((m) => !m.isCustom || m.hasValidProtocolModel).toList();
+    if (validModels.length != models.length) {
+      _session.lastError =
+          'One or more selected custom models have an unknown or unavailable base model.';
+      _notify({});
+      return;
+    }
     final battleExecutor = _state.orchestratorExecutorFor(cascadeId);
     final requests = [
-      for (final m in models)
+      for (final m in validModels)
         {
           ..._buildMessageRequest(
             isCloud: isCloud,
@@ -1360,8 +1379,10 @@ class MessageQueue {
       await _rpc('StartBattleMode', {
         'request': requests.first,
         'requests': requests,
-        'numForks': models.length,
-        'models': [for (final m in models) m.toModelOrAliasJson()],
+        'numForks': validModels.length,
+        'models': [
+          for (final m in validModels) ?m.toRequestedModelOrAliasJson(),
+        ],
       });
       if (_session.disposed || context != _session.serverContext) return;
       _state.bestOfNEnabledConversations.remove(cascadeId);
