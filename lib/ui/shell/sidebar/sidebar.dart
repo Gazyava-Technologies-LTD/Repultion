@@ -152,42 +152,46 @@ class SidebarToolbar extends StatelessWidget {
               ),
               const Spacer(),
               IconButton(
-                tooltip: context.tr('New Window (Ctrl+Shift+N)'),
+                tooltip: shell.searchOpen
+                    ? context.tr('Close search')
+                    : context.tr('Search conversations'),
                 visualDensity: VisualDensity.compact,
-                onPressed: () => ctrl.openNewWindow(
-                  workspaceUri: ctrl.settings.activeWorkspaceUri,
-                ),
+                onPressed: shell.toggleSidebarSearch,
                 icon: Icon(
-                  Symbols.open_in_new_rounded,
+                  shell.searchOpen
+                      ? Symbols.close_rounded
+                      : Symbols.search_rounded,
                   size: ExpressiveIconSize.small,
-                  color: scheme.onSurfaceVariant,
+                  color: shell.searchOpen
+                      ? scheme.primary
+                      : scheme.onSurfaceVariant,
                 ),
               ),
-              if (ctrl.serverStatus.isRunning)
-                IconButton(
-                  tooltip: context.tr('Refresh'),
-                  visualDensity: VisualDensity.compact,
-                  onPressed: ctrl.refreshConversations,
-                  icon: Icon(
-                    Symbols.refresh_rounded,
-                    size: ExpressiveIconSize.small,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
               PopupMenuButton<String>(
                 popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
                     ? AnimationStyle.noAnimation
                     : null,
                 tooltip: context.tr('Filter conversations'),
                 icon: Icon(
-                  Symbols.filter_list_rounded,
+                  shell.sidebarFilter == 'all'
+                      ? Symbols.more_horiz_rounded
+                      : Symbols.filter_list_rounded,
                   size: ExpressiveIconSize.small,
                   color: shell.sidebarFilter == 'all'
                       ? scheme.onSurfaceVariant
                       : scheme.primary,
                 ),
-                onSelected: (v) =>
-                    shell.updateShell(() => shell.sidebarFilter = v),
+                onSelected: (v) {
+                  if (v == 'action:new_window') {
+                    ctrl.openNewWindow(
+                      workspaceUri: ctrl.settings.activeWorkspaceUri,
+                    );
+                  } else if (v == 'action:refresh') {
+                    ctrl.refreshConversations();
+                  } else {
+                    shell.updateShell(() => shell.sidebarFilter = v);
+                  }
+                },
                 itemBuilder: (_) => [
                   CheckedPopupMenuItem(
                     value: 'all',
@@ -204,23 +208,33 @@ class SidebarToolbar extends StatelessWidget {
                     checked: shell.sidebarFilter == 'active',
                     child: Text(context.tr('Active / Waiting')),
                   ),
+                  const PopupMenuDivider(),
+                  if (ctrl.serverStatus.isRunning)
+                    PopupMenuItem(
+                      value: 'action:refresh',
+                      child: Row(
+                        children: [
+                          const Icon(Symbols.refresh_rounded, size: 16),
+                          const SizedBox(width: 8),
+                          Flexible(child: Text(context.tr('Refresh'))),
+                        ],
+                      ),
+                    ),
+                  PopupMenuItem(
+                    value: 'action:new_window',
+                    child: Row(
+                      children: [
+                        const Icon(Symbols.open_in_new_rounded, size: 16),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            context.tr('New Window (Ctrl+Shift+N)'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
-              ),
-              IconButton(
-                tooltip: shell.searchOpen
-                    ? context.tr('Close search')
-                    : context.tr('Search conversations'),
-                visualDensity: VisualDensity.compact,
-                onPressed: shell.toggleSidebarSearch,
-                icon: Icon(
-                  shell.searchOpen
-                      ? Symbols.close_rounded
-                      : Symbols.search_rounded,
-                  size: ExpressiveIconSize.small,
-                  color: shell.searchOpen
-                      ? scheme.primary
-                      : scheme.onSurfaceVariant,
-                ),
               ),
             ],
           ),

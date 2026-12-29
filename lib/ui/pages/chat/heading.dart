@@ -247,9 +247,9 @@ class ConversationHeading extends StatelessWidget {
                       ),
                     ),
                     if (showFullContext) ...[
-                      const SizedBox(width: 6),
+                      const SizedBox(width: 5),
                       Text(
-                        context.tr('{0}% · {1} / {2} · {3} left', [(contextUsage.fraction * 100).round(), formatTokenCount(contextUsage.estimatedTokensUsed), formatTokenCount(contextUsage.maxContextTokens), formatTokenCount(contextUsage.remainingTokens)]),
+                        '${(contextUsage.fraction * 100).round()}%',
                         style: textTheme.labelSmall?.copyWith(
                           color: scheme.onSurfaceVariant,
                           fontFeatures: const [FontFeature.tabularFigures()],
@@ -330,10 +330,10 @@ class _TaskStopwatchPillState extends State<TaskStopwatchPill> {
     final formatted = formatStopwatchDuration(elapsed, language: lang);
     final bg = widget.isRunning
         ? scheme.secondaryContainer
-        : scheme.surfaceContainerLow;
+        : Colors.transparent;
     final fg = widget.isRunning
         ? scheme.onSecondaryContainer
-        : scheme.onSurfaceVariant;
+        : scheme.onSurfaceVariant.withValues(alpha: 0.78);
 
     return Tooltip(
       message: widget.timing.tooltipText(
