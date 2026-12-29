@@ -195,6 +195,7 @@ class SplitChatController {
 
   Future<void> sendSplitMessage(
     String text, {
+    List<PendingAttachment> attachments = const [],
     bool forceImmediate = false,
   }) async {
     final cid = _state.splitCascadeId;
@@ -203,13 +204,17 @@ class SplitChatController {
       cid,
       text.trim(),
       _readSplitSelectedModel(),
+      attachments: attachments,
       forceImmediate: forceImmediate,
     );
   }
 
   /// Runs a `/btw` side question without changing the address of the send
   /// if the user picks a different split conversation during hydration.
-  Future<bool> askSideQuestion(String question) async {
+  Future<bool> askSideQuestion(
+    String question, {
+    List<PendingAttachment> attachments = const [],
+  }) async {
     final trimmed = question.trim();
     if (!_session.serverStatus.isRunning) return false;
     final context = _session.serverContext;
@@ -285,7 +290,7 @@ class SplitChatController {
       _state.recordTrajectoryId(newId, extractTrajectoryId(resp));
       final label = trimmed.isNotEmpty
           ? (trimmed.length > 48 ? '${trimmed.substring(0, 48)}…' : trimmed)
-          : 'Side Question';
+          : (attachments.isNotEmpty ? attachments.first.name : 'Side Question');
       _state.sideQuestionEntries.removeWhere((e) => e.cascadeId == newId);
       _state.sideQuestionEntries.insert(0, (cascadeId: newId, title: label));
       if (parentId != null && parentId.isNotEmpty) {
@@ -308,7 +313,12 @@ class SplitChatController {
           context == _session.serverContext &&
           _state.conversationAccountRevision == account &&
           _state.sideQuestionEntries.any((e) => e.cascadeId == newId)) {
-        await _queue.sendSplitMessageForId(newId, trimmed, selModel);
+        await _queue.sendSplitMessageForId(
+          newId,
+          trimmed,
+          selModel,
+          attachments: attachments,
+        );
       }
       return true;
     } catch (e) {

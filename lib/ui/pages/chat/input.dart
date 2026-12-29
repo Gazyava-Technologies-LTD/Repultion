@@ -980,13 +980,11 @@ class ChatComposerState extends State<ChatComposer> {
     final text = _inputCtrl.serializedText.trim();
     final staged = List<PendingAttachment>.from(_attachments);
     if (text.isEmpty && staged.isEmpty) return;
-    final isBtwCommand =
-        staged.isEmpty &&
-        RegExp(
-          r'^/btw(?:\s+.*)?$',
-          caseSensitive: false,
-          dotAll: true,
-        ).hasMatch(text);
+    final isBtwCommand = RegExp(
+      r'^/btw(?:\s+.*)?$',
+      caseSensitive: false,
+      dotAll: true,
+    ).hasMatch(text);
     if (!isBtwCommand && !ctrl.canSendWithActiveModel) {
       await ctrl.sendMessage(
         text,
@@ -1002,8 +1000,11 @@ class ChatComposerState extends State<ChatComposer> {
         '',
       );
       final target = ctrl.captureChatDraft();
-      if (!await ctrl.askSideQuestion(question)) {
+      if (!await ctrl.askSideQuestion(question, attachments: staged)) {
         ctrl.appendToChatDraft(text, target: target);
+        if (staged.isNotEmpty) {
+          ctrl.addChatDraftAttachments(target, staged);
+        }
       }
       return;
     }

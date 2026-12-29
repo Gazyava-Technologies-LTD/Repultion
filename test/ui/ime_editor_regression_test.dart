@@ -75,6 +75,7 @@ class _ImeTestController extends HermeticTestController {
   @override
   Future<void> sendSplitMessage(
     String text, {
+    List<PendingAttachment> attachments = const [],
     bool forceImmediate = false,
   }) async {
     splitSent.add(text);

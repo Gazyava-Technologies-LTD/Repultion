@@ -1,7 +1,10 @@
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/chat/queue.dart';
 import 'package:agy_client/core/models.dart';
+import 'package:agy_client/ui/app_shell.dart';
+import 'package:agy_client/ui/pages/chat/attachments.dart';
 import 'package:agy_client/ui/pages/chat/composer.dart';
+import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/chat_step_card.dart';
 import 'package:agy_client/ui/widgets/split_chat_pane.dart';
@@ -23,6 +26,13 @@ class _BtwTestController extends HermeticTestController {
   rpcHandler;
 
   final List<({String method, Map<String, dynamic> body})> rpcCalls = [];
+
+  void markIdle(String cascadeId) {
+    conversationState.setRunState(cascadeId, (
+      status: 'CASCADE_RUN_STATUS_IDLE',
+      idle: true,
+    ));
+  }
 
   @override
   Future<Map<String, dynamic>> rpc(
@@ -923,6 +933,173 @@ void main() {
         } finally {
           ctrl.dispose();
         }
+      },
+    );
+
+    testWidgets(
+      'askSideQuestion and SplitChatPane support media attachments (including image-only sends)',
+      (tester) async {
+        const tinyPng = PendingAttachment(
+          name: 'shot.png',
+          mimeType: 'image/png',
+          base64Data:
+              'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
+        );
+        final ctrl = _BtwTestController(
+          backend: FakeNativeBackend(
+            nativeLoaded: false,
+            serverState: 'running',
+            supportsEventWakeup: true,
+            initialSettings: const ClientSettings(autoStartServer: false),
+          ),
+          rpcHandler: (method, body, _, _) async {
+            if (method == 'StartCascade') {
+              return {'cascadeId': 'sq-media', 'trajectoryId': 'traj-media'};
+            }
+            if (method == 'GetCascadeTrajectorySteps') {
+              return {'steps': const []};
+            }
+            return const {};
+          },
+        );
+        addTearDown(ctrl.dispose);
+
+        await ctrl.initialize();
+        final ok = await ctrl.askSideQuestion(
+          'check this screenshot',
+          attachments: const [tinyPng],
+        );
+        expect(ok, isTrue);
+
+        final firstSend = ctrl.rpcCalls
+            .where((c) => c.method == 'SendUserCascadeMessage')
+            .toList();
+        expect(firstSend, hasLength(1));
+        expect(firstSend.first.body['cascadeId'], 'sq-media');
+        final firstMedia = firstSend.first.body['media'] as List?;
+        expect(firstMedia, isNotNull);
+        expect(firstMedia, hasLength(1));
+        expect((firstMedia!.first as Map)['mimeType'], 'image/png');
+
+        // Open a fresh /btw pane with no pending turn and send an image-only
+        // message directly through SplitChatPane's composer.
+        await ctrl.openSplitConversation('sq-media-2', isSideQuestion: true);
+
+        await tester.pumpWidget(
+          _wrap(
+            SizedBox(
+              width: 440,
+              height: 600,
+              child: SplitChatPane(controller: ctrl, onOpenFile: (_) {}),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(
+          find.byKey(const ValueKey('split_attach_media_button')),
+          findsOneWidget,
+        );
+
+        ctrl.setDraftAttachments('sq-media-2', const [tinyPng], split: true);
+        await tester.pump();
+        expect(find.byType(ComposerAttachments), findsOneWidget);
+
+        // Sending image-only message in /btw works and clears split attachments.
+        await tester.tap(find.byTooltip('Send (Enter)'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        final sends = ctrl.rpcCalls
+            .where((c) => c.method == 'SendUserCascadeMessage')
+            .toList();
+        expect(sends, hasLength(2));
+        expect(sends[1].body['cascadeId'], 'sq-media-2');
+        final secondMedia = sends[1].body['media'] as List?;
+        expect(secondMedia, isNotNull);
+        expect(secondMedia, hasLength(1));
+        expect(ctrl.getDraftAttachments('sq-media-2', split: true), isEmpty);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'switching conversations collapses inspector side panel and closes previous /btw side question',
+      (tester) async {
+        final ctrl = _BtwTestController(
+          backend: FakeNativeBackend(
+            nativeLoaded: false,
+            serverState: 'running',
+            supportsEventWakeup: true,
+            initialSettings: const ClientSettings(autoStartServer: false),
+          ),
+          rpcHandler: (method, body, _, _) async {
+            if (method == 'GetAllCascadeTrajectories') {
+              return {
+                'trajectorySummaries': {
+                  'conv-a': {
+                    'summary': 'Chat A',
+                    'stepCount': 1,
+                    'lastModifiedTime': '2026-12-29T10:00:00Z',
+                  },
+                  'conv-b': {
+                    'summary': 'Chat B',
+                    'stepCount': 1,
+                    'lastModifiedTime': '2026-12-29T10:05:00Z',
+                  },
+                },
+              };
+            }
+            if (method == 'GetCascadeTrajectorySteps') {
+              return {'steps': const []};
+            }
+            return const {};
+          },
+        );
+        addTearDown(ctrl.dispose);
+
+        await ctrl.initialize();
+        await ctrl.refreshConversations();
+        await ctrl.selectConversation('conv-a');
+        await ctrl.openSplitConversation('sq-from-a', isSideQuestion: true);
+
+        tester.view.physicalSize = const Size(1440, 900);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(_wrap(AgyAppShell(controller: ctrl)));
+        await tester.pump();
+
+        // Both /btw pane and inspector panel can be open on conv-a.
+        expect(find.byType(SplitChatPane), findsOneWidget);
+        final shellState =
+            tester.state(find.byType(AgyAppShell)) as dynamic;
+        shellState.openInspectorTab(InspectorTab.files);
+        await tester.pump();
+        expect(find.byType(InspectorPanel), findsOneWidget);
+
+        // Switching to conv-b closes both the inspector side panel and old /btw.
+        await ctrl.selectConversation('conv-b');
+        await tester.pumpAndSettle();
+        expect(ctrl.splitCascadeId, isNull);
+        expect(find.byType(SplitChatPane), findsNothing);
+        expect(find.byType(InspectorPanel), findsNothing);
+
+        // Re-opening inspector and /btw on conv-b, then starting a new draft
+        // also collapses both.
+        await ctrl.openSplitConversation('sq-from-b', isSideQuestion: true);
+        shellState.openInspectorTab(InspectorTab.files);
+        await tester.pumpAndSettle();
+        expect(find.byType(SplitChatPane), findsOneWidget);
+        expect(find.byType(InspectorPanel), findsOneWidget);
+
+        ctrl.startNewDraft(preserveDraft: false);
+        await tester.pumpAndSettle();
+        expect(ctrl.splitCascadeId, isNull);
+        expect(find.byType(SplitChatPane), findsNothing);
+        expect(find.byType(InspectorPanel), findsNothing);
+        await tester.pumpWidget(const SizedBox.shrink());
       },
     );
   });

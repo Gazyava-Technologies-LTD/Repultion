@@ -576,12 +576,13 @@ class MessageQueue {
     String cascadeId,
     String text,
     ModelOption? model, {
+    List<PendingAttachment> attachments = const [],
     bool forceImmediate = false,
   }) async {
     final trimmed = text.trim();
     if (_session.disposed ||
         _session.switchingProfile ||
-        trimmed.isEmpty ||
+        (trimmed.isEmpty && attachments.isEmpty) ||
         !_session.serverStatus.isRunning) {
       return;
     }
@@ -591,7 +592,7 @@ class MessageQueue {
       _notify({ChangeSlice.server});
       return;
     }
-    if (_retryUnconfirmedSend(cascadeId, trimmed, const [])) return;
+    if (_retryUnconfirmedSend(cascadeId, trimmed, attachments)) return;
     final request = _buildMessageRequest(
       isCloud: _state.isCloudConversation(cascadeId),
       model: model,
@@ -611,7 +612,7 @@ class MessageQueue {
         QueuedChatMessage._(
           cascadeId,
           trimmed,
-          const [],
+          List<PendingAttachment>.of(attachments),
           request,
           modelLabel: model?.label,
         ),
@@ -626,7 +627,7 @@ class MessageQueue {
     await _sendDirectMessage(
       cascadeId,
       trimmed,
-      const [],
+      List<PendingAttachment>.of(attachments),
       request,
       modelLabel: model?.label,
       immediate: forceImmediate,

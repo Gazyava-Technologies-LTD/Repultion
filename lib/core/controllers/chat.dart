@@ -526,6 +526,17 @@ class ChatController {
           ? cached.lastWaitingStepIndex
           : -1;
     }
+    final closedSplit =
+        switching &&
+        !promotingDraft &&
+        _state.splitCascadeId != null &&
+        _state.splitIsSideQuestion;
+    if (switching && !promotingDraft) {
+      _state.conversationSwitchEpoch++;
+      if (closedSplit) {
+        _closeSplitConversation(notify: false);
+      }
+    }
     if (switching) {
       _onActiveConversationChanged?.call(cascadeId);
       _releaseInactiveCaches();
@@ -535,6 +546,7 @@ class ChatController {
     }
     _notify({
       ChangeSlice.mainConversation,
+      if (closedSplit) ChangeSlice.splitConversation,
       if (restoredFromCache && cached.diffs.isNotEmpty) ChangeSlice.workspace,
     }, shellVisible: true);
     _scheduleNextPoll();
@@ -707,7 +719,15 @@ class ChatController {
     _state.activeContextUsage = null;
     _state.activeExecutionStatus = '';
     _state.lastWaitingStepIndex = -1;
+    final closedSplit =
+        switching &&
+        _state.splitCascadeId != null &&
+        _state.splitIsSideQuestion;
     if (switching) {
+      _state.conversationSwitchEpoch++;
+      if (closedSplit) {
+        _closeSplitConversation(notify: false);
+      }
       _onActiveConversationChanged?.call(null);
       _releaseInactiveCaches();
     }
@@ -716,7 +736,10 @@ class ChatController {
       unawaited(_refreshSlashCommands());
     }
     if (!preserveDraft) _clearDraft(null);
-    _notify({ChangeSlice.mainConversation}, shellVisible: true);
+    _notify({
+      ChangeSlice.mainConversation,
+      if (closedSplit) ChangeSlice.splitConversation,
+    }, shellVisible: true);
   }
 
   Future<String?> createNewConversation({String? workspaceUri}) async {

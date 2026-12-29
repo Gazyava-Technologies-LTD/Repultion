@@ -1193,8 +1193,12 @@ class _AttachmentController extends HermeticTestController {
   Completer<void>? added;
 
   @override
-  void setDraftAttachments(String? cascadeId, List<PendingAttachment> items) {
-    super.setDraftAttachments(cascadeId, items);
+  void setDraftAttachments(
+    String? cascadeId,
+    List<PendingAttachment> items, {
+    bool split = false,
+  }) {
+    super.setDraftAttachments(cascadeId, items, split: split);
     if (items.isNotEmpty && added?.isCompleted == false) added!.complete();
   }
 }

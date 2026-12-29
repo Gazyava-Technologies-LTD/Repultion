@@ -78,11 +78,16 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
   double? _lastLayoutWidth;
   double? _inspectorWidthBeforeDrag;
   bool? _inspectorExpandedBeforeDrag;
+  int _lastConversationSwitchEpoch = 0;
 
   @override
   void initState() {
     super.initState();
+    _lastConversationSwitchEpoch = widget.controller.conversationSwitchEpoch;
     widget.controller.settingsChanges.addListener(_syncInspectorWidth);
+    widget.controller.mainConversationChanges.addListener(
+      _onMainConversationChanged,
+    );
   }
 
   @override
@@ -90,8 +95,41 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.settingsChanges.removeListener(_syncInspectorWidth);
+      oldWidget.controller.mainConversationChanges.removeListener(
+        _onMainConversationChanged,
+      );
       widget.controller.settingsChanges.addListener(_syncInspectorWidth);
+      widget.controller.mainConversationChanges.addListener(
+        _onMainConversationChanged,
+      );
+      _lastConversationSwitchEpoch = widget.controller.conversationSwitchEpoch;
       _syncInspectorWidth();
+    }
+  }
+
+  void _onMainConversationChanged() {
+    final epoch = widget.controller.conversationSwitchEpoch;
+    if (epoch == _lastConversationSwitchEpoch) return;
+    _lastConversationSwitchEpoch = epoch;
+    if (!mounted) return;
+    if (inspectorOpen ||
+        overviewOpen ||
+        focusDiffUri != null ||
+        focusedBackgroundTaskId != null ||
+        focusedSidecarId != null ||
+        focusedSidecarViewPath != null ||
+        focusedMcpApp != null ||
+        inspectorPreferredSplitId != null) {
+      setState(() {
+        inspectorOpen = false;
+        overviewOpen = false;
+        focusDiffUri = null;
+        focusedBackgroundTaskId = null;
+        focusedSidecarId = null;
+        focusedSidecarViewPath = null;
+        focusedMcpApp = null;
+        inspectorPreferredSplitId = null;
+      });
     }
   }
 
@@ -255,6 +293,9 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
   @override
   void dispose() {
     widget.controller.settingsChanges.removeListener(_syncInspectorWidth);
+    widget.controller.mainConversationChanges.removeListener(
+      _onMainConversationChanged,
+    );
     searchCtrl.dispose();
     sidebarSearchFocus.dispose();
     _inspectorWidthNotifier.dispose();
