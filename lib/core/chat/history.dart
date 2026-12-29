@@ -602,18 +602,16 @@ class ConversationHistory {
   }) async {
     final params = {'cascadeId': cascadeId};
     var response = await _rpc('GetCascadeTrajectorySteps', params);
+    if (!isCurrent()) return const [];
     _state.recordTrajectoryId(cascadeId, extractTrajectoryId(response));
     var steps = response['steps'] as List<dynamic>? ?? const [];
     if (steps.isEmpty && isCurrent()) {
-      try {
-        await _rpc('LoadTrajectory', params);
-        if (!isCurrent()) return const [];
-        response = await _rpc('GetCascadeTrajectorySteps', params);
-        _state.recordTrajectoryId(cascadeId, extractTrajectoryId(response));
-        steps = response['steps'] as List<dynamic>? ?? const [];
-      } catch (e) {
-        _reportCaught('LOAD_TRAJECTORY', e);
-      }
+      await _rpc('LoadTrajectory', params);
+      if (!isCurrent()) return const [];
+      response = await _rpc('GetCascadeTrajectorySteps', params);
+      if (!isCurrent()) return const [];
+      _state.recordTrajectoryId(cascadeId, extractTrajectoryId(response));
+      steps = response['steps'] as List<dynamic>? ?? const [];
     }
     return steps;
   }
@@ -992,13 +990,20 @@ class ConversationHistory {
                   parsed.backgroundTaskCount > 0 ||
                   parsed.hasRunningSubagents;
               if (busyNow) {
+                final wasAlreadyTrackedBusy = _state
+                    .activeTrackedNotFullyIdleIds
+                    .contains(id);
                 _state.activeTrackedNotFullyIdleIds.add(id);
-                if (parsed.isRunning) {
+                if (!wasAlreadyTrackedBusy &&
+                    parsed.isRunning &&
+                    !parsed.status.toUpperCase().contains('CANCEL')) {
                   _state.userCancelledCascadeIds.remove(id);
                 }
               } else if (_state.activeTrackedNotFullyIdleIds.remove(id) &&
                   !isInitialSeed) {
-                final userCancelled = _state.userCancelledCascadeIds.remove(id);
+                final userCancelled = _state.userCancelledCascadeIds.contains(
+                  id,
+                );
                 final termUpper =
                     parsed.latestExecutorTerminationReason.toUpperCase();
                 final cancelledByReason =
@@ -1038,13 +1043,12 @@ class ConversationHistory {
                     stepIdx,
                     stepMap,
                   );
-                  if (!_state.notifiedWaitingStepKeys.add(dedupeKey)) continue;
-                  if (_state.notifiedWaitingStepKeys.length > 512) {
-                    _state.notifiedWaitingStepKeys.remove(
-                      _state.notifiedWaitingStepKeys.first,
-                    );
+                  if (isInitialSeed) {
+                    _state.markInitialWaitingStep(dedupeKey);
+                    continue;
                   }
-                  if (isInitialSeed || isActive || isSplit) continue;
+                  if (isActive || isSplit) continue;
+                  if (!_state.claimWaitingStepNotification(dedupeKey)) continue;
                   final copy = formatWaitingStepNotification(stepMap);
                   _desktop?.triggerNotification(
                     isPermission: true,

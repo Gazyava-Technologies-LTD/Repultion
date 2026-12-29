@@ -753,11 +753,37 @@ class TrajectoryController {
         if (ChatStep.isTerminalStepStatus(step.status)) {
           _mirrorTerminalStep(splitId, stepIdx, step, slices, fromSplit: true);
         }
+        final previousNeedsAttention =
+            previousStep != null &&
+            previousStep.waitingForInteraction &&
+            !_state.isInteractionAnswered(splitId, stepIdx) &&
+            _state.canRespondToInteraction(splitId, stepIdx);
         final needsUserAttention =
             step.waitingForInteraction &&
             !_state.isInteractionAnswered(splitId, stepIdx) &&
             _state.canRespondToInteraction(splitId, stepIdx);
         waitingStep |= needsUserAttention;
+        if (needsUserAttention && !previousNeedsAttention) {
+          final dedupeKey = waitingStepNotificationKey(
+            splitId,
+            stepIdx,
+            stepMap,
+          );
+          if (_state.claimWaitingStepNotification(dedupeKey)) {
+            final copy = formatWaitingStepNotification(
+              stepMap,
+              parsedStep: step,
+            );
+            _desktop.triggerNotification(
+              isPermission: true,
+              title: copy.title,
+              titleArgs: copy.titleArgs,
+              message: copy.body,
+              messageArgs: copy.bodyArgs,
+              isConversationInView: true,
+            );
+          }
+        }
       }
       _state.observeStepsModel(splitId, _state.splitStepsByIndex.values);
       final splitGenUpd = switch (mainUpd?['generatorMetadatasUpdate']) {
@@ -944,30 +970,25 @@ class TrajectoryController {
           }
           if (needsUserAttention && stepIdx > _state.lastWaitingStepIndex) {
             _state.lastWaitingStepIndex = stepIdx;
-            final dedupeKey = waitingStepNotificationKey(
-              activeId,
-              stepIdx,
-              stepMap,
-            );
-            final alreadyNotified =
-                !_state.notifiedWaitingStepKeys.add(dedupeKey);
-            if (_state.notifiedWaitingStepKeys.length > 512) {
-              _state.notifiedWaitingStepKeys.remove(
-                _state.notifiedWaitingStepKeys.first,
-              );
-            }
-            if (!wasLoading && !previousNeedsAttention && !alreadyNotified) {
-              final copy = formatWaitingStepNotification(
+            if (!wasLoading && !previousNeedsAttention) {
+              final dedupeKey = waitingStepNotificationKey(
+                activeId,
+                stepIdx,
                 stepMap,
-                parsedStep: parsedStep,
               );
-              _desktop.triggerNotification(
-                isPermission: true,
-                title: copy.title,
-                titleArgs: copy.titleArgs,
-                message: copy.body,
-                messageArgs: copy.bodyArgs,
-              );
+              if (_state.claimWaitingStepNotification(dedupeKey)) {
+                final copy = formatWaitingStepNotification(
+                  stepMap,
+                  parsedStep: parsedStep,
+                );
+                _desktop.triggerNotification(
+                  isPermission: true,
+                  title: copy.title,
+                  titleArgs: copy.titleArgs,
+                  message: copy.body,
+                  messageArgs: copy.bodyArgs,
+                );
+              }
             }
           }
         }
@@ -1096,7 +1117,7 @@ class TrajectoryController {
               );
             }
             final summary = _state.summaryFor(activeId);
-            final userCancelled = _state.userCancelledCascadeIds.remove(
+            final userCancelled = _state.userCancelledCascadeIds.contains(
               activeId,
             );
             final termReason =
@@ -1146,7 +1167,12 @@ class TrajectoryController {
             }
           }
         } else {
-          _state.userCancelledCascadeIds.remove(activeId);
+          final nextStatusUpper = state.status.toUpperCase();
+          if (previousRun.idle &&
+              nextStatusUpper.contains('RUNNING') &&
+              !nextStatusUpper.contains('CANCEL')) {
+            _state.userCancelledCascadeIds.remove(activeId);
+          }
           _cancelCloudIdleRetry();
         }
       }

@@ -265,7 +265,7 @@ class StreamSubscriptions {
     }
   }
 
-  void watchConversation(String id, {bool split = false}) {
+  void watchConversation(String id, {bool split = false, bool force = false}) {
     watch(
       split ? 'agent_state_split' : 'agent_state',
       kLanguageServerService,
@@ -276,6 +276,7 @@ class StreamSubscriptions {
             ? 'agy_client_flutter_split'
             : 'agy_client_flutter',
       },
+      force: force,
     );
   }
 

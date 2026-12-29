@@ -388,6 +388,23 @@ class ConversationState {
   final Set<String> userCancelledCascadeIds = {};
   final Map<String, int> lastNotifiedCompletionStepCount = {};
   final Set<String> notifiedWaitingStepKeys = {};
+  final Set<String> initialSeededWaitingStepKeys = {};
+
+  void markInitialWaitingStep(String key) {
+    initialSeededWaitingStepKeys.add(key);
+    if (initialSeededWaitingStepKeys.length > 512) {
+      initialSeededWaitingStepKeys.remove(initialSeededWaitingStepKeys.first);
+    }
+  }
+
+  bool claimWaitingStepNotification(String key) {
+    if (initialSeededWaitingStepKeys.contains(key)) return false;
+    if (!notifiedWaitingStepKeys.add(key)) return false;
+    if (notifiedWaitingStepKeys.length > 512) {
+      notifiedWaitingStepKeys.remove(notifiedWaitingStepKeys.first);
+    }
+    return true;
+  }
   final Set<String> activeTrackedNotFullyIdleIds = {};
   final Set<String> seededSummaryStreamIds = {};
   List<BackgroundTaskItem> activeBackgroundTasksRaw = const [];
@@ -2067,6 +2084,7 @@ class ConversationState {
     userCancelledCascadeIds.clear();
     lastNotifiedCompletionStepCount.clear();
     notifiedWaitingStepKeys.clear();
+    initialSeededWaitingStepKeys.clear();
     activeTrackedNotFullyIdleIds.clear();
     seededSummaryStreamIds.clear();
     runningModelLabels.clear();
