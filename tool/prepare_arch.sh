@@ -32,7 +32,7 @@ for path in repultion data/icudtl.dat lib/libagy_core.so lib/libcnativeapi.so li
 done
 
 pkgdir="$work/pkg"
-install -d "$pkgdir/opt/repultion" "$pkgdir/usr/bin" \
+install -d -m 755 "$pkgdir/opt/repultion" "$pkgdir/usr/bin" \
   "$pkgdir/usr/share/applications" \
   "$pkgdir/usr/share/icons/hicolor/scalable/apps"
 
@@ -46,6 +46,9 @@ if command -v patchelf >/dev/null 2>&1; then
   done
 fi
 
+# Normalize permissions regardless of caller umask or source tarball modes.
+find "$pkgdir" -type d -exec chmod 755 {} +
+find "$pkgdir" -type f -exec chmod 644 {} +
 chmod 755 "$pkgdir/opt/repultion/repultion"
 ln -s /opt/repultion/repultion "$pkgdir/usr/bin/repultion"
 install -m 644 "$desktop_src" "$pkgdir/usr/share/applications/dev.gitveu.repultion.desktop"
@@ -99,17 +102,20 @@ depend = zlib
 EOF
 chmod 644 "$pkgdir/.PKGINFO"
 
-# Generate Arch-compatible .MTREE and compress the package as zstd tar.
+# Generate Arch-compatible .MTREE and compress the package as zstd tar with root (0:0) ownership.
 (
   cd "$pkgdir"
   LC_ALL=C find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort > "$work/files"
   LANG=C bsdtar -czf .MTREE --format=mtree \
+    --uid 0 --gid 0 --uname root --gname root \
     --options='!all,use-set,type,uid,gid,mode,time,size,md5,sha256,link' \
     --no-recursion -T "$work/files"
   chmod 644 .MTREE
   printf '.PKGINFO\n.MTREE\n' > "$work/archive_files"
   grep -vxE '\.PKGINFO|\.MTREE' "$work/files" >> "$work/archive_files"
-  LANG=C bsdtar -cf - --no-recursion -T "$work/archive_files" | zstd -q -T0 -19 -f -o "$work/out.pkg.tar.zst"
+  LANG=C bsdtar -cf - --uid 0 --gid 0 --uname root --gname root \
+    --no-recursion -T "$work/archive_files" | zstd -q -T0 -19 -f -o "$work/out.pkg.tar.zst"
+  chmod 644 "$work/out.pkg.tar.zst"
 )
 
 mv "$work/out.pkg.tar.zst" "$dest"

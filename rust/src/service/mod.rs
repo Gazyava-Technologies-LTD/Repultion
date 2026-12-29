@@ -482,7 +482,11 @@ impl AgyService {
         self.voice_mode.set_playback_speed(&self.events, speed)
     }
 
-    pub fn play_notification_sound(&self, kind: &str, volume: f64) -> bool {
+    pub fn play_notification_sound(
+        &self,
+        kind: &str,
+        volume: f64,
+    ) -> crate::sound::SoundPlaybackOutcome {
         let data_dir = resolve_data_dir(lock_or_recover(&self.data_dir).as_deref());
         let (base_url, running_bin) = {
             let s = lock_or_recover(&self.server);
@@ -499,7 +503,7 @@ impl AgyService {
                     .map(PathBuf::from)
             })
             .or_else(|| self.discover_binary().map(PathBuf::from));
-        crate::sound::play_notification_sound_async(
+        crate::sound::play_notification_sound(
             kind.to_string(),
             volume,
             data_dir,

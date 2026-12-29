@@ -360,13 +360,16 @@ class DesktopService {
     final volume = (_settings.geminiUserSettings.agentSoundVolume / 100.0)
         .clamp(0.0, 1.0);
     if (volume <= 0.0) return;
-    final played = _backend.playNotificationSound(
-      isPermission ? 'actionRequired' : 'cascadeDone',
-      volume: volume,
-    );
-    if (!played) {
-      unawaited(SystemSound.play(SystemSoundType.alert));
-    }
+    final kind = isPermission ? 'actionRequired' : 'cascadeDone';
+    unawaited(() async {
+      final outcome = await _backend.playNotificationSoundAsync(
+        kind,
+        volume: volume,
+      );
+      if (!_session.disposed && outcome == SoundPlaybackResult.failed) {
+        await SystemSound.play(SystemSoundType.alert);
+      }
+    }());
   }
 
   void triggerNotification({

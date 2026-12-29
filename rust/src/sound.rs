@@ -323,6 +323,28 @@ fn fetch_sound_from_http(
     })
 }
 
+/// Result of attempting to play a notification sound or voice preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SoundPlaybackOutcome {
+    /// Sound file was resolved and playback succeeded (or voice preview was scheduled).
+    Played,
+    /// Intentionally suppressed (0% volume or notification cooldown window).
+    Suppressed,
+    /// Playback failed (unknown kind, missing/invalid file, or no audio player succeeded).
+    Failed,
+}
+
+fn is_valid_cached_mp3_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() < MIN_VALID_SOUND_BYTES as u64 {
+        return false;
+    }
+    fs::read(path).is_ok_and(|bytes| is_valid_mp3_bytes(&bytes))
+}
+
 /// Resolves a local cached path for the requested Antigravity notification MP3,
 /// extracting it from `binary_path` or fetching from `base_url` on cache miss.
 pub fn resolve_sound_file(
@@ -334,14 +356,8 @@ pub fn resolve_sound_file(
 ) -> Option<PathBuf> {
     let filename = sound_filename_for_kind(kind)?;
     let cached = cache_path_for(data_dir, &filename);
-    if let Ok(meta) = fs::metadata(&cached) {
-        if meta.is_file() && meta.len() >= MIN_VALID_SOUND_BYTES as u64 {
-            if let Ok(head) = fs::read(&cached) {
-                if is_valid_mp3_bytes(&head) {
-                    return Some(cached);
-                }
-            }
-        }
+    if is_valid_cached_mp3_file(&cached) {
+        return Some(cached);
     }
 
     if let Some(bin) = binary_path {
@@ -358,9 +374,7 @@ pub fn resolve_sound_file(
                             continue;
                         }
                         let dest = cache_path_for(data_dir, &entry_name);
-                        let written = if fs::metadata(&dest)
-                            .is_ok_and(|m| m.is_file() && m.len() >= MIN_VALID_SOUND_BYTES as u64)
-                        {
+                        let written = if is_valid_cached_mp3_file(&dest) {
                             Some(dest)
                         } else {
                             write_cache_atomic(&dest, &bytes)
@@ -429,10 +443,13 @@ mod win_mci {
 }
 
 #[cfg(target_os = "windows")]
-fn play_sound_file_blocking(path: &Path, volume: f64) {
+fn play_sound_file_blocking(path: &Path, volume: f64) -> bool {
+    if volume <= 0.0 || !volume.is_finite() {
+        return false;
+    }
     let normalized = path.to_string_lossy().replace('/', "\\");
     if normalized.contains('"') {
-        return;
+        return false;
     }
     let seq = MCI_ALIAS_SEQ.fetch_add(1, Ordering::Relaxed);
     let alias = format!("agy_snd_{seq}");
@@ -442,11 +459,12 @@ fn play_sound_file_blocking(path: &Path, volume: f64) {
         "open \"{normalized}\" type mpegvideo alias {alias}"
     )) != 0
     {
-        return;
+        return false;
     }
     let _ = win_mci::send(&format!("setaudio {alias} volume to {vol}"));
-    let _ = win_mci::send(&format!("play {alias} wait"));
+    let ok = win_mci::send(&format!("play {alias} wait")) == 0;
     let _ = win_mci::send(&format!("close {alias}"));
+    ok
 }
 
 #[cfg(target_os = "windows")]
@@ -487,12 +505,19 @@ fn play_voice_preview_cancellable(
 }
 
 #[cfg(target_os = "macos")]
-fn play_sound_file_blocking(path: &Path, volume: f64) {
+fn play_sound_file_blocking(path: &Path, volume: f64) -> bool {
+    if volume <= 0.0 || !volume.is_finite() {
+        return false;
+    }
     let vol = format!("{:.2}", volume.clamp(0.0, 1.0));
-    let _ = std::process::Command::new("afplay")
+    std::process::Command::new("afplay")
         .args(["-v", &vol])
         .arg(path)
-        .status();
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 #[cfg(target_os = "macos")]
@@ -527,18 +552,51 @@ fn play_voice_preview_cancellable(
     }
 }
 
-#[cfg(target_os = "linux")]
-fn play_sound_file_blocking(path: &Path, _volume: f64) {
-    let candidates: &[(&str, &[&str])] = &[
-        ("pw-play", &[]),
-        ("paplay", &[]),
-        ("mpg123", &["-q"]),
-        ("ffplay", &["-nodisp", "-autoexit", "-loglevel", "quiet"]),
-        ("gst-play-1.0", &["--quiet"]),
-    ];
+/// Builds Linux audio player invocations with the requested volume (`0.0..=1.0`)
+/// translated into each player's native volume flag.
+#[cfg(any(target_os = "linux", test))]
+fn linux_player_invocations(volume: f64) -> Vec<(&'static str, Vec<String>)> {
+    if volume <= 0.0 || !volume.is_finite() {
+        return Vec::new();
+    }
+    let v = volume.clamp(0.0, 1.0);
+    let pw_vol = format!("{v:.3}");
+    let pa_vol = ((v * 65536.0).round() as u32).clamp(1, 65536);
+    let mpg_vol = ((v * 32768.0).round() as u32).clamp(1, 32768);
+    let ff_vol = ((v * 100.0).round() as u32).clamp(1, 100);
+    vec![
+        ("pw-play", vec!["--volume".to_string(), pw_vol.clone()]),
+        ("paplay", vec![format!("--volume={pa_vol}")]),
+        (
+            "mpg123",
+            vec!["-q".to_string(), "-f".to_string(), mpg_vol.to_string()],
+        ),
+        (
+            "ffplay",
+            vec![
+                "-nodisp".to_string(),
+                "-autoexit".to_string(),
+                "-loglevel".to_string(),
+                "quiet".to_string(),
+                "-volume".to_string(),
+                ff_vol.to_string(),
+            ],
+        ),
+        (
+            "gst-play-1.0",
+            vec!["--quiet".to_string(), format!("--volume={pw_vol}")],
+        ),
+    ]
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn run_player_candidates_blocking(
+    path: &Path,
+    candidates: &[(&str, Vec<String>)],
+) -> bool {
     for (bin, args) in candidates {
         let ok = std::process::Command::new(bin)
-            .args(*args)
+            .args(args)
             .arg(path)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -546,27 +604,34 @@ fn play_sound_file_blocking(path: &Path, _volume: f64) {
             .status()
             .is_ok_and(|s| s.success());
         if ok {
-            break;
+            return true;
         }
     }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn play_sound_file_blocking(path: &Path, volume: f64) -> bool {
+    let candidates = linux_player_invocations(volume);
+    if candidates.is_empty() {
+        return false;
+    }
+    run_player_candidates_blocking(path, &candidates)
 }
 
 #[cfg(target_os = "linux")]
 fn play_voice_preview_cancellable(
     path: &Path,
-    _volume: f64,
+    volume: f64,
     mut wait_cancelled: impl FnMut(Duration) -> bool,
 ) {
-    let candidates: &[(&str, &[&str])] = &[
-        ("pw-play", &[]),
-        ("paplay", &[]),
-        ("mpg123", &["-q"]),
-        ("ffplay", &["-nodisp", "-autoexit", "-loglevel", "quiet"]),
-        ("gst-play-1.0", &["--quiet"]),
-    ];
-    for (bin, args) in candidates {
+    let candidates = linux_player_invocations(volume);
+    if candidates.is_empty() {
+        return;
+    }
+    for (bin, args) in &candidates {
         let Ok(mut child) = std::process::Command::new(bin)
-            .args(*args)
+            .args(args)
             .arg(path)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -595,7 +660,9 @@ fn play_voice_preview_cancellable(
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-fn play_sound_file_blocking(_path: &Path, _volume: f64) {}
+fn play_sound_file_blocking(_path: &Path, _volume: f64) -> bool {
+    false
+}
 
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 fn play_voice_preview_cancellable(
@@ -706,22 +773,67 @@ fn voice_preview_slot() -> &'static Arc<VoicePreviewSlot> {
     })
 }
 
-/// Dispatches non-blocking playback of an Antigravity notification sound or
-/// cancellable single-slot voice preset preview.
-/// Returns `true` when the request was accepted and scheduled on a worker thread.
-pub fn play_notification_sound_async(
+struct SoundResolveContext<'a> {
+    data_dir: &'a Path,
+    base_url: Option<&'a str>,
+    binary_path: Option<&'a Path>,
+    rt_handle: Option<&'a tokio::runtime::Handle>,
+}
+
+/// Core notification playback helper that distinguishes suppression (0% volume
+/// or cooldown) from real failures (missing file or failed player).
+fn play_notification_sound_with<FCooldown, FPlay>(
+    kind: &str,
+    volume: f64,
+    ctx: SoundResolveContext<'_>,
+    try_cooldown: FCooldown,
+    play_blocking: FPlay,
+) -> SoundPlaybackOutcome
+where
+    FCooldown: FnOnce() -> bool,
+    FPlay: FnOnce(&Path, f64) -> bool,
+{
+    if sound_filename_for_kind(kind).is_none() || !volume.is_finite() {
+        return SoundPlaybackOutcome::Failed;
+    }
+    if volume <= 0.0 {
+        return SoundPlaybackOutcome::Suppressed;
+    }
+    if !try_cooldown() {
+        return SoundPlaybackOutcome::Suppressed;
+    }
+    let Some(path) = resolve_sound_file(
+        kind,
+        ctx.data_dir,
+        ctx.base_url,
+        ctx.binary_path,
+        ctx.rt_handle,
+    ) else {
+        return SoundPlaybackOutcome::Failed;
+    };
+    if play_blocking(&path, volume) {
+        SoundPlaybackOutcome::Played
+    } else {
+        SoundPlaybackOutcome::Failed
+    }
+}
+
+/// Plays an Antigravity notification sound (reporting actual resolution and
+/// playback outcome so the caller can distinguish cooldown suppression from
+/// playback failure) or schedules a cancellable single-slot voice preview.
+pub fn play_notification_sound(
     kind: String,
     volume: f64,
     data_dir: PathBuf,
     base_url: Option<String>,
     binary_path: Option<PathBuf>,
     rt_handle: tokio::runtime::Handle,
-) -> bool {
-    if sound_filename_for_kind(&kind).is_none() {
-        return false;
+) -> SoundPlaybackOutcome {
+    if sound_filename_for_kind(&kind).is_none() || !volume.is_finite() {
+        return SoundPlaybackOutcome::Failed;
     }
-    if volume <= 0.0 || !volume.is_finite() {
-        return false;
+    if volume <= 0.0 {
+        return SoundPlaybackOutcome::Suppressed;
     }
     if is_voice_preview_kind(&kind) {
         voice_preview_slot().enqueue(|generation| VoicePreviewRequest {
@@ -733,25 +845,20 @@ pub fn play_notification_sound_async(
             rt_handle,
             generation,
         });
-        return true;
+        return SoundPlaybackOutcome::Played;
     }
-    if !try_acquire_cooldown() {
-        return false;
-    }
-    let spawned = std::thread::Builder::new()
-        .name("agy-notify-sound".to_string())
-        .spawn(move || {
-            if let Some(path) = resolve_sound_file(
-                &kind,
-                &data_dir,
-                base_url.as_deref(),
-                binary_path.as_deref(),
-                Some(&rt_handle),
-            ) {
-                play_sound_file_blocking(&path, volume);
-            }
-        });
-    spawned.is_ok()
+    play_notification_sound_with(
+        &kind,
+        volume,
+        SoundResolveContext {
+            data_dir: &data_dir,
+            base_url: base_url.as_deref(),
+            binary_path: binary_path.as_deref(),
+            rt_handle: Some(&rt_handle),
+        },
+        try_acquire_cooldown,
+        play_sound_file_blocking,
+    )
 }
 
 #[cfg(test)]
@@ -968,5 +1075,233 @@ mod tests {
             generation,
         });
         assert!(waiter.join().unwrap());
+    }
+
+    #[test]
+    fn corrupted_zero_byte_voice_preview_and_sibling_are_atomically_repaired() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut mp3_a = b"ID3\x04\x00\x00\x00\x00\x00\x00".to_vec();
+        mp3_a.resize(1600, 0x31);
+        let mut mp3_b = b"ID3\x04\x00\x00\x00\x00\x00\x00".to_vec();
+        mp3_b.resize(1700, 0x32);
+        let zip = build_synthetic_zip(&[
+            ("voices/fola_1.mp3", &mp3_a, 8),
+            ("voices/olin_2.mp3", &mp3_b, 8),
+        ]);
+        let fake_bin = tmp.path().join("language_server.exe");
+        fs::write(&fake_bin, &zip).unwrap();
+
+        // Seed corrupted zero-filled files larger than MIN_VALID_SOUND_BYTES.
+        let corrupt_fola = cache_path_for(tmp.path(), "voices/fola_1.mp3");
+        let corrupt_olin = cache_path_for(tmp.path(), "voices/olin_2.mp3");
+        fs::create_dir_all(corrupt_fola.parent().unwrap()).unwrap();
+        fs::write(&corrupt_fola, vec![0u8; 1600]).unwrap();
+        fs::write(&corrupt_olin, vec![0u8; 1600]).unwrap();
+
+        let repaired_fola =
+            resolve_sound_file("voice:Fola:1", tmp.path(), None, Some(&fake_bin), None)
+                .expect("should repair corrupted requested voice preview");
+        assert_eq!(repaired_fola, corrupt_fola);
+        assert_eq!(fs::read(&corrupt_fola).unwrap(), mp3_a);
+        // Sibling corrupted file must also have been atomically replaced in the same pass.
+        assert_eq!(fs::read(&corrupt_olin).unwrap(), mp3_b);
+    }
+
+    #[test]
+    fn distinguishes_suppression_from_missing_file_and_missing_player() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut mp3 = b"ID3\x04\x00\x00\x00\x00\x00\x00".to_vec();
+        mp3.resize(1500, 0x42);
+        let zip = build_synthetic_zip(&[("antigravityCascadeDone.mp3", &mp3, 8)]);
+        let fake_bin = tmp.path().join("language_server.exe");
+        fs::write(&fake_bin, &zip).unwrap();
+
+        let ctx_ok = SoundResolveContext {
+            data_dir: tmp.path(),
+            base_url: None,
+            binary_path: Some(&fake_bin),
+            rt_handle: None,
+        };
+
+        // 0% volume is suppressed without invoking any player.
+        let mut player_calls = 0usize;
+        let out_zero = play_notification_sound_with(
+            "cascadeDone",
+            0.0,
+            SoundResolveContext {
+                data_dir: ctx_ok.data_dir,
+                base_url: ctx_ok.base_url,
+                binary_path: ctx_ok.binary_path,
+                rt_handle: ctx_ok.rt_handle,
+            },
+            || true,
+            |_, _| {
+                player_calls += 1;
+                true
+            },
+        );
+        assert_eq!(out_zero, SoundPlaybackOutcome::Suppressed);
+        assert_eq!(player_calls, 0);
+
+        // First event plays; second event within cooldown is suppressed (not Failed).
+        let mut cooldown_used = false;
+        let mut next_cooldown = || {
+            if cooldown_used {
+                false
+            } else {
+                cooldown_used = true;
+                true
+            }
+        };
+        let first = play_notification_sound_with(
+            "cascadeDone",
+            0.25,
+            SoundResolveContext {
+                data_dir: ctx_ok.data_dir,
+                base_url: ctx_ok.base_url,
+                binary_path: ctx_ok.binary_path,
+                rt_handle: ctx_ok.rt_handle,
+            },
+            &mut next_cooldown,
+            |_, vol| {
+                player_calls += 1;
+                (vol - 0.25).abs() < 1e-6
+            },
+        );
+        assert_eq!(first, SoundPlaybackOutcome::Played);
+        assert_eq!(player_calls, 1);
+
+        let second = play_notification_sound_with(
+            "cascadeDone",
+            0.25,
+            SoundResolveContext {
+                data_dir: ctx_ok.data_dir,
+                base_url: ctx_ok.base_url,
+                binary_path: ctx_ok.binary_path,
+                rt_handle: ctx_ok.rt_handle,
+            },
+            &mut next_cooldown,
+            |_, _| {
+                player_calls += 1;
+                true
+            },
+        );
+        assert_eq!(second, SoundPlaybackOutcome::Suppressed);
+        assert_eq!(player_calls, 1);
+
+        // Missing file -> Failed.
+        let empty_dir = tempfile::tempdir().unwrap();
+        let missing_file = play_notification_sound_with(
+            "cascadeDone",
+            1.0,
+            SoundResolveContext {
+                data_dir: empty_dir.path(),
+                base_url: None,
+                binary_path: None,
+                rt_handle: None,
+            },
+            || true,
+            |_, _| true,
+        );
+        assert_eq!(missing_file, SoundPlaybackOutcome::Failed);
+
+        // Missing/failing player -> Failed.
+        let missing_player = play_notification_sound_with(
+            "cascadeDone",
+            1.0,
+            ctx_ok,
+            || true,
+            |path, _| {
+                run_player_candidates_blocking(
+                    path,
+                    &[("definitely_nonexistent_agy_audio_player_xyz", vec![])],
+                )
+            },
+        );
+        assert_eq!(missing_player, SoundPlaybackOutcome::Failed);
+    }
+
+    #[test]
+    fn linux_player_invocations_encode_volume_and_fake_player_receives_args() {
+        assert!(linux_player_invocations(0.0).is_empty());
+
+        let inv_25 = linux_player_invocations(0.25);
+        assert_eq!(inv_25[0], ("pw-play", vec!["--volume".to_string(), "0.250".to_string()]));
+        assert_eq!(inv_25[1], ("paplay", vec!["--volume=16384".to_string()]));
+        assert_eq!(inv_25[2], ("mpg123", vec!["-q".to_string(), "-f".to_string(), "8192".to_string()]));
+        assert_eq!(
+            inv_25[3],
+            (
+                "ffplay",
+                vec![
+                    "-nodisp".to_string(),
+                    "-autoexit".to_string(),
+                    "-loglevel".to_string(),
+                    "quiet".to_string(),
+                    "-volume".to_string(),
+                    "25".to_string(),
+                ]
+            )
+        );
+        assert_eq!(
+            inv_25[4],
+            ("gst-play-1.0", vec!["--quiet".to_string(), "--volume=0.250".to_string()])
+        );
+
+        let inv_100 = linux_player_invocations(1.0);
+        assert_eq!(inv_100[0], ("pw-play", vec!["--volume".to_string(), "1.000".to_string()]));
+        assert_eq!(inv_100[1], ("paplay", vec!["--volume=65536".to_string()]));
+        assert_eq!(inv_100[2], ("mpg123", vec!["-q".to_string(), "-f".to_string(), "32768".to_string()]));
+        assert_eq!(inv_100[3].1.last().map(String::as_str), Some("100"));
+        assert_eq!(inv_100[4].1.last().map(String::as_str), Some("--volume=1.000"));
+
+        // Exercise run_player_candidates_blocking with an actual fake player script.
+        let tmp = tempfile::tempdir().unwrap();
+        let sample = tmp.path().join("sample.mp3");
+        fs::write(&sample, b"ID3\x04\x00").unwrap();
+        let log_file = tmp.path().join("player_args.txt");
+
+        #[cfg(unix)]
+        let fake_player = {
+            use std::os::unix::fs::PermissionsExt;
+            let script = tmp.path().join("fake_player.sh");
+            fs::write(
+                &script,
+                format!("#!/bin/sh\necho \"$@\" >> \"{}\"\n", log_file.display()),
+            )
+            .unwrap();
+            let mut perms = fs::metadata(&script).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&script, perms).unwrap();
+            script
+        };
+
+        #[cfg(windows)]
+        let fake_player = {
+            let script = tmp.path().join("fake_player.cmd");
+            fs::write(
+                &script,
+                format!("@echo %*>>\"{}\"\r\n", log_file.display()),
+            )
+            .unwrap();
+            script
+        };
+
+        let fake_bin = fake_player.to_string_lossy().to_string();
+        assert!(run_player_candidates_blocking(
+            &sample,
+            &[
+                ("nonexistent_player_abc", vec![]),
+                (&fake_bin, inv_25[0].1.clone()),
+            ],
+        ));
+        assert!(run_player_candidates_blocking(
+            &sample,
+            &[(&fake_bin, inv_100[0].1.clone())],
+        ));
+
+        let recorded = fs::read_to_string(&log_file).unwrap();
+        assert!(recorded.contains("--volume 0.250"), "recorded: {recorded}");
+        assert!(recorded.contains("--volume 1.000"), "recorded: {recorded}");
     }
 }

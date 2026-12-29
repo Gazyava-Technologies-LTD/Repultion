@@ -14,6 +14,16 @@ const String kLanguageServerService = 'exa.language_server_pb.LanguageServerServ
 const String kConversationService = 'jetski.product.v1.ConversationService';
 const String kCascadePluginsService = 'exa.cascade_plugins_pb.CascadePluginsService';
 
+/// Outcome of playing a notification sound via the native backend.
+enum SoundPlaybackResult {
+  /// Sound file was resolved and playback succeeded.
+  played,
+  /// Playback was intentionally suppressed (0% volume or cooldown window).
+  suppressed,
+  /// Playback failed (missing file, invalid kind, or no working audio player).
+  failed,
+}
+
 abstract class AgyCoreBackend {
   bool get isNativeLoaded;
   String? get loadError;
@@ -128,6 +138,17 @@ abstract class AgyCoreBackend {
   VoiceModeState setVoiceModeMuted(bool muted) => const VoiceModeState();
   VoiceModeState setVoiceModeSpeed(double speed) => const VoiceModeState();
   bool playNotificationSound(String kind, {double volume = 1.0}) => false;
+
+  /// Non-blocking notification sound playback returning the actual outcome so
+  /// callers trigger a system fallback alert only on [SoundPlaybackResult.failed],
+  /// never on [SoundPlaybackResult.suppressed].
+  Future<SoundPlaybackResult> playNotificationSoundAsync(
+    String kind, {
+    double volume = 1.0,
+  }) async => playNotificationSound(kind, volume: volume)
+      ? SoundPlaybackResult.played
+      : SoundPlaybackResult.failed;
+
   bool removeProfileDir(String profileId) => false;
   void shutdown();
 }
@@ -905,18 +926,51 @@ class AgyCoreFfi extends AgyCoreBackend {
     return VoiceModeState.fromJson((data as Map<String, dynamic>?) ?? const {});
   }
 
-  @override
-  bool playNotificationSound(String kind, {double volume = 1.0}) {
+  static SoundPlaybackResult _parseSoundOutcome(dynamic raw) {
+    if (raw == true) return SoundPlaybackResult.played;
+    if (raw is String) {
+      return switch (raw.trim().toLowerCase()) {
+        'played' => SoundPlaybackResult.played,
+        'suppressed' => SoundPlaybackResult.suppressed,
+        _ => SoundPlaybackResult.failed,
+      };
+    }
+    return SoundPlaybackResult.failed;
+  }
+
+  SoundPlaybackResult _playNotificationSoundSync(
+    String kind, {
+    double volume = 1.0,
+  }) {
     final fn = _playNotificationSound;
-    if (fn == null) return false;
+    if (fn == null) return SoundPlaybackResult.failed;
     final ptr = kind.toNativeUtf8();
     try {
-      return _consume(fn(ptr, volume.clamp(0.0, 1.0))) == true;
+      return _parseSoundOutcome(_consume(fn(ptr, volume.clamp(0.0, 1.0))));
     } catch (_) {
-      return false;
+      return SoundPlaybackResult.failed;
     } finally {
       calloc.free(ptr);
     }
+  }
+
+  @override
+  bool playNotificationSound(String kind, {double volume = 1.0}) =>
+      _playNotificationSoundSync(kind, volume: volume) ==
+      SoundPlaybackResult.played;
+
+  @override
+  Future<SoundPlaybackResult> playNotificationSoundAsync(
+    String kind, {
+    double volume = 1.0,
+  }) {
+    if (_playNotificationSound == null) {
+      return Future.value(SoundPlaybackResult.failed);
+    }
+    final clamped = volume.clamp(0.0, 1.0);
+    return _runInIsolate(
+      (ffi) => ffi._playNotificationSoundSync(kind, volume: clamped),
+    ).catchError((_) => SoundPlaybackResult.failed);
   }
 
   @override
