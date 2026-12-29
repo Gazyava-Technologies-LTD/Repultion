@@ -23,6 +23,8 @@ mixin ShellNavigation {
   bool conversationsSectionExpanded = true;
   bool sortProjectsAlpha = false;
   bool hideEmptyProjects = false;
+  bool sidebarGroupByTime = false;
+  bool emptyProjectsExpanded = false;
   bool inspectorOpen = false;
   bool overviewOpen = false;
   String? inspectorPreferredSplitId;

@@ -31,11 +31,13 @@ class SidebarConversationTile extends StatefulWidget {
     required this.onFork,
     required this.onCopyMarkdown,
     required this.onDelete,
+    this.projectLabel,
   });
 
   final AgyController controller;
   final ConversationSummary item;
   final bool selected;
+  final String? projectLabel;
   final VoidCallback onTap;
   final VoidCallback? onOpenInSplit;
   final VoidCallback onTogglePin;
@@ -262,13 +264,28 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
             child: InkWell(
               onTap: widget.onTap,
               child: Container(
-                constraints: const BoxConstraints(minHeight: 32),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 3,
+                constraints: const BoxConstraints(minHeight: 34),
+                padding: EdgeInsets.fromLTRB(
+                  widget.selected ? 6 : 10,
+                  5,
+                  10,
+                  5,
                 ),
                 child: Row(
                   children: [
+                    if (widget.selected) ...[
+                      Container(
+                        width: 3,
+                        height: 16,
+                        decoration: BoxDecoration(
+                          color: scheme.primary,
+                          borderRadius: ExpressiveShape.radius(
+                            ExpressiveShape.full,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 7),
+                    ],
                     if (widget.item.pinned) ...[
                       Icon(
                         Symbols.push_pin_rounded,
@@ -279,30 +296,75 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
                       const SizedBox(width: 6),
                     ],
                     Expanded(
-                      child: Row(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Flexible(
-                            child: Text(
-                              widget.item.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodySmall
-                                  ?.copyWith(
-                                    fontWeight: widget.selected
-                                        ? FontWeight.w600
-                                        : FontWeight.w400,
-                                    color: widget.selected
-                                        ? scheme.onSecondaryContainer
-                                        : scheme.onSurface,
-                                  ),
-                            ),
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  widget.item.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.bodyMedium
+                                      ?.copyWith(
+                                        fontSize: 13,
+                                        height: 1.28,
+                                        fontWeight:
+                                            widget.selected ||
+                                                widget.controller.indicatorFor(
+                                                      widget.item,
+                                                    ) ==
+                                                    ConversationIndicator
+                                                        .waitingForUser
+                                            ? FontWeight.w600
+                                            : FontWeight.w400,
+                                        color: widget.selected
+                                            ? scheme.onSecondaryContainer
+                                            : scheme.onSurface,
+                                      ),
+                                ),
+                              ),
+                              if (widget.item.isCloud) ...[
+                                const SizedBox(width: 5),
+                                Icon(
+                                  Symbols.cloud_rounded,
+                                  size: 13,
+                                  color: secondary,
+                                ),
+                              ],
+                            ],
                           ),
-                          if (widget.item.isCloud) ...[
-                            const SizedBox(width: 5),
-                            Icon(
-                              Symbols.cloud_rounded,
-                              size: 13,
-                              color: secondary,
+                          if (widget.projectLabel != null &&
+                              widget.projectLabel!.isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Row(
+                              children: [
+                                Icon(
+                                  Symbols.folder_rounded,
+                                  size: 11,
+                                  color: secondary.withValues(alpha: 0.8),
+                                ),
+                                const SizedBox(width: 4),
+                                Flexible(
+                                  child: Text(
+                                    widget.projectLabel!,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelSmall
+                                        ?.copyWith(
+                                          fontSize: 11,
+                                          height: 1.2,
+                                          color: secondary.withValues(
+                                            alpha: 0.82,
+                                          ),
+                                        ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ],
                         ],
@@ -314,7 +376,9 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
                         builder: (btnCtx) => Tooltip(
                           message: context.tr('Conversation actions'),
                           child: InkWell(
-                            borderRadius: BorderRadius.circular(6),
+                            borderRadius: ExpressiveShape.radius(
+                              ExpressiveShape.full,
+                            ),
                             onTap: () {
                               final box =
                                   btnCtx.findRenderObject() as RenderBox?;
@@ -361,16 +425,26 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
     switch (indicator) {
       case ConversationIndicator.waitingForUser:
         final label = context.tr('Waiting for input');
+        final warn = AgyStatusColors.warning(context);
         return Tooltip(
           message: label,
           child: Semantics(
             label: label,
             child: Container(
-              width: 8,
-              height: 8,
+              width: 14,
+              height: 14,
+              alignment: Alignment.center,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: AgyStatusColors.warning(context),
+                color: warn.withValues(alpha: 0.22),
+              ),
+              child: Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: warn,
+                ),
               ),
             ),
           ),

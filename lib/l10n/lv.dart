@@ -1704,4 +1704,11 @@ const latvian = <String, String>{
   'Decline': 'Noraidīt',
   'Review plan and proceed': 'Pārskatiet plānu un turpiniet',
   'Proceeding…': 'Turpina…',
+  'Recent': 'Nesenie',
+  'Active now': 'Pašlaik aktīvi',
+  'Empty projects ({0})': 'Tukšie projekti ({0})',
+  'Today': 'Šodien',
+  'Yesterday': 'Vakar',
+  'Previous 7 days': 'Pēdējās 7 dienās',
+  'Older': 'Vecāki',
 };

@@ -2013,4 +2013,11 @@ const russian = <String, String>{
   'Decline': 'Отклонить',
   'Review plan and proceed': 'Просмотрите план и подтвердите запуск',
   'Proceeding…': 'Продолжаю…',
+  'Recent': 'Недавние',
+  'Active now': 'Сейчас активны',
+  'Empty projects ({0})': 'Пустые проекты ({0})',
+  'Today': 'Сегодня',
+  'Yesterday': 'Вчера',
+  'Previous 7 days': 'За 7 дней',
+  'Older': 'Ранее',
 };

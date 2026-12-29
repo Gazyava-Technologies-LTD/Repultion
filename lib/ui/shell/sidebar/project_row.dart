@@ -269,15 +269,22 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
                       ),
                     ),
                   ] else if (widget.conversationCount > 0) ...[
-                    Padding(
+                    Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 1,
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerHigh,
+                        borderRadius: ExpressiveShape.radius(
+                          ExpressiveShape.full,
+                        ),
                       ),
                       child: Text(
                         '${widget.conversationCount}',
                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
                           color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
                           fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                       ),

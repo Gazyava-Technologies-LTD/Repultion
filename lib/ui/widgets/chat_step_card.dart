@@ -2292,30 +2292,32 @@ class _AskQuestionCardState extends State<AskQuestionCard> {
                                     ),
                                   ),
                                   const SizedBox(width: 8),
-                                  Container(
-                                    width: 20,
-                                    height: 20,
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(
-                                      color: isSel
-                                          ? scheme.primary.withValues(
-                                              alpha: 0.16,
-                                            )
-                                          : scheme.surfaceContainerHigh,
-                                      borderRadius: ExpressiveShape.radius(
-                                        ExpressiveShape.full,
-                                      ),
-                                    ),
-                                    child: Text(
-                                      '${oi + 1}',
-                                      style: textTheme.labelSmall?.copyWith(
+                                  ExcludeSemantics(
+                                    child: Container(
+                                      width: 20,
+                                      height: 20,
+                                      alignment: Alignment.center,
+                                      decoration: BoxDecoration(
                                         color: isSel
-                                            ? scheme.primary
-                                            : scheme.onSurfaceVariant,
-                                        fontWeight: FontWeight.w700,
-                                        fontFeatures: const [
-                                          FontFeature.tabularFigures(),
-                                        ],
+                                            ? scheme.primary.withValues(
+                                                alpha: 0.16,
+                                              )
+                                            : scheme.surfaceContainerHigh,
+                                        borderRadius: ExpressiveShape.radius(
+                                          ExpressiveShape.full,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        '${oi + 1}',
+                                        style: textTheme.labelSmall?.copyWith(
+                                          color: isSel
+                                              ? scheme.primary
+                                              : scheme.onSurfaceVariant,
+                                          fontWeight: FontWeight.w700,
+                                          fontFeatures: const [
+                                            FontFeature.tabularFigures(),
+                                          ],
+                                        ),
                                       ),
                                     ),
                                   ),
