@@ -1997,4 +1997,16 @@ const russian = <String, String>{
       'Не удалось прочитать файл настроек интерфейса. Сохранение пользовательских моделей отключено до сброса настроек (создаётся резервная копия).',
   'Reset preferences': 'Сбросить настройки',
   'Failed to save custom model.': 'Не удалось сохранить пользовательскую модель.',
+  'Describe the task — Swarm splits it across {0} accounts in isolated auto-copies…':
+      'Опишите задачу — Swarm распределит её между {0} аккаунтами в тихих автокопиях…',
+  'Describe the task for the selected account…':
+      'Опишите задачу для выбранного аккаунта…',
+  'Stop Swarm': 'Остановить Swarm',
+  'Run Swarm ({0}x)': 'Запустить Swarm ({0}x)',
+  'Swarm Nodes ({0})': 'Узлы Swarm ({0})',
+  'Pending Changes ({0})': 'Неслитые правки ({0})',
+  'Message @node-1 or @all on the board…':
+      'Написать @node-1 или @all на доску…',
+  'Send to Swarm Board': 'Отправить на доску Swarm',
+  'You': 'Вы',
 };

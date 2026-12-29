@@ -64,6 +64,8 @@ class ClusterTurns {
     required String prompt,
     required String? modelId,
     ModelOption? modelOption,
+    String? existingCascadeId,
+    int baselineStepCount = 0,
     required String? workspaceUriOverride,
     required bool includeWorkspace,
     bool isCoordinator = false,
@@ -121,27 +123,34 @@ class ClusterTurns {
                       : {'model': trimmedModelId})
                 : null);
 
-      final startBody = <String, dynamic>{
-        'source': 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT',
-        'trajectoryType': 'CORTEX_TRAJECTORY_TYPE_CASCADE',
-        if (wsUri != null && wsUri.isNotEmpty) 'workspaceUris': [wsUri],
-        'requestedModel': ?startModelEnum,
-      };
-      final startResp = await _controller.poolRpc(
-        profileId,
-        'StartCascade',
-        startBody,
-      );
-      if (isCancelled()) return '';
-      final cascadeId = (startResp['cascadeId'] ?? startResp['id'] ?? '')
-          .toString();
-      if (cascadeId.isEmpty) {
-        throw StateError('StartCascade did not return a cascadeId');
-      }
-      onCascadeStarted(cascadeId);
-      String? lastTrajectoryId = extractTrajectoryId(startResp);
-      if (lastTrajectoryId != null) {
-        onTrajectoryId?.call(lastTrajectoryId);
+      final String cascadeId;
+      String? lastTrajectoryId;
+      final reusedCascade = existingCascadeId?.trim() ?? '';
+      if (reusedCascade.isNotEmpty) {
+        cascadeId = reusedCascade;
+        onCascadeStarted(cascadeId);
+      } else {
+        final startBody = <String, dynamic>{
+          'source': 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT',
+          'trajectoryType': 'CORTEX_TRAJECTORY_TYPE_CASCADE',
+          if (wsUri != null && wsUri.isNotEmpty) 'workspaceUris': [wsUri],
+          'requestedModel': ?startModelEnum,
+        };
+        final startResp = await _controller.poolRpc(
+          profileId,
+          'StartCascade',
+          startBody,
+        );
+        if (isCancelled()) return '';
+        cascadeId = (startResp['cascadeId'] ?? startResp['id'] ?? '').toString();
+        if (cascadeId.isEmpty) {
+          throw StateError('StartCascade did not return a cascadeId');
+        }
+        onCascadeStarted(cascadeId);
+        lastTrajectoryId = extractTrajectoryId(startResp);
+        if (lastTrajectoryId != null) {
+          onTrajectoryId?.call(lastTrajectoryId);
+        }
       }
       void recordTrajectory(Object? payload) {
         final found = extractTrajectoryId(payload);
@@ -154,6 +163,9 @@ class ClusterTurns {
 
       final streamId = 'harness_${runId}_$streamTag';
       final steps = <int, ChatStep>{};
+      final isReusedCascade = reusedCascade.isNotEmpty;
+      final postSendStepIndices = <int>{};
+      var sendDispatched = !isReusedCascade;
       final completer = Completer<String>();
       completer.future.ignore();
       _activeStreams.add(streamId);
@@ -164,6 +176,9 @@ class ClusterTurns {
           ..sort((a, b) => a.key.compareTo(b.key));
         final responses = <String>[];
         for (final entry in sorted) {
+          if (isReusedCascade && !postSendStepIndices.contains(entry.key)) {
+            continue;
+          }
           final step = entry.value;
           if (step.kind == ChatStepKind.plannerResponse &&
               step.text.trim().isNotEmpty) {
@@ -336,12 +351,20 @@ class ClusterTurns {
               updated = true;
             }
             steps[idx] = parsed;
-            if (parsed.kind == ChatStepKind.plannerResponse) {
-              observedRunningOrResponse = true;
+            if (sendDispatched) {
+              if (!isReusedCascade ||
+                  idx >= baselineStepCount ||
+                  prev == null ||
+                  stepChanged(prev, parsed)) {
+                postSendStepIndices.add(idx);
+                if (parsed.kind == ChatStepKind.plannerResponse) {
+                  observedRunningOrResponse = true;
+                }
+              }
             }
           }
         }
-        if (anyRawChanged) {
+        if (anyRawChanged && sendDispatched) {
           onProgress(
             latestOutput(),
             latestThinking(),
@@ -354,7 +377,7 @@ class ClusterTurns {
       }
 
       void finishFromStatus(String status) {
-        if (completer.isCompleted || isCancelled()) return;
+        if (completer.isCompleted || isCancelled() || !sendDispatched) return;
         final upper = status.toUpperCase();
         if (_cancelledStatusRe.hasMatch(upper)) {
           completer.completeError(const HarnessTurnCancelled());
@@ -403,7 +426,7 @@ class ClusterTurns {
           final status = (mainTraj?['status'] ?? update['status'] ?? '')
               .toString();
           final upperStatus = status.toUpperCase();
-          if (upperStatus.contains('RUNNING')) {
+          if (sendDispatched && upperStatus.contains('RUNNING')) {
             observedRunningOrResponse = true;
           }
           final prevWaitingStep = findWaitingStep();
@@ -413,6 +436,7 @@ class ClusterTurns {
           if (stepsUpdate != null) {
             hadStepUpdate = handleStepsUpdate(stepsUpdate);
           }
+          if (!sendDispatched) return;
           final waitingStep = findWaitingStep();
           if (upperStatus.contains('WAITING') || waitingStep != null) {
             waitingEpoch++;
@@ -508,6 +532,7 @@ class ClusterTurns {
       };
 
       try {
+        sendDispatched = true;
         await _controller.poolRpc(profileId, 'SendUserCascadeMessage', sendBody);
         if (isCancelled()) {
           await cancelCascade(profileId, cascadeId);
@@ -567,8 +592,15 @@ class ClusterTurns {
                   stepsChanged = true;
                 }
                 steps[i] = parsed;
-                if (parsed.kind == ChatStepKind.plannerResponse) {
-                  observedRunningOrResponse = true;
+                if (sendDispatched &&
+                    (!isReusedCascade ||
+                        i >= baselineStepCount ||
+                        prev == null ||
+                        stepChanged(prev, parsed))) {
+                  postSendStepIndices.add(i);
+                  if (parsed.kind == ChatStepKind.plannerResponse) {
+                    observedRunningOrResponse = true;
+                  }
                 }
               }
             }

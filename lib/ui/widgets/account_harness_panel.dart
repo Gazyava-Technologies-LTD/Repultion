@@ -34,7 +34,7 @@ class AccountHarnessPanel extends StatefulWidget {
 
 class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
   final TextEditingController _promptCtrl = TextEditingController();
-  final Map<String, TextEditingController> _customCtrls = {};
+  final TextEditingController _boardInputCtrl = TextEditingController();
   final Set<String> _expandedOutputs = {};
   bool _historyExpanded = false;
 
@@ -43,17 +43,27 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
   @override
   void dispose() {
     _promptCtrl.dispose();
-    for (final c in _customCtrls.values) {
-      c.dispose();
-    }
+    _boardInputCtrl.dispose();
     super.dispose();
   }
 
-  TextEditingController _customControllerFor(String profileId) {
-    return _customCtrls.putIfAbsent(
-      profileId,
-      () => TextEditingController(text: _harness.customPromptFor(profileId)),
+  void _insertBoardMention(String mention) {
+    final prefix = '@$mention ';
+    final current = _boardInputCtrl.text;
+    final next = current.isEmpty
+        ? prefix
+        : (current.endsWith(' ') ? '$current$prefix' : '$current $prefix');
+    _boardInputCtrl.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
     );
+  }
+
+  Future<void> _sendBoardMessage() async {
+    final text = _boardInputCtrl.text.trim();
+    if (text.isEmpty || !_harness.canPostBoardMessage) return;
+    _boardInputCtrl.clear();
+    await _harness.postBoardMessage(text);
   }
 
   String _formatDuration(Duration? d) {
@@ -260,6 +270,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
       );
       if (confirmed != true || !context.mounted) return;
     }
+    _harness.setMode(HarnessMode.swarm);
     await _harness.startRun(_promptCtrl.text);
   }
 
@@ -321,9 +332,9 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-              // 1. Cluster status header + auto-sleep control
+              // 1. Swarm status header + auto-sleep control
               Text(
-                'Repultion Cluster',
+                'Repultion Swarm',
                 style: textTheme.titleSmall?.copyWith(
                   fontWeight: FontWeight.w600,
                 ),
@@ -447,120 +458,37 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   context,
                   account,
                   selectedIds.contains(account.id),
+                  rosterTag: _rosterTagFor(account.id, accounts, selectedIds),
                   controlsLocked: controlsLocked,
                 ),
               ],
               const Divider(height: 17),
 
-              // 3. Mode + Workspace Isolation + Unified Prompt Composer
-              _buildSelector<HarnessMode>(
-                context,
-                label: context.tr('Execution mode'),
-                options: [
-                  (
-                    HarnessMode.autoSplit,
-                    Icons.call_split_rounded,
-                    context.tr('Auto-Split'),
-                  ),
-                  (HarnessMode.customSlices, Icons.tune_rounded, context.tr('Custom')),
-                  (
-                    HarnessMode.broadcast,
-                    Icons.dynamic_feed_rounded,
-                    context.tr('Broadcast'),
-                  ),
-                ],
-                selected: _harness.mode,
-                onSelected: _harness.setMode,
-                accent: ExpressiveAccent.secondary,
+              // 3. Swarm Prompt Composer (silent auto-copy enabled by default)
+              TextField(
+                controller: _promptCtrl,
                 enabled: !controlsLocked,
+                minLines: 2,
+                maxLines: 5,
+                style: textTheme.bodyMedium,
+                decoration: agyFieldDecoration(
+                  context,
+                  hintText: selectedCount > 1
+                      ? context.tr(
+                          'Describe the task — Swarm splits it across {0} accounts in isolated auto-copies…',
+                          [selectedCount],
+                        )
+                      : context.tr(
+                          'Describe the task for the selected account…',
+                        ),
+                ).copyWith(hintMaxLines: 4),
               ),
               const SizedBox(height: 8),
-              _buildSelector<HarnessWorkspaceMode>(
-                context,
-                label: context.tr('Workspace isolation'),
-                options: [
-                  (
-                    HarnessWorkspaceMode.readOnly,
-                    Icons.visibility_outlined,
-                    context.tr('Read-Only'),
-                  ),
-                  (
-                    HarnessWorkspaceMode.gitWorktree,
-                    Icons.fork_right_rounded,
-                    context.tr('Worktrees'),
-                  ),
-                  (
-                    HarnessWorkspaceMode.sharedWorkspace,
-                    Icons.folder_shared_outlined,
-                    context.tr('Shared'),
-                  ),
-                ],
-                selected: _harness.workspaceMode,
-                onSelected: _harness.setWorkspaceMode,
-                accent: ExpressiveAccent.primary,
-                enabled: !controlsLocked,
-              ),
-              const SizedBox(height: 10),
-              if (_harness.mode != HarnessMode.customSlices) ...[
-                TextField(
-                  controller: _promptCtrl,
-                  enabled: !controlsLocked,
-                  minLines: 2,
-                  maxLines: 5,
-                  style: textTheme.bodyMedium,
-                  decoration: agyFieldDecoration(
-                    context,
-                    hintText: _harness.mode == HarnessMode.autoSplit
-                        ? context.tr('Enter one request — Repultion splits it across {0} accounts and merges the result…', [selectedCount])
-                        : context.tr('Enter one prompt to run in parallel across all {0} selected accounts…', [selectedCount]),
-                  ).copyWith(hintMaxLines: 4),
-                ),
-                const SizedBox(height: 8),
-              ],
               Wrap(
                 spacing: 6,
                 runSpacing: 6,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  if (_harness.mode == HarnessMode.autoSplit)
-                    FilterChip(
-                      label: Text(context.tr('Review plan')),
-                      selected: _harness.reviewPlanBeforeRun,
-                      onSelected: controlsLocked
-                          ? null
-                          : _harness.setReviewPlanBeforeRun,
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  FilterChip(
-                    label: Text(context.tr('Workspace context')),
-                    selected: _harness.includeWorkspaceContext,
-                    onSelected: controlsLocked
-                        ? null
-                        : _harness.setIncludeWorkspaceContext,
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  if (_harness.workspaceMode != HarnessWorkspaceMode.gitWorktree)
-                    Tooltip(
-                      message:
-                          _harness.workspaceMode ==
-                              HarnessWorkspaceMode.sharedWorkspace
-                          ? context.tr('Shared mode always attaches the workspace')
-                          : context.tr('Attach a detached read-only worktree copy to workers'),
-                      child: FilterChip(
-                        label: Text(context.tr('Attach workspace')),
-                        selected:
-                            _harness.workspaceMode ==
-                                HarnessWorkspaceMode.sharedWorkspace ||
-                            _harness.attachWorkspaceToWorkers,
-                        onSelected:
-                            controlsLocked ||
-                                _harness.workspaceMode ==
-                                    HarnessWorkspaceMode.sharedWorkspace
-                            ? null
-                            : _harness.setAttachWorkspaceToWorkers,
-                        visualDensity: VisualDensity.compact,
-                      ),
-                    ),
                   FilterChip(
                     label: Text(context.tr('Auto-failover')),
                     selected: _harness.autoFailover,
@@ -583,7 +511,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                           foregroundColor: scheme.onErrorContainer,
                         ),
                         icon: const Icon(Icons.stop_rounded, size: 16),
-                        label: Text(context.tr('Stop Cluster')),
+                        label: Text(context.tr('Stop Swarm')),
                       ),
                     )
                   else if (_harness.phase ==
@@ -615,12 +543,13 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                         icon: const Icon(Icons.bolt_rounded, size: 16),
                         label: Text(
                           selectedCount > 1
-                              ? context.tr('Run Cluster ({0}x)', [selectedCount])
+                              ? context.tr('Run Swarm ({0}x)', [selectedCount])
                               : context.tr('Run on 1 Account'),
                         ),
                       ),
                     ),
                     if (_harness.slices.isNotEmpty ||
+                        _harness.boardMessages.isNotEmpty ||
                         _harness.synthesizedOutput.isNotEmpty) ...[
                       const SizedBox(width: 6),
                       IconButton(
@@ -765,7 +694,13 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                 ),
               ],
 
-              // 5. Slices (plan review OR live parallel execution)
+              // 4b. Live Swarm Board (shared @mention message feed + composer)
+              if (_harness.boardMessages.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                _buildSwarmBoardSection(context, scheme, textTheme),
+              ],
+
+              // 5. Slices (live parallel swarm nodes)
               if (_harness.slices.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 Wrap(
@@ -776,22 +711,14 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                     Text(
                       _harness.phase == HarnessPhase.awaitingPlanApproval
                           ? context.tr('Review Assigned Slices')
-                          : context.tr('Account Workers ({0})', [_harness.slices.length]),
+                          : context.tr('Swarm Nodes ({0})', [_harness.slices.length]),
                       style: textTheme.labelMedium?.copyWith(
                         color: scheme.onSurfaceVariant,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                    if (_harness.hasActiveWorktrees && !controlsLocked) ...[
-                      TextButton.icon(
-                        onPressed: () =>
-                            _cleanupWorktrees(context, force: false),
-                        icon: const Icon(
-                          Icons.cleaning_services_outlined,
-                          size: 14,
-                        ),
-                        label: Text(context.tr('Clean worktrees')),
-                      ),
+                    if (_harness.unmergedWorktrees.isNotEmpty &&
+                        !controlsLocked)
                       TextButton.icon(
                         onPressed: () =>
                             _cleanupWorktrees(context, force: true),
@@ -805,7 +732,6 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                           style: TextStyle(color: scheme.error),
                         ),
                       ),
-                    ],
                   ],
                 ),
                 const SizedBox(height: 6),
@@ -893,8 +819,10 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
     TextTheme textTheme, {
     required bool controlsLocked,
   }) {
+    // Only surface worktrees that still have unmerged changes (conflicts or
+    // dirty main tree); empty and auto-merged copies stay invisible.
     final currentRunId = _harness.currentWorktreeRunId;
-    final otherWorktrees = _harness.knownWorktrees.where((entry) {
+    final pendingWorktrees = _harness.unmergedWorktrees.where((entry) {
       if (!_harness.isViewingHistory && entry.runId == currentRunId) {
         final matchingSlice = _harness.slices
             .where(
@@ -909,7 +837,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
       }
       return true;
     }).toList();
-    if (otherWorktrees.isEmpty) return const [];
+    if (pendingWorktrees.isEmpty) return const [];
 
     return [
       const SizedBox(height: 12),
@@ -919,18 +847,13 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           Text(
-            context.tr('Tracked Worktrees ({0})', [otherWorktrees.length]),
+            context.tr('Pending Changes ({0})', [pendingWorktrees.length]),
             style: textTheme.labelMedium?.copyWith(
               color: scheme.onSurfaceVariant,
               fontWeight: FontWeight.w600,
             ),
           ),
-          if (_harness.slices.isEmpty && !controlsLocked) ...[
-            TextButton.icon(
-              onPressed: () => _cleanupWorktrees(context, force: false),
-              icon: const Icon(Icons.cleaning_services_outlined, size: 14),
-              label: Text(context.tr('Clean worktrees')),
-            ),
+          if (!controlsLocked)
             TextButton.icon(
               onPressed: () => _cleanupWorktrees(context, force: true),
               icon: Icon(
@@ -943,19 +866,16 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                 style: TextStyle(color: scheme.error),
               ),
             ),
-          ],
         ],
       ),
       const SizedBox(height: 6),
-      for (final entry in otherWorktrees)
+      for (final entry in pendingWorktrees)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
           child: Row(
             children: [
               Icon(
-                entry.worktree.detached
-                    ? Icons.visibility_outlined
-                    : Icons.fork_right_rounded,
+                Icons.fork_right_rounded,
                 size: 14,
                 color: scheme.primary,
               ),
@@ -973,17 +893,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   ),
                 ),
               ),
-              if (entry.worktree.merged)
-                Text(
-                  context.tr('Merged'),
-                  style: textTheme.labelSmall?.copyWith(
-                    color: scheme.tertiary,
-                    fontWeight: FontWeight.w600,
-                  ),
-                )
-              else if (!entry.worktree.detached &&
-                  !entry.worktree.removed &&
-                  !controlsLocked)
+              if (!entry.worktree.removed && !controlsLocked)
                 FilledButton.tonal(
                   onPressed: () => _mergeWorktree(
                     context,
@@ -1005,10 +915,244 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
     ];
   }
 
+  String? _rosterTagFor(
+    String profileId,
+    List<AccountProfile> accounts,
+    Set<String> selectedIds,
+  ) {
+    final activeSlice = _harness.slices
+        .where((s) => s.profileId == profileId && s.rosterName.isNotEmpty)
+        .firstOrNull;
+    if (activeSlice != null) return activeSlice.rosterName;
+    if (!selectedIds.contains(profileId)) return null;
+    var ordinal = 0;
+    for (final acc in accounts) {
+      if (!selectedIds.contains(acc.id)) continue;
+      ordinal++;
+      if (acc.id == profileId) return 'node-$ordinal';
+    }
+    return null;
+  }
+
+  Widget _buildSwarmBoardSection(
+    BuildContext context,
+    ColorScheme scheme,
+    TextTheme textTheme,
+  ) {
+    final messages = _harness.boardMessages;
+    final roster = _harness.activeRosterNames;
+    final canPost = _harness.canPostBoardMessage;
+
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: scheme.outlineVariant.withValues(alpha: 0.45),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.forum_outlined, size: 15, color: scheme.primary),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  context.tr('Swarm Board'),
+                  style: textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Text(
+                '${messages.length}',
+                style: textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          for (final (idx, msg) in messages.indexed) ...[
+            if (idx > 0) const SizedBox(height: 6),
+            _buildSwarmBoardMessageTile(context, msg, scheme, textTheme),
+          ],
+          if (canPost) ...[
+            const Divider(height: 16),
+            if (roster.isNotEmpty) ...[
+              Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                children: [
+                  for (final tag in ['all', ...roster])
+                    ActionChip(
+                      label: Text(
+                        '@$tag',
+                        style: textTheme.labelSmall?.copyWith(
+                          fontFamily: kCodeFontFamily,
+                        ),
+                      ),
+                      onPressed: () => _insertBoardMention(tag),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+            ],
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _boardInputCtrl,
+                    minLines: 1,
+                    maxLines: 3,
+                    textInputAction: TextInputAction.send,
+                    onSubmitted: (_) => unawaited(_sendBoardMessage()),
+                    style: textTheme.bodySmall,
+                    decoration: agyFieldDecoration(
+                      context,
+                      hintText: context.tr('Message @node-1 or @all on the board…'),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                IconButton.filledTonal(
+                  onPressed: () => unawaited(_sendBoardMessage()),
+                  tooltip: context.tr('Send to Swarm Board'),
+                  icon: const Icon(Icons.send_rounded, size: 16),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSwarmBoardMessageTile(
+    BuildContext context,
+    ClusterSwarmMessage msg,
+    ColorScheme scheme,
+    TextTheme textTheme,
+  ) {
+    if (msg.isSystem) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHigh.withValues(alpha: 0.65),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(
+              Icons.info_outline_rounded,
+              size: 13,
+              color: scheme.onSurfaceVariant,
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                msg.body,
+                style: textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final isUser = msg.author == 'user';
+    final badgeBg = isUser
+        ? scheme.primaryContainer
+        : scheme.secondaryContainer;
+    final badgeFg = isUser
+        ? scheme.onPrimaryContainer
+        : scheme.onSecondaryContainer;
+    final senderText = isUser
+        ? context.tr('You')
+        : (msg.authorLabel.isNotEmpty ? msg.authorLabel : '@${msg.author}');
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainer,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Flexible(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 1,
+                  ),
+                  decoration: BoxDecoration(
+                    color: badgeBg,
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    senderText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.labelSmall?.copyWith(
+                      color: badgeFg,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+              if (msg.mentions.isNotEmpty) ...[
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    msg.mentions.map((m) => '@$m').join(' '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.labelSmall?.copyWith(
+                      color: scheme.primary,
+                      fontFamily: kCodeFontFamily,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(width: 6),
+              Text(
+                _formatTimestamp(msg.timestamp),
+                style: textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            msg.body,
+            maxLines: 6,
+            overflow: TextOverflow.ellipsis,
+            style: textTheme.bodySmall,
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildAccountNodeCard(
     BuildContext context,
     AccountProfile acc,
     bool selected, {
+    String? rosterTag,
     required bool controlsLocked,
   }) {
     final ctrl = widget.controller;
@@ -1081,6 +1225,25 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                             fontWeight: FontWeight.w600,
                           ),
                         ),
+                        if (rosterTag != null && rosterTag.isNotEmpty)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: scheme.primaryContainer,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              '@$rosterTag',
+                              style: textTheme.labelSmall?.copyWith(
+                                fontFamily: kCodeFontFamily,
+                                fontWeight: FontWeight.w600,
+                                color: scheme.onPrimaryContainer,
+                              ),
+                            ),
+                          ),
                         if (planBadge.isNotEmpty)
                           Container(
                             padding: const EdgeInsets.symmetric(
@@ -1189,102 +1352,6 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
               ),
             ),
           ],
-          if (selected && _harness.mode == HarnessMode.customSlices) ...[
-            const SizedBox(height: 6),
-            TextField(
-              controller: _customControllerFor(acc.id),
-              enabled: !controlsLocked,
-              minLines: 1,
-              maxLines: 3,
-              onChanged: (v) => _harness.setCustomPrompt(acc.id, v),
-              style: textTheme.bodySmall,
-              decoration: agyFieldDecoration(
-                context,
-                hintText: context.tr('Assigned sub-task for {0}…', [acc.displayTitleFor(context.uiLanguage)]),
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSelector<T>(
-    BuildContext context, {
-    required String label,
-    required List<(T, IconData, String)> options,
-    required T selected,
-    required ValueChanged<T> onSelected,
-    required ExpressiveAccent accent,
-    required bool enabled,
-  }) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    const shape = BorderRadius.all(Radius.circular(7));
-    final duration = MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : ExpressiveMotion.durationFast;
-
-    return Semantics(
-      container: true,
-      label: label,
-      child: Wrap(
-        spacing: 4,
-        runSpacing: 4,
-        children: [
-          for (final (value, icon, title) in options)
-            Semantics(
-              selected: selected == value,
-              child: AnimatedContainer(
-                duration: duration,
-                curve: ExpressiveMotion.emphasizedDecelerate,
-                decoration: BoxDecoration(
-                  color: selected == value
-                      ? accent.container(scheme)
-                      : Colors.transparent,
-                  borderRadius: shape,
-                ),
-                child: Material(
-                  type: MaterialType.transparency,
-                  child: InkWell(
-                    borderRadius: shape,
-                    onTap: !enabled ? null : () => onSelected(value),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: 32),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              icon,
-                              size: 16,
-                              color: selected == value
-                                  ? accent.onContainer(scheme)
-                                  : scheme.onSurfaceVariant,
-                            ),
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
-                                title,
-                                style: theme.textTheme.labelMedium?.copyWith(
-                                  color: selected == value
-                                      ? accent.onContainer(scheme)
-                                      : scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
         ],
       ),
     );
@@ -1498,13 +1565,30 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        slice.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.bodySmall?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
+                      Row(
+                        children: [
+                          if (slice.rosterName.isNotEmpty) ...[
+                            Text(
+                              '@${slice.rosterName}',
+                              style: textTheme.labelSmall?.copyWith(
+                                fontFamily: kCodeFontFamily,
+                                fontWeight: FontWeight.w700,
+                                color: scheme.primary,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                          Expanded(
+                            child: Text(
+                              slice.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.bodySmall?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                       Text(
                         '${slice.accountLabel}${slice.reassignedFrom != null ? context.tr(' (failover)') : ''}${slice.stepCount > 0 ? context.tr(' · {0} steps', [slice.stepCount]) : ''}${slice.elapsed != null ? ' · ${_formatDuration(slice.elapsed)}' : ''}',

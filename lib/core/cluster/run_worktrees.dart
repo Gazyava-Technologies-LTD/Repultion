@@ -481,6 +481,7 @@ class RunWorktrees {
     required String? workspaceUri,
     required void Function(String) reportFailure,
     bool detached = false,
+    bool failSliceOnError = true,
   }) async {
     final preparation = _prepareWorktrees(
       runId,
@@ -489,6 +490,7 @@ class RunWorktrees {
       workspaceUri,
       reportFailure,
       detached: detached,
+      failSliceOnError: failSliceOnError,
     );
     _worktreePreparations[runId] = preparation;
     try {
@@ -505,10 +507,11 @@ class RunWorktrees {
     String? workspaceUri,
     void Function(String) reportFailure, {
     bool detached = false,
+    bool failSliceOnError = true,
   }) async {
     void fail(HarnessSlice slice, String error) {
       reportFailure('${slice.accountLabel}: $error');
-      if (detached) return;
+      if (detached || !failSliceOnError) return;
       updateSlice(
         slice.profileId,
         (s) => s.copyWith(
@@ -523,6 +526,10 @@ class RunWorktrees {
     try {
       repo = await _git.resolveGitTopLevel(workspaceUri);
     } catch (e) {
+      if (!failSliceOnError) {
+        reportCaughtError('HARNESS_SILENT_WORKTREE_FALLBACK', e, null, 'DEBUG');
+        return;
+      }
       for (final slice in runnable) {
         if (stale()) return;
         fail(slice, 'Worktree setup failed: $e');
@@ -831,6 +838,108 @@ class RunWorktrees {
     } finally {
       _mergingWorktreeRuns.remove(targetRunId);
     }
+  }
+
+  /// Silently integrates worktrees produced by [runId]:
+  /// - Worktrees with no uncommitted edits and no new commits are removed immediately.
+  /// - Worktrees with edits are auto-merged into the repository; clean merges are
+  ///   then removed immediately so no stale copies accumulate.
+  /// - Any worktree that cannot be merged cleanly (e.g. conflict or dirty main tree)
+  ///   is preserved untouched and reported in `pendingConflicts`.
+  Future<
+    ({
+      List<String> mergedProfiles,
+      List<String> cleanedEmptyProfiles,
+      Map<String, String> pendingConflicts,
+    })
+  >
+  autoIntegrateRun(
+    int runId,
+    List<HarnessSlice> slices, {
+    required bool isRunning,
+  }) async {
+    final merged = <String>[];
+    final cleanedEmpty = <String>[];
+    final pendingConflicts = <String, String>{};
+    if (isDisposed()) {
+      return (
+        mergedProfiles: merged,
+        cleanedEmptyProfiles: cleanedEmpty,
+        pendingConflicts: pendingConflicts,
+      );
+    }
+    final entries = _worktrees[runId];
+    if (entries == null || entries.isEmpty) {
+      return (
+        mergedProfiles: merged,
+        cleanedEmptyProfiles: cleanedEmpty,
+        pendingConflicts: pendingConflicts,
+      );
+    }
+
+    final sliceByProfile = {for (final s in slices) s.profileId: s};
+    for (final profileId in entries.keys.toList()) {
+      if (isDisposed()) break;
+      final wt = _worktrees[runId]?[profileId];
+      if (wt == null || wt.removed || wt.detached || wt.merged) continue;
+
+      final hasChanges = await _worktreeHasChanges(wt);
+      if (isDisposed()) break;
+      if (!hasChanges) {
+        final cleanup = await discardWorktree(
+          runId,
+          profileId,
+          force: true,
+          protectActiveRun: false,
+        );
+        if (cleanup.removed > 0) {
+          cleanedEmpty.add(profileId);
+        }
+        continue;
+      }
+
+      final mergeRes = await mergeWorktreeSlice(
+        profileId,
+        sliceByProfile[profileId],
+        runId: runId,
+        isRunning: isRunning,
+      );
+      if (isDisposed()) break;
+      if (mergeRes.ok) {
+        merged.add(profileId);
+        await discardWorktree(
+          runId,
+          profileId,
+          force: false,
+          protectActiveRun: false,
+        );
+      } else {
+        pendingConflicts[profileId] = mergeRes.message;
+      }
+    }
+
+    return (
+      mergedProfiles: merged,
+      cleanedEmptyProfiles: cleanedEmpty,
+      pendingConflicts: pendingConflicts,
+    );
+  }
+
+  Future<bool> _worktreeHasChanges(HarnessWorktree wt) async {
+    final status = await _gitRunner(['-C', wt.path, 'status', '--porcelain']);
+    if (status.exitCode != 0) return true;
+    if (status.stdout.trim().isNotEmpty) return true;
+    if (wt.baseCommit.isEmpty) return false;
+    final revList = await _gitRunner([
+      '-C',
+      wt.path,
+      'rev-list',
+      '--count',
+      '${wt.baseCommit}..HEAD',
+    ]);
+    if (revList.exitCode != 0) return true;
+    final count = int.tryParse(revList.stdout.trim()) ?? 0;
+    return count > 0;
   }
 
   Future<WorktreeCleanupResult> cleanupWorktrees({

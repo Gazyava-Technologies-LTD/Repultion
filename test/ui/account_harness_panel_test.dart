@@ -177,17 +177,6 @@ void main() {
     }
 
     await checkFocusedOutline(find.byType(TextField));
-    final customMode = find.text('Custom');
-    await tester.ensureVisible(customMode);
-    await tester.pumpAndSettle();
-    await tester.tap(customMode);
-    await tester.pumpAndSettle();
-    await checkFocusedOutline(
-      find.widgetWithText(
-        TextField,
-        'Assigned sub-task for $sweepAccountEmail…',
-      ),
-    );
     expect(tester.takeException(), isNull);
   });
 

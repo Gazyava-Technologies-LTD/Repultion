@@ -717,8 +717,6 @@ void main() {
           );
           await tester.pump();
 
-          expect(find.text('Workspace context'), findsOneWidget);
-          expect(find.text('Attach workspace'), findsOneWidget);
           await tester.scrollUntilVisible(
             find.widgetWithText(TextButton, 'Deny'),
             300,

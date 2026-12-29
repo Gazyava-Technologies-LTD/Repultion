@@ -376,6 +376,8 @@ void main() {
     await ctrl.initialize();
     try {
       expect(ctrl.harness.selectedAccounts, hasLength(3));
+      ctrl.harness.setMode(HarnessMode.autoSplit);
+      ctrl.harness.setWorkspaceMode(HarnessWorkspaceMode.readOnly);
       expect(ctrl.harness.workspaceMode, HarnessWorkspaceMode.readOnly);
 
       await ctrl.harness.startRun('Audit the whole codebase');
@@ -715,16 +717,21 @@ void main() {
       );
       await tester.pump();
 
-      expect(find.text('Repultion Cluster'), findsOneWidget);
+      expect(find.text('Repultion Swarm'), findsOneWidget);
       expect(find.text('Sleep: 5m'), findsOneWidget);
-      expect(find.text('Read-Only'), findsOneWidget);
-      expect(find.text('Worktrees'), findsOneWidget);
-      expect(find.text('Shared'), findsOneWidget);
+      expect(find.text('Read-Only'), findsNothing);
+      expect(find.text('Worktrees'), findsNothing);
+      expect(find.text('Shared'), findsNothing);
+      expect(find.text('Custom'), findsNothing);
+      expect(find.text('Broadcast'), findsNothing);
       expect(find.text('Auto-failover'), findsOneWidget);
+      expect(find.text('@node-1'), findsOneWidget);
+      expect(find.text('@node-2'), findsOneWidget);
+      expect(find.text('@node-3'), findsOneWidget);
       expect(find.text('lead@example.com'), findsOneWidget);
       expect(find.text('w2@example.com'), findsOneWidget);
       expect(find.text('w3@example.com'), findsOneWidget);
-      expect(find.text('Run Cluster (3x)'), findsOneWidget);
+      expect(find.text('Run Swarm (3x)'), findsOneWidget);
       expect(tester.takeException(), isNull);
     } finally {
       ctrl.dispose();

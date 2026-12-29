@@ -1,6 +1,6 @@
 import '../models.dart';
 
-enum HarnessMode { autoSplit, customSlices, broadcast }
+enum HarnessMode { swarm, autoSplit, customSlices, broadcast }
 
 enum HarnessWorkspaceMode { readOnly, gitWorktree, sharedWorkspace }
 
@@ -51,10 +51,65 @@ class HarnessToolActivity {
   final bool waitingForInteraction;
 }
 
+class ClusterSwarmMessage {
+  const ClusterSwarmMessage({
+    required this.id,
+    required this.author,
+    required this.authorLabel,
+    required this.body,
+    required this.timestamp,
+    this.mentions = const [],
+    this.profileId,
+    this.round = 0,
+    this.isSystem = false,
+  });
+
+  final String id;
+  final String author;
+  final String authorLabel;
+  final String body;
+  final DateTime timestamp;
+  final List<String> mentions;
+  final String? profileId;
+  final int round;
+  final bool isSystem;
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'author': author,
+    'authorLabel': authorLabel,
+    'body': body,
+    'timestamp': timestamp.toIso8601String(),
+    if (mentions.isNotEmpty) 'mentions': mentions,
+    if (profileId != null) 'profileId': profileId,
+    if (round > 0) 'round': round,
+    if (isSystem) 'isSystem': true,
+  };
+
+  factory ClusterSwarmMessage.fromJson(Map<String, dynamic> json) =>
+      ClusterSwarmMessage(
+        id: json['id']?.toString() ?? '',
+        author: json['author']?.toString() ?? '',
+        authorLabel: json['authorLabel']?.toString() ?? '',
+        body: json['body']?.toString() ?? '',
+        timestamp:
+            DateTime.tryParse(json['timestamp']?.toString() ?? '') ??
+            DateTime.fromMillisecondsSinceEpoch(0),
+        mentions: (json['mentions'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString())
+            .where((s) => s.isNotEmpty)
+            .toList(),
+        profileId: json['profileId']?.toString(),
+        round: (json['round'] as num?)?.toInt() ?? 0,
+        isSystem: json['isSystem'] == true,
+      );
+}
+
 class HarnessSlice {
   const HarnessSlice({
     required this.profileId,
     required this.accountLabel,
+    this.rosterName = '',
     this.email = '',
     this.planTier = '',
     required this.title,
@@ -82,6 +137,7 @@ class HarnessSlice {
 
   final String profileId;
   final String accountLabel;
+  final String rosterName;
   final String email;
   final String planTier;
   final String title;
@@ -119,6 +175,7 @@ class HarnessSlice {
   Map<String, dynamic> toHistoryJson() => {
     'profileId': profileId,
     'accountLabel': accountLabel,
+    if (rosterName.isNotEmpty) 'rosterName': rosterName,
     'email': email,
     'planTier': planTier,
     'title': title,
@@ -147,6 +204,7 @@ class HarnessSlice {
     return HarnessSlice(
       profileId: json['profileId']?.toString() ?? '',
       accountLabel: json['accountLabel']?.toString() ?? '',
+      rosterName: json['rosterName']?.toString() ?? '',
       email: json['email']?.toString() ?? '',
       planTier: json['planTier']?.toString() ?? '',
       title: json['title']?.toString() ?? '',
@@ -168,6 +226,7 @@ class HarnessSlice {
   }
 
   HarnessSlice copyWith({
+    String? rosterName,
     String? title,
     String? prompt,
     String? modelOverride,
@@ -204,6 +263,7 @@ class HarnessSlice {
     return HarnessSlice(
       profileId: profileId,
       accountLabel: accountLabel,
+      rosterName: rosterName ?? this.rosterName,
       email: email,
       planTier: planTier,
       title: title ?? this.title,
@@ -257,6 +317,7 @@ class HarnessRunRecord {
     required this.prompt,
     required this.phase,
     required this.slices,
+    this.boardMessages = const [],
     this.synthesizedOutput = '',
     this.error,
     this.outcome,
@@ -270,6 +331,7 @@ class HarnessRunRecord {
   final String prompt;
   final HarnessPhase phase;
   final List<HarnessSlice> slices;
+  final List<ClusterSwarmMessage> boardMessages;
   final String synthesizedOutput;
   final String? error;
   final HarnessRunOutcome? outcome;
@@ -286,11 +348,13 @@ class HarnessRunRecord {
     'error': error,
     'outcome': outcome?.name,
     'slices': slices.map((s) => s.toHistoryJson()).toList(),
+    if (boardMessages.isNotEmpty)
+      'boardMessages': boardMessages.map((m) => m.toJson()).toList(),
   };
 
   factory HarnessRunRecord.fromJson(Map<String, dynamic> json) {
-    final modeName = json['mode']?.toString() ?? 'autoSplit';
-    final wsModeName = json['workspaceMode']?.toString() ?? 'readOnly';
+    final modeName = json['mode']?.toString() ?? 'swarm';
+    final wsModeName = json['workspaceMode']?.toString() ?? 'gitWorktree';
     final phaseName = json['phase']?.toString() ?? 'completed';
     return HarnessRunRecord(
       id: json['id']?.toString() ?? '',
@@ -300,11 +364,11 @@ class HarnessRunRecord {
       finishedAt: DateTime.tryParse(json['finishedAt']?.toString() ?? ''),
       mode: HarnessMode.values.firstWhere(
         (m) => m.name == modeName,
-        orElse: () => HarnessMode.autoSplit,
+        orElse: () => HarnessMode.swarm,
       ),
       workspaceMode: HarnessWorkspaceMode.values.firstWhere(
         (m) => m.name == wsModeName,
-        orElse: () => HarnessWorkspaceMode.readOnly,
+        orElse: () => HarnessWorkspaceMode.gitWorktree,
       ),
       prompt: json['prompt']?.toString() ?? '',
       phase: HarnessPhase.values.firstWhere(
@@ -319,6 +383,10 @@ class HarnessRunRecord {
       slices: (json['slices'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(HarnessSlice.fromHistoryJson)
+          .toList(),
+      boardMessages: (json['boardMessages'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(ClusterSwarmMessage.fromJson)
           .toList(),
     );
   }

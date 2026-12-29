@@ -297,6 +297,8 @@ void main() {
     }))!;
     final controller = result.controller;
     final harness = result.harness;
+    harness.setMode(HarnessMode.autoSplit);
+    harness.setWorkspaceMode(HarnessWorkspaceMode.gitWorktree);
     try {
       await tester.pumpWidget(
         MaterialApp(
@@ -315,20 +317,7 @@ void main() {
         find.byType(TextField).first,
         'Run with dirty tree',
       );
-      final runBtn = find.text('Run on 1 Account');
-      await tester.ensureVisible(runBtn);
-      await tester.pumpAndSettle();
-      await tester.tap(runBtn);
-      final warnDeadline = DateTime.now().add(const Duration(seconds: 10));
-      while (DateTime.now().isBefore(warnDeadline) &&
-          harness.dirtyWorktreeWarning == null &&
-          harness.phase == HarnessPhase.idle &&
-          !harness.hasActiveWorktrees) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 25)),
-        );
-        await tester.pump(const Duration(milliseconds: 25));
-      }
+      await tester.runAsync(() => harness.startRun('Run with dirty tree'));
       await tester.pumpAndSettle();
 
       expect(
