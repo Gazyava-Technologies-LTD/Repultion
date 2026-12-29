@@ -157,8 +157,35 @@ mixin WorkspaceApi {
   Future<List<({String name, bool isCurrent})>> gitListBranches() =>
       gitService.gitListBranches();
 
+  Future<List<({String name, bool isCurrent})>> gitListBranchesForRepo(
+    String expectedRepoPath,
+  ) async {
+    if (!gitService.matchesActiveRepo(expectedRepoPath)) return const [];
+    final expectedWs = gitService.activeRepoFsPath;
+    final branches = await gitListBranches();
+    if (expectedWs == null ||
+        gitService.activeRepoFsPath != expectedWs ||
+        !gitService.matchesActiveRepo(expectedRepoPath)) {
+      return const [];
+    }
+    return branches;
+  }
+
   Future<({bool ok, String output})> gitCheckoutBranch(String name) =>
       gitService.gitCheckoutBranch(name);
+
+  Future<({bool ok, String output})> gitCheckoutBranchForRepo(
+    String name,
+    String expectedRepoPath,
+  ) {
+    if (!gitService.matchesActiveRepo(expectedRepoPath)) {
+      return Future.value((
+        ok: false,
+        output: 'Active workspace does not match selected project',
+      ));
+    }
+    return gitCheckoutBranch(name);
+  }
 
   Future<({bool ok, String output})> gitCreateBranch(String name) =>
       gitService.gitCreateBranch(name);

@@ -108,9 +108,11 @@ class BackendUpdates {
   bool _checkingBackendUpdates = false;
   int _backendUpdateRequest = 0;
   String? switchingBackendPath;
+  final Map<int, String> _pendingSwitchPaths = {};
   bool _applyingBackendUpdate = false;
   String? _installingBackendVersion;
   String? _deletingBackendVersion;
+  String? _deletingBackendPath;
   bool _deletingUnusedBackends = false;
   String _backendInstallStage = '';
   double? _backendInstallProgress;
@@ -413,6 +415,33 @@ class BackendUpdates {
   bool backendNeedsReinstall(InstalledBackendVersion installed) =>
       _reinstallPath(installed) != null;
 
+  bool _isBusySwitchingPath(String path) {
+    final trimmed = path.trim();
+    if (trimmed.isEmpty) return false;
+    final switching = switchingBackendPath?.trim() ?? '';
+    if (switching.isNotEmpty && sameBackendPath(switching, trimmed)) {
+      return true;
+    }
+    return _pendingSwitchPaths.values.any((p) => sameBackendPath(p, trimmed));
+  }
+
+  bool _isDeletingTarget({String? version, String? path}) {
+    if (_deletingUnusedBackends) return true;
+    final delVer = _deletingBackendVersion?.trim() ?? '';
+    final ver = version?.trim() ?? '';
+    if (delVer.isNotEmpty && ver.isNotEmpty && compareSemver(ver, delVer) == 0) {
+      return true;
+    }
+    final delPath = _deletingBackendPath?.trim() ?? '';
+    final candidatePath = path?.trim() ?? '';
+    if (delPath.isNotEmpty &&
+        candidatePath.isNotEmpty &&
+        sameBackendPath(delPath, candidatePath)) {
+      return true;
+    }
+    return false;
+  }
+
   bool canDeleteBackendVersion(InstalledBackendVersion installed) {
     final path = _managedPath(installed);
     if (path == null) return false;
@@ -422,8 +451,7 @@ class BackendUpdates {
     if (configured.isNotEmpty && sameBackendPath(configured, path)) {
       return false;
     }
-    final switching = switchingBackendPath?.trim() ?? '';
-    if (switching.isNotEmpty && sameBackendPath(switching, path)) return false;
+    if (_isBusySwitchingPath(path)) return false;
     if (_installingBackendVersion == installed.version) return false;
     final currentVer = backendUpdateStatus.currentVersion.trim();
     if (currentVer.isNotEmpty &&
@@ -455,6 +483,7 @@ class BackendUpdates {
     final managedRoot = _managedRoot;
     final managedPath = _managedPath(target);
     _deletingBackendVersion = version;
+    _deletingBackendPath = managedPath;
     _notify({ChangeSlice.server});
     try {
       final deleter = debugDeleteManagedBackend;
@@ -479,6 +508,7 @@ class BackendUpdates {
       return false;
     } finally {
       _deletingBackendVersion = null;
+      _deletingBackendPath = null;
       if (!_session.disposed) _notify({ChangeSlice.server});
     }
   }
@@ -501,6 +531,7 @@ class BackendUpdates {
         if (_session.disposed) break;
         if (!canDeleteBackendVersion(target)) continue;
         final managedPath = _managedPath(target);
+        _deletingBackendPath = managedPath;
         try {
           final freed = deleter != null
               ? await deleter(managedRoot, target.version)
@@ -516,6 +547,8 @@ class BackendUpdates {
         } catch (e, stack) {
           reportCaughtError('DELETE_BACKEND', e, stack);
           failed.add('v${target.version}');
+        } finally {
+          _deletingBackendPath = null;
         }
       }
       if (!_session.disposed) {
@@ -564,59 +597,76 @@ class BackendUpdates {
   }) async {
     final trimmed = binaryPath.trim();
     if (trimmed.isEmpty || _session.disposed) return false;
-    final managedPath = backendUpdateStatus.installedBackends
+    final matchedInstalled = backendUpdateStatus.installedBackends
         .where((installed) => sameBackendPath(installed.binaryPath, trimmed))
-        .map(_managedPath)
-        .nonNulls
         .firstOrNull;
+    final managedPath = matchedInstalled == null
+        ? null
+        : _managedPath(matchedInstalled);
+    if (_isDeletingTarget(
+      version: matchedInstalled?.version,
+      path: managedPath ?? trimmed,
+    )) {
+      _session.lastError =
+          'Cannot switch to language_server while it is being deleted.';
+      _notify({ChangeSlice.server});
+      return false;
+    }
     final request = ++_backendSwitchRequest;
+    _pendingSwitchPaths[request] = trimmed;
+    _notify({ChangeSlice.server});
     try {
-      final testVerifier = _backend is AgyCoreFfi
-          ? null
-          : debugVerifyInstalledBackend;
-      final testCommand = _backend is AgyCoreFfi
-          ? null
-          : debugSignatureCommandRunner;
-      if (testVerifier != null) {
-        await testVerifier(trimmed);
-      } else if (verify || testCommand != null) {
-        await verifyInstalledLanguageServer(
-          trimmed,
-          runCommand: testCommand ?? Process.run,
-        );
+      try {
+        final testVerifier = _backend is AgyCoreFfi
+            ? null
+            : debugVerifyInstalledBackend;
+        final testCommand = _backend is AgyCoreFfi
+            ? null
+            : debugSignatureCommandRunner;
+        if (testVerifier != null) {
+          await testVerifier(trimmed);
+        } else if (verify || testCommand != null) {
+          await verifyInstalledLanguageServer(
+            trimmed,
+            runCommand: testCommand ?? Process.run,
+          );
+        }
+      } catch (e) {
+        if (!_session.disposed && request == _backendSwitchRequest) {
+          if (managedPath != null) _failedManagedVerification.add(managedPath);
+          _session.lastError = Platform.isLinux
+              ? 'language_server format check failed: $e'
+              : 'Failed to verify language_server: $e';
+          _notify({ChangeSlice.server});
+        }
+        return false;
       }
-    } catch (e) {
-      if (!_session.disposed && request == _backendSwitchRequest) {
-        if (managedPath != null) _failedManagedVerification.add(managedPath);
-        _session.lastError = Platform.isLinux
-            ? 'language_server format check failed: $e'
-            : 'Failed to verify language_server: $e';
-        _notify({ChangeSlice.server});
+      if (_session.disposed || request != _backendSwitchRequest) return false;
+      if (managedPath != null) _failedManagedVerification.remove(managedPath);
+      final saved = await _saveClientSettings(
+        _session.settings.copyWith(languageServerPath: trimmed),
+      );
+      if (!saved ||
+          _session.disposed ||
+          request != _backendSwitchRequest ||
+          _session.settings.languageServerPath != trimmed) {
+        return false;
       }
-      return false;
+      final wasRunning =
+          _session.serverStatus.isRunning || _session.serverStatus.isStarting;
+      if (wasRunning && _backend.isNativeLoaded) {
+        switchingBackendPath = trimmed;
+        _startServer(binaryPath: trimmed);
+        await _localRefresh;
+      } else {
+        _setInAppNotice('Updated language_server binary path.');
+        await _localRefresh;
+      }
+      return !_session.disposed && request == _backendSwitchRequest;
+    } finally {
+      _pendingSwitchPaths.remove(request);
+      if (!_session.disposed) _notify({ChangeSlice.server});
     }
-    if (_session.disposed || request != _backendSwitchRequest) return false;
-    if (managedPath != null) _failedManagedVerification.remove(managedPath);
-    final saved = await _saveClientSettings(
-      _session.settings.copyWith(languageServerPath: trimmed),
-    );
-    if (!saved ||
-        _session.disposed ||
-        request != _backendSwitchRequest ||
-        _session.settings.languageServerPath != trimmed) {
-      return false;
-    }
-    final wasRunning =
-        _session.serverStatus.isRunning || _session.serverStatus.isStarting;
-    if (wasRunning && _backend.isNativeLoaded) {
-      switchingBackendPath = trimmed;
-      _startServer(binaryPath: trimmed);
-      await _localRefresh;
-    } else {
-      _setInAppNotice('Updated language_server binary path.');
-      await _localRefresh;
-    }
-    return !_session.disposed && request == _backendSwitchRequest;
   }
 
   Future<void> installAndSwitchBackendVersion(HubReleaseInfo release) =>
@@ -629,6 +679,13 @@ class BackendUpdates {
         .map(_reinstallPath)
         .nonNulls
         .firstOrNull;
+    if (_isDeletingTarget(version: version, path: path) ||
+        (path != null && _isBusySwitchingPath(path))) {
+      _session.lastError =
+          'Cannot reinstall v$version while another operation is in progress.';
+      _notify({ChangeSlice.server});
+      return;
+    }
     final release = backendUpdateStatus.releaseByVersion(version);
     if (path == null) {
       _session.lastError =
@@ -652,6 +709,14 @@ class BackendUpdates {
     if (_applyingBackendUpdate || _session.disposed) return;
     final managedRoot = _readManagedBackendsOverrideDir();
     final existing = backendUpdateStatus.installedByVersion(release.version);
+    final targetPath = reinstallPath ?? existing?.binaryPath;
+    if (_isDeletingTarget(version: release.version, path: targetPath) ||
+        (targetPath != null && _isBusySwitchingPath(targetPath))) {
+      _session.lastError =
+          'Cannot install v${release.version} while another operation is in progress.';
+      _notify({ChangeSlice.server});
+      return;
+    }
     final previousError = _session.lastError;
     _applyingBackendUpdate = true;
     _installingBackendVersion = release.version;

@@ -33,10 +33,16 @@ class TerminalController {
   final Map<String, Completer<void>> _closingTerminals = {};
   final Map<String, (int, int)> _lastTerminalSizes = {};
   final Map<String, ({String streamId, int offset})> _inputStreams = {};
+  final Map<String, (int, String?, String?, String, String?)> _terminalScopes =
+      {};
   int _inputStreamSeq = 0;
   final Map<
     String,
-    ({(int, int, String?) context, Object owner, Future<void> tail})
+    ({
+      (int, int, String?, String?, String, String?) context,
+      Object owner,
+      Future<void> tail,
+    })
   >
   _inputChains = {};
   String? _activeTerminalId;
@@ -80,13 +86,25 @@ class TerminalController {
     return (ws != null && ws.isNotEmpty) ? ws : null;
   }
 
-  Map<String, dynamic> _terminalContextBody() {
-    final workspaceUri = _effectiveWorkspaceUri;
+  (int, String?, String?, String, String?) get _terminalScope {
     final cascadeId = _state.activeCascadeId;
     final activeProjectId = _state.activeConversationSummary?.projectId ?? '';
     final projectId = activeProjectId.isNotEmpty
         ? activeProjectId
         : (_state.draftProject?.id ?? '');
+    return (
+      _session.serverContext,
+      _session.activeRemoteId,
+      cascadeId,
+      projectId,
+      _effectiveWorkspaceUri,
+    );
+  }
+
+  Map<String, dynamic> _terminalContextBodyForScope(
+    (int, String?, String?, String, String?) scope,
+  ) {
+    final (_, _, cascadeId, projectId, workspaceUri) = scope;
     return {
       if (workspaceUri != null && workspaceUri.isNotEmpty)
         'workspaceUri': workspaceUri,
@@ -107,10 +125,20 @@ class TerminalController {
 
   Future<void> _reconcileTerminals({bool restartStreams = true}) async {
     if (!_session.serverStatus.isRunning) return;
+    final generation = _terminalGeneration;
+    final scope = _terminalScope;
     final request = ++_terminalListRequest;
     try {
-      final resp = await _rpc('ListTerminals', _terminalContextBody());
-      if (_session.disposed || request != _terminalListRequest) return;
+      final resp = await _rpc(
+        'ListTerminals',
+        _terminalContextBodyForScope(scope),
+      );
+      if (_session.disposed ||
+          generation != _terminalGeneration ||
+          request != _terminalListRequest ||
+          scope != _terminalScope) {
+        return;
+      }
       final list = resp['terminals'] as List<dynamic>? ?? const [];
       final sessions = <String, TerminalSession>{};
       for (final raw in list.whereType<Map<String, dynamic>>()) {
@@ -140,6 +168,7 @@ class TerminalController {
       for (final session in sessions.values) {
         final isNew = !sessionsById.containsKey(session.terminalId);
         sessionsById[session.terminalId] = session;
+        _terminalScopes[session.terminalId] = scope;
         if (isNew || restartStreams) _ensureTerminalStream(session);
       }
       _activeTerminalId ??= sessionsById.keys.firstOrNull;
@@ -175,6 +204,7 @@ class TerminalController {
   void _removeTerminal(String terminalId) {
     _inputChains.remove(terminalId);
     _inputStreams.remove(terminalId);
+    _terminalScopes.remove(terminalId);
     _terminalOutputs.remove(terminalId);
     _lastTerminalSizes.remove(terminalId);
     _closingTerminals.remove(terminalId)?.complete();
@@ -189,6 +219,7 @@ class TerminalController {
   void resetTerminals() {
     _inputChains.clear();
     _inputStreams.clear();
+    _terminalScopes.clear();
     _terminalGeneration++;
     _terminalListRequest++;
     for (final id in sessionsById.keys.toList()) {
@@ -199,9 +230,17 @@ class TerminalController {
   Future<void> createTerminal() async {
     if (!_session.serverStatus.isRunning) return;
     final generation = _terminalGeneration;
+    final scope = _terminalScope;
     try {
-      final resp = await _rpc('CreateTerminal', _terminalContextBody());
-      if (_session.disposed || generation != _terminalGeneration) return;
+      final resp = await _rpc(
+        'CreateTerminal',
+        _terminalContextBodyForScope(scope),
+      );
+      if (_session.disposed ||
+          generation != _terminalGeneration ||
+          scope != _terminalScope) {
+        return;
+      }
       final info = resp['terminal'] as Map<String, dynamic>?;
       if (info != null) {
         final session = TerminalSession.fromJson(info);
@@ -211,13 +250,18 @@ class TerminalController {
             session.terminalId,
             () => session,
           );
+          _terminalScopes[session.terminalId] = scope;
           _activeTerminalId = session.terminalId;
           _ensureTerminalStream(current);
           _notify({ChangeSlice.terminal});
         }
       }
     } catch (e) {
-      if (_session.disposed || generation != _terminalGeneration) return;
+      if (_session.disposed ||
+          generation != _terminalGeneration ||
+          scope != _terminalScope) {
+        return;
+      }
       _session.lastError = userMessage(e);
       _notify({});
     }
@@ -231,8 +275,18 @@ class TerminalController {
     _notify({ChangeSlice.terminal});
   }
 
-  (int, int, String?) get _inputContext =>
-      (_terminalGeneration, _session.serverContext, _session.activeRemoteId);
+  (int, int, String?, String?, String, String?) get _inputContext {
+    final (serverCtx, remoteId, cascadeId, projectId, workspaceUri) =
+        _terminalScope;
+    return (
+      _terminalGeneration,
+      serverCtx,
+      remoteId,
+      cascadeId,
+      projectId,
+      workspaceUri,
+    );
+  }
 
   Future<void> sendTerminalInput(String terminalId, String input) async {
     if (!_callCanSendTerminalInput(terminalId)) return;
@@ -323,6 +377,8 @@ class TerminalController {
 
   bool canSendTerminalInput(String terminalId) {
     final session = sessionsById[terminalId];
+    final recordedScope = _terminalScopes[terminalId];
+    if (recordedScope != null && recordedScope != _terminalScope) return false;
     return !_session.disposed &&
         _session.serverStatus.isRunning &&
         session != null &&

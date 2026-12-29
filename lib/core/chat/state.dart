@@ -1010,8 +1010,7 @@ class ConversationState {
 
   ModelOption? orchestratorExecutorFor(String? cascadeId) {
     final key = (cascadeId ?? '').trim();
-    final stored = conversationOrchestratorExecutors[key] ??
-        (key.isNotEmpty ? conversationOrchestratorExecutors[''] : null);
+    final stored = conversationOrchestratorExecutors[key];
     if (stored == null) return null;
     return _resolveFreshModelOption(
       stored,

@@ -203,6 +203,9 @@ mixin ChatApi {
   Future<bool> stopBackgroundTask(BackgroundTaskItem task) =>
       chatController.stopBackgroundTask(task);
 
+  Future<bool> stopAllBackgroundTasks() =>
+      chatController.stopAllBackgroundTasks();
+
   bool get activeHasRunningSubagents =>
       conversationState.activeHasRunningSubagents;
 

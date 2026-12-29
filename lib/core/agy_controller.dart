@@ -1056,7 +1056,11 @@ class AgyController extends ControllerNotifications
     callFindPluginForMcpServer: findPluginForMcpServer,
     readSelectedModelOption: () => selectedModelOption,
     buildSlashCommandCascadeConfig: (model) => Map<String, dynamic>.from(
-      _buildMessageRequest(isCloud: activeIsCloud, model: model)['cascadeConfig']
+      _buildMessageRequest(
+            isCloud: activeIsCloud,
+            model: model,
+            cascadeId: activeCascadeId,
+          )['cascadeConfig']
           as Map,
     ),
   );
@@ -1385,5 +1389,14 @@ class AgyController extends ControllerNotifications
   Map<String, dynamic> _buildMessageRequest({
     required bool isCloud,
     required ModelOption? model,
-  }) => chatController.buildMessageRequest(isCloud: isCloud, model: model);
+    String? cascadeId,
+    ModelOption? orchestratorExecutor,
+    bool hasExplicitOrchestratorExecutor = false,
+  }) => chatController.buildMessageRequest(
+    isCloud: isCloud,
+    model: model,
+    cascadeId: cascadeId,
+    orchestratorExecutor: orchestratorExecutor,
+    hasExplicitOrchestratorExecutor: hasExplicitOrchestratorExecutor,
+  );
 }

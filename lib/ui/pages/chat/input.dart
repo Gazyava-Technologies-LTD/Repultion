@@ -10,6 +10,7 @@ import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/agy_controller.dart';
+import '../../../core/controllers/workspace.dart' show WorkspaceController;
 import '../../../core/diag_reporter.dart';
 import '../../../core/models.dart';
 import '../../widgets/chat_composer_shortcuts.dart';
@@ -1721,6 +1722,23 @@ class ChatComposerState extends State<ChatComposer> {
   Widget _buildDraftTargetBar(BuildContext context, AgyController ctrl) {
     final draftProj = ctrl.draftProject;
     final branch = ctrl.vcsState.currentRef;
+    final draftRepoPath =
+        draftProj != null &&
+            !draftProj.isCloud &&
+            !ctrl.isCloudMode &&
+            ctrl.activeRemote == null &&
+            draftProj.workspaceUris.isNotEmpty
+        ? fileUriToPath(draftProj.workspaceUris.first)
+        : '';
+    final activeWsUri = ctrl.settings.activeWorkspaceUri;
+    final activeRepoPath = (activeWsUri != null && activeWsUri.isNotEmpty)
+        ? fileUriToPath(activeWsUri)
+        : '';
+    final matchesLocalRepo =
+        draftRepoPath.isNotEmpty &&
+        activeRepoPath.isNotEmpty &&
+        WorkspaceController.fileKey(draftRepoPath) ==
+            WorkspaceController.fileKey(activeRepoPath);
 
     return Wrap(
       spacing: 4,
@@ -1756,8 +1774,13 @@ class ChatComposerState extends State<ChatComposer> {
           onSelected: ctrl.setDraftProject,
           onCreateNewProject: _createProjectFromPicker,
         ),
-        if (draftProj != null && branch.isNotEmpty)
-          DraftBranchPicker(controller: ctrl, branch: branch),
+        if (draftProj != null && matchesLocalRepo && branch.isNotEmpty)
+          DraftBranchPicker(
+            controller: ctrl,
+            branch: branch,
+            projectId: draftProj.id,
+            repoPath: draftRepoPath,
+          ),
       ],
     );
   }
@@ -1881,10 +1904,14 @@ class DraftBranchPicker extends StatefulWidget {
     super.key,
     required this.controller,
     required this.branch,
+    this.projectId,
+    this.repoPath,
   });
 
   final AgyController controller;
   final String branch;
+  final String? projectId;
+  final String? repoPath;
 
   @override
   State<DraftBranchPicker> createState() => _DraftBranchPickerState();
@@ -1896,16 +1923,34 @@ class _DraftBranchPickerState extends State<DraftBranchPicker> {
   bool _switching = false;
   int _request = 0;
 
+  @override
+  void didUpdateWidget(covariant DraftBranchPicker oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller ||
+        oldWidget.projectId != widget.projectId ||
+        oldWidget.repoPath != widget.repoPath) {
+      _request++;
+      _branches = const [];
+      _loading = false;
+      _switching = false;
+    }
+  }
+
   Future<void> _load() async {
+    final expectedRepo = widget.repoPath;
     final request = ++_request;
     setState(() => _loading = true);
     List<({String name, bool isCurrent})> branches = const [];
     try {
-      branches = await widget.controller.gitListBranches();
+      branches = expectedRepo != null && expectedRepo.isNotEmpty
+          ? await widget.controller.gitListBranchesForRepo(expectedRepo)
+          : await widget.controller.gitListBranches();
     } catch (error, stack) {
       reportCaughtError('DRAFT_BRANCHES', error, stack);
     }
-    if (!mounted || request != _request) return;
+    if (!mounted || request != _request || widget.repoPath != expectedRepo) {
+      return;
+    }
     setState(() {
       _branches = branches;
       _loading = false;
@@ -1915,14 +1960,18 @@ class _DraftBranchPickerState extends State<DraftBranchPicker> {
   Future<void> _checkout(String name) async {
     if (_switching || name == widget.branch) return;
     final ctrl = widget.controller;
+    final expectedRepo = widget.repoPath;
+    final request = _request;
     setState(() => _switching = true);
     ({bool ok, String output}) result = (ok: false, output: '');
     try {
-      result = await ctrl.gitCheckoutBranch(name);
+      result = expectedRepo != null && expectedRepo.isNotEmpty
+          ? await ctrl.gitCheckoutBranchForRepo(name, expectedRepo)
+          : await ctrl.gitCheckoutBranch(name);
     } catch (error, stack) {
       reportCaughtError('DRAFT_BRANCH_CHECKOUT', error, stack);
     }
-    if (!mounted) return;
+    if (!mounted || request != _request) return;
     setState(() => _switching = false);
     if (!result.ok) {
       final output = result.output.trim();

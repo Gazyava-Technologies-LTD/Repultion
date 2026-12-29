@@ -389,7 +389,9 @@ class ChatController {
   Map<String, dynamic> buildMessageRequest({
     required bool isCloud,
     required ModelOption? model,
+    String? cascadeId,
     ModelOption? orchestratorExecutor,
+    bool hasExplicitOrchestratorExecutor = false,
   }) {
     final preset = _readEffectivePermissionPreset();
     final autoExecPolicy = switch (preset) {
@@ -400,8 +402,10 @@ class ChatController {
     };
     final planModel = model?.validPlanModelEnum;
     final execModel = model?.isOrchestrator == true
-        ? (orchestratorExecutor ??
-              _state.orchestratorExecutorFor(_state.activeCascadeId))
+        ? (hasExplicitOrchestratorExecutor
+              ? orchestratorExecutor
+              : (orchestratorExecutor ??
+                    _state.orchestratorExecutorFor(cascadeId)))
         : null;
     final execEnum = execModel?.validPlanModelEnum;
     final customOverride = model?.customModelInfoOverride;
@@ -1107,29 +1111,44 @@ class ChatController {
     final id = _state.activeCascadeId;
     if (id == null || !_session.serverStatus.isRunning) return false;
     final context = _session.serverContext;
+    if (task.stepIndex < 0) {
+      _session.lastError =
+          'Cannot stop this task individually because it has no step index. Use "Stop all tasks" to stop the entire run.';
+      _notify({});
+      return false;
+    }
     try {
-      if (task.stepIndex >= 0) {
-        try {
-          await _rpc('CancelCascadeSteps', {
-            'cascadeId': id,
-            'stepIndices': [task.stepIndex],
-          });
-          return true;
-        } catch (e) {
-          if (_session.disposed || context != _session.serverContext) {
-            return false;
-          }
-          if (!e.toString().toLowerCase().contains('unimplemented')) {
-            rethrow;
-          }
-        }
+      await _rpc('CancelCascadeSteps', {
+        'cascadeId': id,
+        'stepIndices': [task.stepIndex],
+      });
+      return true;
+    } catch (e) {
+      if (_session.disposed || context != _session.serverContext) return false;
+      if (e.toString().toLowerCase().contains('unimplemented')) {
+        _session.lastError =
+            'This backend does not support stopping an individual task. Use "Stop all tasks" to stop the entire run.';
+      } else {
+        _session.lastError = e.toString();
       }
+      _notify({});
+      return false;
+    }
+  }
+
+  Future<bool> stopAllBackgroundTasks() async {
+    final id = _state.activeCascadeId;
+    if (id == null || !_session.serverStatus.isRunning) return false;
+    final addedCancel = _state.userCancelledCascadeIds.add(id);
+    final context = _session.serverContext;
+    try {
       await _rpc('CancelCascadeInvocation', {
         'cascadeId': id,
         'killBackgroundTasks': true,
       });
       return true;
     } catch (e) {
+      if (addedCancel) _state.userCancelledCascadeIds.remove(id);
       if (_session.disposed || context != _session.serverContext) return false;
       _session.lastError = e.toString();
       _notify({});

@@ -1969,6 +1969,7 @@ const russian = <String, String>{
   'Disable line wrap': 'Отключить перенос строк',
   'Wrap long lines': 'Переносить длинные строки',
   'Stop task': 'Остановить задачу',
+  'Stop all tasks': 'Остановить все задачи',
   'Total worked ({0} turns): {1}': 'Всего в работе ({0} ходов): {1}',
   'Worked time (input → now): {0}': 'Время работы (запрос → сейчас): {0}',
   'Worked time (input → output): {0}': 'Время работы (запрос → ответ): {0}',

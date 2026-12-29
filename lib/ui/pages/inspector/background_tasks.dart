@@ -41,6 +41,7 @@ class _InspectorBackgroundTasksTabState
   bool _showTaskListNarrow = false;
   bool _showJumpToBottom = false;
   String? _stoppingTaskId;
+  bool _stoppingAllTasks = false;
   int _readSeq = 0;
   (String, double, Brightness, Color)? _parsedLogKey;
   List<List<TextSpan>> _parsedLogLines = const [];
@@ -248,10 +249,34 @@ class _InspectorBackgroundTasksTabState
     if (_stoppingTaskId == task.id) return;
     setState(() => _stoppingTaskId = task.id);
     try {
-      await widget.controller.stopBackgroundTask(task);
+      final ok = await widget.controller.stopBackgroundTask(task);
+      if (!ok && mounted) {
+        final msg = widget.controller.lastError?.trim() ?? '';
+        if (msg.isNotEmpty) {
+          widget.controller.setInAppNotice(msg);
+        }
+      }
     } finally {
       if (mounted && _stoppingTaskId == task.id) {
         setState(() => _stoppingTaskId = null);
+      }
+    }
+  }
+
+  Future<void> _stopAllTasks() async {
+    if (_stoppingAllTasks) return;
+    setState(() => _stoppingAllTasks = true);
+    try {
+      final ok = await widget.controller.stopAllBackgroundTasks();
+      if (!ok && mounted) {
+        final msg = widget.controller.lastError?.trim() ?? '';
+        if (msg.isNotEmpty) {
+          widget.controller.setInAppNotice(msg);
+        }
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _stoppingAllTasks = false);
       }
     }
   }
@@ -563,15 +588,44 @@ class _InspectorBackgroundTasksTabState
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-          child: Text(
-            context.tr('Background Tasks'),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: textTheme.labelMedium?.copyWith(
-              color: scheme.onSurfaceVariant,
-              fontWeight: FontWeight.w600,
-            ),
+          padding: const EdgeInsets.fromLTRB(12, 10, 6, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  context.tr('Background Tasks'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.labelMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (tasks.any((t) => t.isRunning))
+                IconButton(
+                  key: const ValueKey('stop_all_background_tasks_button'),
+                  tooltip: context.tr('Stop all tasks'),
+                  visualDensity: VisualDensity.compact,
+                  iconSize: 15,
+                  onPressed: _stoppingAllTasks
+                      ? null
+                      : () => unawaited(_stopAllTasks()),
+                  icon: _stoppingAllTasks
+                      ? SizedBox(
+                          width: 13,
+                          height: 13,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.6,
+                            color: scheme.error,
+                          ),
+                        )
+                      : Icon(
+                          Icons.stop_circle_outlined,
+                          color: scheme.error,
+                        ),
+                ),
+            ],
           ),
         ),
         Expanded(

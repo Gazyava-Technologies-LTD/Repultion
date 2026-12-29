@@ -317,6 +317,9 @@ class MessageQueue {
   final Map<String, dynamic> Function({
     required bool isCloud,
     required ModelOption? model,
+    String? cascadeId,
+    ModelOption? orchestratorExecutor,
+    bool hasExplicitOrchestratorExecutor,
   })
   _buildMessageRequest;
   final NotifyChanges _notify;
@@ -583,6 +586,9 @@ class MessageQueue {
     final request = _buildMessageRequest(
       isCloud: _state.isCloudConversation(cascadeId),
       model: model,
+      cascadeId: cascadeId,
+      orchestratorExecutor: _state.orchestratorExecutorFor(cascadeId),
+      hasExplicitOrchestratorExecutor: true,
     );
     if (!forceImmediate &&
         _session.settings.queuedMessageDelivery != 'immediate' &&
@@ -1170,7 +1176,13 @@ class MessageQueue {
     final battleModels = battleEnabled
         ? _state.bestOfNModelsFor(selectedId)
         : const <ModelOption>[];
-    final request = _buildMessageRequest(isCloud: isCloudConv, model: model);
+    final request = _buildMessageRequest(
+      isCloud: isCloudConv,
+      model: model,
+      cascadeId: selectedId,
+      orchestratorExecutor: _state.orchestratorExecutorFor(selectedId),
+      hasExplicitOrchestratorExecutor: true,
+    );
     final staged = List<PendingAttachment>.unmodifiable(validAttachments);
 
     var cascadeId = selectedId;
@@ -1328,10 +1340,17 @@ class MessageQueue {
       for (final attachment in attachments)
         if (attachment.hasSendableMedia) attachment.toMediaJson(),
     ];
+    final battleExecutor = _state.orchestratorExecutorFor(cascadeId);
     final requests = [
       for (final m in models)
         {
-          ..._buildMessageRequest(isCloud: isCloud, model: m),
+          ..._buildMessageRequest(
+            isCloud: isCloud,
+            model: m,
+            cascadeId: cascadeId,
+            orchestratorExecutor: battleExecutor,
+            hasExplicitOrchestratorExecutor: true,
+          ),
           'cascadeId': cascadeId,
           'items': items,
           if (media.isNotEmpty) 'media': media,

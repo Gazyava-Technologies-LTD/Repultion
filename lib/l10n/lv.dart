@@ -1660,6 +1660,7 @@ const latvian = <String, String>{
   'Disable line wrap': 'Atspējot rindu aplaušanu',
   'Wrap long lines': 'Aplauzt garās rindas',
   'Stop task': 'Apturēt uzdevumu',
+  'Stop all tasks': 'Apturēt visus uzdevumus',
   'Total worked ({0} turns): {1}': 'Kopā nostrādāts ({0} gājieni): {1}',
   'Worked time (input → now): {0}': 'Darba laiks (ievade → tagad): {0}',
   'Worked time (input → output): {0}': 'Darba laiks (ievade → atbilde): {0}',
