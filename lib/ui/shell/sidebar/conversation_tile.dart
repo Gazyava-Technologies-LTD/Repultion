@@ -256,7 +256,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
             color: widget.selected
                 ? scheme.secondaryContainer
                 : (hovered ? scheme.surfaceContainer : Colors.transparent),
-            borderRadius: const BorderRadius.all(Radius.circular(6)),
+            borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
             animationDuration: motionDuration(context),
             clipBehavior: Clip.antiAlias,
             child: InkWell(

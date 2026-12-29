@@ -545,7 +545,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
             elevation: 4,
             shadowColor: scheme.shadow.withValues(alpha: 0.28),
             shape: RoundedRectangleBorder(
-              borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
               side: BorderSide(
                 color: scheme.outlineVariant.withValues(alpha: 0.5),
               ),
@@ -575,7 +575,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     }
     return Material(
       color: scheme.surface,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
       clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

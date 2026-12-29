@@ -61,7 +61,7 @@ class _SplitChatPaneState extends State<SplitChatPane> {
     final controller = widget.controller;
     return Material(
       color: scheme.surface,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
       clipBehavior: Clip.hardEdge,
       child: Column(
         children: [

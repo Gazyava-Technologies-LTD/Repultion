@@ -83,7 +83,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
       ),
       child: Material(
         color: background,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: _toggle,
@@ -222,7 +222,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                 color: scheme.surfaceContainerHigh,
                 elevation: 6,
                 shadowColor: scheme.shadow,
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
                 clipBehavior: Clip.antiAlias,
                 child: ListenableBuilder(
                   listenable: Listenable.merge([

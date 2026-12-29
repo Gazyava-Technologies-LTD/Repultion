@@ -19,7 +19,7 @@ Widget sectionHeaderRow(
           child: Align(
             alignment: AlignmentDirectional.centerStart,
             child: InkWell(
-              borderRadius: BorderRadius.circular(6),
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
               onTap: onToggle,
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
@@ -92,7 +92,9 @@ Widget navRow(
     child: Material(
       color: background,
       animationDuration: motionDuration(context),
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+      borderRadius: ExpressiveShape.radius(
+        primary ? ExpressiveShape.full : ExpressiveShape.medium,
+      ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,

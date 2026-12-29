@@ -70,7 +70,7 @@ class _AddContextButtonState extends State<AddContextButton> {
             color: _portalCtrl.isShowing
                 ? scheme.surfaceContainerHigh
                 : Colors.transparent,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: ExpressiveShape.radius(ExpressiveShape.full),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
               onTap: widget.enabled ? _toggle : null,
@@ -114,7 +114,7 @@ class _AddContextButtonState extends State<AddContextButton> {
                 color: scheme.surfaceContainerHigh,
                 elevation: 6,
                 shadowColor: scheme.shadow,
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
                 clipBehavior: Clip.antiAlias,
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.all(6),

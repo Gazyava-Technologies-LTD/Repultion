@@ -1517,7 +1517,7 @@ class ChatComposerState extends State<ChatComposer> {
             ? Duration.zero
             : ExpressiveMotion.durationFast,
         shape: RoundedRectangleBorder(
-          borderRadius: const BorderRadius.all(Radius.circular(10)),
+          borderRadius: ExpressiveShape.radius(ExpressiveShape.largeIncreased),
           side: BorderSide(
             color: _inputFocusNode.hasFocus
                 ? scheme.primary
@@ -1631,7 +1631,7 @@ class ChatComposerState extends State<ChatComposer> {
                                 : context.tr('Planning mode (click to switch to Fast)'),
                             child: InkWell(
                               borderRadius: ExpressiveShape.radius(
-                                ExpressiveShape.small,
+                                ExpressiveShape.full,
                               ),
                               onTap: () => ctrl.setPlannerMode(
                                 isFast ? 'planning' : 'fast',

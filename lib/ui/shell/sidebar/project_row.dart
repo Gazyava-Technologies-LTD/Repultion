@@ -179,7 +179,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
         onSecondaryTapDown: (d) => openContextMenu(d.globalPosition),
         child: Material(
           color: hovered ? scheme.surfaceContainer : Colors.transparent,
-          borderRadius: const BorderRadius.all(Radius.circular(6)),
+          borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
           animationDuration: motionDuration(context),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
@@ -225,7 +225,9 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
                       builder: (btnCtx) => Tooltip(
                         message: context.tr('Project actions'),
                         child: InkWell(
-                          borderRadius: BorderRadius.circular(6),
+                          borderRadius: ExpressiveShape.radius(
+                            ExpressiveShape.full,
+                          ),
                           onTap: () {
                             final box = btnCtx.findRenderObject() as RenderBox?;
                             if (box != null) {
@@ -251,7 +253,9 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
                     Tooltip(
                       message: context.tr('New Conversation in Project'),
                       child: InkWell(
-                        borderRadius: BorderRadius.circular(6),
+                        borderRadius: ExpressiveShape.radius(
+                          ExpressiveShape.full,
+                        ),
                         onTap: widget.onNewConversation,
                         child: SizedBox(
                           width: 26,

@@ -320,7 +320,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                           decoration: BoxDecoration(
                             color: scheme.surfaceContainerHigh,
                             borderRadius: ExpressiveShape.radius(
-                              ExpressiveShape.small,
+                              ExpressiveShape.medium,
                             ),
                           ),
                           child: Row(
@@ -559,7 +559,9 @@ class _ChatStepCardState extends State<ChatStepCard> {
             child: Material(
               color: scheme.surfaceContainerLow,
               borderRadius: ExpressiveShape.radius(
-                _thinkingExpanded ? 10 : 7,
+                _thinkingExpanded
+                    ? ExpressiveShape.large
+                    : ExpressiveShape.full,
               ),
               clipBehavior: Clip.antiAlias,
               child: InkWell(
@@ -868,7 +870,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
       key: key,
       message: tooltip,
       child: InkWell(
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.full),
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.all(6),

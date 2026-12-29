@@ -744,7 +744,7 @@ class _ChatPageState extends State<_ChatPageContent> {
         foregroundColor: active
             ? scheme.onSecondaryContainer
             : scheme.onSurfaceVariant,
-        shape: ExpressiveShape.border(ExpressiveShape.small),
+        shape: ExpressiveShape.border(ExpressiveShape.full),
       ),
       icon: Icon(icon),
     );

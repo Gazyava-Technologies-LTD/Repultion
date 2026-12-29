@@ -1,6 +1,6 @@
 import '../../l10n/strings.dart';
+import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:material_symbols_icons/symbols.dart';
 
 import 'popover_motion.dart';
 
@@ -63,7 +63,7 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
         color: _portalCtrl.isShowing
             ? scheme.surfaceContainerHigh
             : Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.full),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: _toggle,
@@ -149,7 +149,7 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
                 color: scheme.surfaceContainerHigh,
                 elevation: 6,
                 shadowColor: scheme.shadow,
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
                 clipBehavior: Clip.antiAlias,
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.all(6),
@@ -182,7 +182,7 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
       padding: const EdgeInsets.symmetric(vertical: 1),
       child: Material(
         color: selected ? scheme.secondaryContainer : Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: () {
