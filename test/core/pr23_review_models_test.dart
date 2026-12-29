@@ -58,6 +58,8 @@ class _ModelsReviewController extends HermeticTestController {
   void loadPrefs(String dir) =>
       settingsController.loadUiPreferences(dir, homeDir: dir);
 
+  Future<void> flushUiPrefs() => settingsController.flushUiPreferences();
+
   List<ModelOption> get remoteModelList => accountController.remoteModels;
 
   void replaceServerModels(List<ModelOption> next) {
@@ -379,6 +381,7 @@ void main() {
         final withoutServer = emptyBaseOpt.toModelOption(baseModels: const []);
         expect(withoutServer.hasValidProtocolModel, isFalse);
         expect(withoutServer.toRequestedModelOrAliasJson(), isNull);
+        await ctrl.flushUiPrefs();
       },
     );
 
@@ -444,8 +447,8 @@ void main() {
         );
         expect(ctrl.customModels.map((c) => c.label).toList(), ['A', 'B']);
 
-        // Wait for queued write, then simulate an oversized existing ui_preferences.json (> 65536 bytes).
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+        // Flush queued write deterministically before overwriting with oversized file (> 65536 bytes).
+        await ctrl.flushUiPrefs();
         final prefsFile = File(p.join(tmp.path, 'ui_preferences.json'));
         final oversizedContent = jsonEncode({
           'customModels': [
@@ -459,7 +462,7 @@ void main() {
         // Reloading oversized file + consuming greeting must NOT overwrite/truncate original file.
         ctrl.loadPrefs(tmp.path);
         ctrl.consumeHomeGreetingIndex();
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await ctrl.flushUiPrefs();
         expect(prefsFile.lengthSync(), originalSize);
       },
     );

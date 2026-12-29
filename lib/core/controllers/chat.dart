@@ -474,7 +474,7 @@ class ChatController {
     if (!switching &&
         !forceReload &&
         !_state.failedHistoryLoads.contains(cascadeId) &&
-        (_state.activeStepsByIndex.isNotEmpty || _state.loadingConversation)) {
+        _state.activeStepsByIndex.isNotEmpty) {
       _watchConversation(cascadeId);
       return;
     }
@@ -874,7 +874,9 @@ class ChatController {
       _state.conversationCache.remove(id);
       _state.resetSummaryStepCount(id, 0);
       _queue.knownSteps.remove(id);
-      final reloads = <Future<void>>[_callSelectConversation(id)];
+      final reloads = <Future<void>>[
+        selectConversation(id, forceReload: true),
+      ];
       if (_state.splitCascadeId == id) {
         reloads.add(
           _openSplitConversation(

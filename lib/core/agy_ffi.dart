@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart'
     show VoidCallback, protected, visibleForTesting;
 import 'package:path/path.dart' as p;
 
+import 'diag_reporter.dart';
 import 'models.dart';
 
 const String kLanguageServerService = 'exa.language_server_pb.LanguageServerService';
@@ -963,14 +964,19 @@ class AgyCoreFfi extends AgyCoreBackend {
   Future<SoundPlaybackResult> playNotificationSoundAsync(
     String kind, {
     double volume = 1.0,
-  }) {
+  }) async {
     if (_playNotificationSound == null) {
-      return Future.value(SoundPlaybackResult.failed);
+      return SoundPlaybackResult.failed;
     }
     final clamped = volume.clamp(0.0, 1.0);
-    return _runInIsolate(
-      (ffi) => ffi._playNotificationSoundSync(kind, volume: clamped),
-    ).catchError((_) => SoundPlaybackResult.failed);
+    try {
+      return await _runInIsolate(
+        (ffi) => ffi._playNotificationSoundSync(kind, volume: clamped),
+      );
+    } catch (e, stack) {
+      reportCaughtError('NOTIFY_SOUND_FFI', e, stack, 'DEBUG');
+      return SoundPlaybackResult.failed;
+    }
   }
 
   @override

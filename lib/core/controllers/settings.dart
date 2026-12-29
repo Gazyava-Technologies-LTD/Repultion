@@ -878,7 +878,6 @@ class SettingsController {
     }
     if (_session.disposed) return;
     _uiPreferencesReadFailed = readFailed;
-    if (readFailed) return;
     _homeGreetingNext = parsedGreeting;
     final customChanged =
         jsonEncode([for (final c in _customModels) c.toJson()]) !=
