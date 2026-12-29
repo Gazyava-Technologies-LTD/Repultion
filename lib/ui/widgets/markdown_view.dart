@@ -3020,10 +3020,41 @@ List<TextAlign> _parseTableAlignments(String sepLine) {
   ];
 }
 
-String _stripInlineMarkupForMeasure(String raw) {
-  var s = raw.replaceAll(RegExp(r'\[([^\]]+)\]\([^)]+\)'), r'$1');
-  s = s.replaceAll('`', '').replaceAll('**', '').replaceAll('~~', '');
-  return s.trim();
+({String plain, bool hasFileIcon, bool hasCode}) _extractTableCellMetrics(
+  String raw,
+) {
+  final links = _scanInlineLinks(raw);
+  final buf = StringBuffer();
+  var hasFileIcon = false;
+  var i = 0;
+  while (i < raw.length) {
+    final bounds = links[i];
+    if (bounds != null) {
+      final label = raw.substring(i + 1, bounds.labelEnd);
+      final target = raw.substring(bounds.labelEnd + 2, bounds.targetEnd);
+      final lower = target.toLowerCase();
+      if (lower.startsWith('file://') ||
+          lower.startsWith('sidecar://') ||
+          lower.startsWith('conversation://') ||
+          lower.startsWith('customization://')) {
+        hasFileIcon = true;
+      }
+      buf.write(label);
+      i = bounds.targetEnd + 1;
+      continue;
+    }
+    buf.writeCharCode(raw.codeUnitAt(i));
+    i++;
+  }
+  final hasCode = raw.contains('`');
+  var s = buf
+      .toString()
+      .replaceAll('`', '')
+      .replaceAll('**', '')
+      .replaceAll('~~', '')
+      .replaceAll('*', '');
+  s = s.replaceAll(RegExp(r'\s+'), ' ').trim();
+  return (plain: s, hasFileIcon: hasFileIcon, hasCode: hasCode);
 }
 
 String _serializeTableAsMarkdown(
@@ -3176,36 +3207,70 @@ class _MarkdownTableCardState extends State<_MarkdownTableCard> {
     );
   }
 
-  List<double> _computeColumnWeights() {
-    final weights = List<double>.filled(widget.colCount, 6.0);
+  ({List<double> minPx, List<double> prefPx}) _computeColumnMetrics(
+    double textScale,
+  ) {
+    final scale = textScale.clamp(1.0, 2.0);
+    const cellHorizontalPadding = 22.0;
+    final minPx = List<double>.filled(widget.colCount, 54.0);
+    final prefPx = List<double>.filled(widget.colCount, 60.0);
+
     for (var r = 0; r < widget.rows.length; r++) {
       final row = widget.rows[r];
+      final isHeader = r == 0;
       for (var c = 0; c < widget.colCount; c++) {
-        final text = c < row.length ? _stripInlineMarkupForMeasure(row[c]) : '';
-        // Cap long headers/cells so one wide cell does not starve numeric columns,
-        // while keeping narrow numeric columns compact.
-        final measured = (r == 0 ? text.length * 0.72 : text.length.toDouble())
-            .clamp(5.0, 26.0);
-        if (measured > weights[c]) weights[c] = measured;
+        final raw = c < row.length ? row[c] : '';
+        final cell = _extractTableCellMetrics(raw);
+        final text = cell.plain;
+        if (text.isEmpty) continue;
+
+        final charPx = (cell.hasCode ? 7.7 : (isHeader ? 7.3 : 6.9)) * scale;
+        final iconPx = cell.hasFileIcon ? 22.0 : 0.0;
+        final codePadPx = cell.hasCode ? 10.0 : 0.0;
+
+        var longestToken = 0;
+        for (final token in text.split(' ')) {
+          if (token.length > longestToken) longestToken = token.length;
+        }
+        final tokenWidth =
+            (longestToken * charPx + iconPx + codePadPx + cellHorizontalPadding)
+                .clamp(54.0, 240.0 * scale);
+        if (tokenWidth > minPx[c]) minPx[c] = tokenWidth;
+
+        // Allow multi-word headers to wrap cleanly onto two lines without
+        // starving narrow or filename columns.
+        final multiWordHeader = isHeader && text.contains(' ');
+        final desiredContent = multiWordHeader
+            ? (text.length * charPx * 0.62 + codePadPx)
+            : (text.length * charPx + iconPx + codePadPx);
+        final desired = (desiredContent + cellHorizontalPadding).clamp(
+          tokenWidth,
+          280.0 * scale,
+        );
+        if (desired > prefPx[c]) prefPx[c] = desired;
       }
     }
-    return weights;
+
+    for (var c = 0; c < widget.colCount; c++) {
+      if (prefPx[c] < minPx[c]) prefPx[c] = minPx[c];
+    }
+    return (minPx: minPx, prefPx: prefPx);
   }
 
   Widget _buildTableBody(BuildContext context, {required bool allowToolbar}) {
     final scheme = Theme.of(context).colorScheme;
-    final weights = _computeColumnWeights();
-    final minWidths = [
-      for (final w in weights) (w * 6.0 + 26.0).clamp(58.0, 148.0),
-    ];
-    final totalMinWidth = minWidths.fold<double>(0.0, (a, b) => a + b);
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+    final metrics = _computeColumnMetrics(textScale);
+    final minPx = metrics.minPx;
+    final prefPx = metrics.prefPx;
+    final totalMinWidth = minPx.fold<double>(0.0, (a, b) => a + b);
+    final totalPrefWidth = prefPx.fold<double>(0.0, (a, b) => a + b);
 
-    final columnWidths = <int, TableColumnWidth>{
-      for (var c = 0; c < widget.colCount; c++) c: FlexColumnWidth(weights[c]),
-    };
-
-    Table buildTableWidget() => Table(
-      columnWidths: columnWidths,
+    Table buildTableWidget(List<double> widths) => Table(
+      columnWidths: <int, TableColumnWidth>{
+        for (var c = 0; c < widget.colCount; c++)
+          c: FixedColumnWidth(widths[c]),
+      },
       defaultVerticalAlignment: TableCellVerticalAlignment.middle,
       border: TableBorder.symmetric(
         inside: BorderSide(
@@ -3246,16 +3311,32 @@ class _MarkdownTableCardState extends State<_MarkdownTableCard> {
       builder: (context, constraints) {
         final avail = constraints.maxWidth.isFinite
             ? constraints.maxWidth
-            : totalMinWidth;
-        final table = buildTableWidget();
-        // Fit comfortably inside the chat width (wrapping headers cleanly to
-        // 2 lines like Antigravity) whenever columns stay readable; only fall
-        // back to horizontal scrolling on genuinely narrow viewports.
-        final fits = totalMinWidth <= avail * 1.12;
-        if (fits) return table;
+            : totalPrefWidth;
+        if (totalMinWidth <= avail) {
+          final extra = avail - totalMinWidth;
+          final wants = [
+            for (var c = 0; c < widget.colCount; c++)
+              (prefPx[c] - minPx[c]).clamp(0.0, double.infinity),
+          ];
+          final totalWant = wants.fold<double>(0.0, (a, b) => a + b);
+          final widths = [
+            for (var c = 0; c < widget.colCount; c++)
+              minPx[c] +
+                  (totalWant > 0
+                      ? extra * (wants[c] / totalWant)
+                      : extra * (minPx[c] / totalMinWidth)),
+          ];
+          return buildTableWidget(widths);
+        }
+
+        // Viewport is genuinely narrower than the unbreakable tokens: keep
+        // every column at its readable minimum and enable horizontal scroll.
         return SingleChildScrollView(
           scrollDirection: Axis.horizontal,
-          child: SizedBox(width: totalMinWidth, child: table),
+          child: SizedBox(
+            width: totalMinWidth,
+            child: buildTableWidget(minPx),
+          ),
         );
       },
     );

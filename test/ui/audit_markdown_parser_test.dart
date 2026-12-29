@@ -142,14 +142,21 @@ void main() {
     );
     expect(find.textContaining('file:///D:/Media', findRichText: true), findsNothing);
 
-    // 6i. 6-column table with GFM alignment wraps cleanly without horizontal clipping
+    // 6i. 6-column table with file:// links and code headers keeps unbreakable
+    // tokens intact instead of crushing column 0 or splitting avg_score.
     await pumpMd(
-      '| Трек | Вокал (`UVR-MDX-NET-Voc_FT`, DirectML) | Пословный align (`WAV2VEC2`, CPU) | Слов | `avg_score` | Низкая уверенность (<0.35) |\n'
+      '| Трек | Вокал (`UVR-MDX-NET-Voc_FT`, DirectML) | Пословный align (`WAV2VEC2`, CPU) | Слов | `avg_score` | Низкая уверенность (<0.25) |\n'
       '| :--- | :---: | :---: | :---: | :---: | :---: |\n'
-      '| in_the_end.elrc | 17 с | 11.4 с | 380 | `0.590` | 89 / 380 (23%) |\n',
+      '| [in_the_end.elrc](file:///D:/Media/Music/Linkin%20Park/in_the_end.elrc) | **17 с** | **11.4 с** | 380 | `0.590` | 89 / 380 |\n'
+      '| [victimized_remix.elrc](file:///D:/Media/Music/Linkin%20Park/victimized_remix.elrc) | **13 с** | **9.1 с** | 258 | `0.197` | 185 / 258 (**72%**) |\n',
     );
     expect(find.byType(Table), findsOneWidget);
-    expect(find.text('89 / 380 (23%)', findRichText: true), findsOneWidget);
+    final fileCell = find.text('victimized_remix.elrc', findRichText: true);
+    expect(fileCell, findsOneWidget);
+    expect(tester.getSize(fileCell).height, lessThan(36));
+    final avgHeader = find.text('avg_score', findRichText: true);
+    expect(avgHeader, findsOneWidget);
+    expect(tester.getSize(avgHeader).height, lessThan(36));
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
