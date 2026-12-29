@@ -275,6 +275,7 @@ class AgyController extends ControllerNotifications
     _events.cancelPoll();
     pluginController.access.cancelAuthPollTimers();
     settingsController.stopWatching();
+    backendUpdates.dispose();
     _server.cancelFollowup();
     accountController.cancelModelsRetry();
     _trajectory.cancelCloudSync();
@@ -437,6 +438,12 @@ class AgyController extends ControllerNotifications
         ? remoteModels
         : [...models, ...customModelOptions];
   }
+
+  bool get uiPreferencesReadFailed =>
+      settingsController.uiPreferencesReadFailed;
+
+  Future<bool> resetCorruptedUiPreferences() =>
+      settingsController.resetCorruptedUiPreferences();
 
   bool saveCustomModel(CustomModelConfig config, {String? oldLabel}) {
     final saved = settingsController.saveCustomModel(

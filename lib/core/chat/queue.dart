@@ -18,6 +18,7 @@ class QueuedChatMessage {
     this.attachments,
     this._request, {
     this.modelLabel,
+    this.battlePayload,
   });
 
   final String _cascadeId;
@@ -25,6 +26,7 @@ class QueuedChatMessage {
   final List<PendingAttachment> attachments;
   final Map<String, dynamic> _request;
   final String? modelLabel;
+  final Map<String, dynamic>? battlePayload;
   String? _clientMessageId;
   bool _sending = false;
   bool _editing = false;
@@ -35,6 +37,7 @@ class QueuedChatMessage {
   bool get sending => _sending;
   bool get editing => _editing;
   String? get error => _error;
+  bool get isBattleMode => battlePayload != null;
 }
 
 typedef AttachmentIdentity = ({String mimeType, String data, String uri});
@@ -1188,16 +1191,22 @@ class MessageQueue {
     final wasActivelyGenerating = selectedId != null && _readActiveGenerating();
     final isCloudConv = _readActiveIsCloud();
     final model = _readSelectedModelOption();
-    if (model != null && model.isCustom && !model.hasValidProtocolModel) {
-      _session.lastError =
-          'Custom model "${model.label}" has an unknown or unavailable base model.';
-      _notify({});
-      return;
-    }
+    final staged = List<PendingAttachment>.unmodifiable(validAttachments);
     final battleEnabled = _state.isBestOfNEnabledFor(selectedId);
     final battleModels = battleEnabled
         ? _state.bestOfNModelsFor(selectedId)
         : const <ModelOption>[];
+    final validationError = _validateSendModelSelection(
+      model: model,
+      battleEnabled: battleEnabled,
+      battleModels: battleModels,
+    );
+    if (validationError != null) {
+      _restoreDraftIfUnused(sourceDraft, trimmed, staged);
+      _session.lastError = validationError;
+      _notify({ChangeSlice.server, ChangeSlice.draft});
+      return;
+    }
     final request = _buildMessageRequest(
       isCloud: isCloudConv,
       model: model,
@@ -1205,7 +1214,6 @@ class MessageQueue {
       orchestratorExecutor: _state.orchestratorExecutorFor(selectedId),
       hasExplicitOrchestratorExecutor: true,
     );
-    final staged = List<PendingAttachment>.unmodifiable(validAttachments);
 
     var cascadeId = selectedId;
     if (cascadeId == null) {
@@ -1368,9 +1376,12 @@ class MessageQueue {
         .where((m) => !m.isCustom || m.hasValidProtocolModel)
         .toList();
     if (validModels.length != models.length) {
+      if (recoveryDraft != null) {
+        _restoreDraftIfUnused(recoveryDraft, text, attachments);
+      }
       _session.lastError =
           'One or more selected custom models have an unknown or unavailable base model.';
-      _notify({});
+      _notify({ChangeSlice.server, ChangeSlice.draft});
       return;
     }
     final battleExecutor = _state.orchestratorExecutorFor(cascadeId);
@@ -1389,16 +1400,17 @@ class MessageQueue {
           if (media.isNotEmpty) 'media': media,
         },
     ];
+    final battlePayload = <String, dynamic>{
+      'request': requests.first,
+      'requests': requests,
+      'numForks': validModels.length,
+      'models': [
+        for (final m in validModels) ?m.toRequestedModelOrAliasJson(),
+      ],
+    };
     _state.userCancelledCascadeIds.remove(cascadeId);
     try {
-      await _rpc('StartBattleMode', {
-        'request': requests.first,
-        'requests': requests,
-        'numForks': validModels.length,
-        'models': [
-          for (final m in validModels) ?m.toRequestedModelOrAliasJson(),
-        ],
-      });
+      await _rpc('StartBattleMode', battlePayload);
       if (_session.disposed || context != _session.serverContext) return;
       _state.bestOfNEnabledConversations.remove(cascadeId);
       _state.bestOfNEnabledConversations.remove('');
@@ -1439,7 +1451,8 @@ class MessageQueue {
             text,
             attachments,
             Map<String, dynamic>.from(requests.first),
-            modelLabel: validModels.first.label,
+            modelLabel: validModels.map((m) => m.label).join(' vs '),
+            battlePayload: battlePayload,
           ).._error = errorMessage,
         );
       }
@@ -1448,6 +1461,55 @@ class MessageQueue {
         ChangeSlice.sidebar,
         ..._state.conversationSlicesFor(cascadeId),
       });
+    }
+  }
+
+  String? _validateSendModelSelection({
+    required ModelOption? model,
+    required bool battleEnabled,
+    required List<ModelOption> battleModels,
+  }) {
+    if (battleEnabled && battleModels.length >= 2) {
+      if (battleModels.any((m) => m.isCustom && !m.hasValidProtocolModel)) {
+        return 'One or more selected custom models have an unknown or unavailable base model.';
+      }
+      return null;
+    }
+    if (model != null && model.isCustom && !model.hasValidProtocolModel) {
+      return 'Custom model "${model.label}" has an unknown or unavailable base model.';
+    }
+    return null;
+  }
+
+  bool get canSendWithActiveModel {
+    final selectedId = _state.activeCascadeId;
+    final battleEnabled = _state.isBestOfNEnabledFor(selectedId);
+    final battleModels = battleEnabled
+        ? _state.bestOfNModelsFor(selectedId)
+        : const <ModelOption>[];
+    return _validateSendModelSelection(
+          model: _readSelectedModelOption(),
+          battleEnabled: battleEnabled,
+          battleModels: battleModels,
+        ) ==
+        null;
+  }
+
+  void _restoreDraftIfUnused(
+    ChatDraftTarget sourceDraft,
+    String text,
+    List<PendingAttachment> attachments,
+  ) {
+    if (!_drafts.isCurrentDraft(sourceDraft)) return;
+    final key = sourceDraft.key;
+    final hasText = (_drafts.draftTexts[key] ?? '').trim().isNotEmpty;
+    final hasAttachments = (_drafts.draftAttachments[key] ?? const []).isNotEmpty;
+    if (hasText || hasAttachments) return;
+    if (text.isNotEmpty) {
+      _setDraftText(sourceDraft.cascadeId, text);
+    }
+    if (attachments.isNotEmpty) {
+      _setDraftAttachments(sourceDraft.cascadeId, attachments);
     }
   }
 
@@ -2072,22 +2134,28 @@ class MessageQueue {
       if (_state.activeCascadeId == cascadeId && _readActiveIsCloud()) {
         _ensureCloudSyncTimer(cascadeId);
       }
-      final deliveryStrategy =
-          immediate || _session.settings.queuedMessageDelivery == 'immediate'
-          ? 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION'
-          : 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE';
-      final response = _rpc('SendUserCascadeMessage', {
-        ...message._request,
-        'cascadeId': cascadeId,
-        'clientMessageId': clientMessageId,
-        'deliveryStrategy': deliveryStrategy,
-        'items': buildUserMessageItems(text),
-        if (sendableAttachments.isNotEmpty)
-          'media': [
-            for (final attachment in sendableAttachments)
-              attachment.toMediaJson(),
-          ],
-      });
+      final Future<Map<String, dynamic>> response;
+      final battlePayload = message.battlePayload;
+      if (battlePayload != null) {
+        response = _rpc('StartBattleMode', battlePayload);
+      } else {
+        final deliveryStrategy =
+            immediate || _session.settings.queuedMessageDelivery == 'immediate'
+            ? 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION'
+            : 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE';
+        response = _rpc('SendUserCascadeMessage', {
+          ...message._request,
+          'cascadeId': cascadeId,
+          'clientMessageId': clientMessageId,
+          'deliveryStrategy': deliveryStrategy,
+          'items': buildUserMessageItems(text),
+          if (sendableAttachments.isNotEmpty)
+            'media': [
+              for (final attachment in sendableAttachments)
+                attachment.toMediaJson(),
+            ],
+        });
+      }
       _notify({
         ..._state.conversationSlicesFor(cascadeId),
         ChangeSlice.sidebar,
@@ -2095,6 +2163,10 @@ class MessageQueue {
       _scheduleNextPoll();
       final rpcResp = await response;
       if (current()) {
+        if (message.battlePayload != null) {
+          _state.bestOfNEnabledConversations.remove(cascadeId);
+          _state.bestOfNEnabledConversations.remove('');
+        }
         final hadPending = queue.pendingTurns.isNotEmpty;
         if (queue.pendingTurns.contains(turn) &&
             _isPendingTurnObservedAfterSend(cascadeId, turn, rpcResp)) {

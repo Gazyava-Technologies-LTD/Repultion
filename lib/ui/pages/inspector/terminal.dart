@@ -20,6 +20,8 @@ class InspectorTerminalTab extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([
       ctrl.terminalChanges,
+      ctrl.conversationChanges,
+      ctrl.workspaceChanges,
       ctrl.serverChanges,
       ctrl.settingsChanges,
     ]),

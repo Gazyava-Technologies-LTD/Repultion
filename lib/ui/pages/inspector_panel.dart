@@ -128,7 +128,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   bool _filenameSearching = false;
 
   (AgyController, int, String?, String?)? _fileSearchScope;
-  (AgyController, String?, String?, String?)? _terminalScope;
+  (AgyController, int, String?, String?, String?, String?)? _terminalScope;
 
   int _swarmSubTab = 0; // 0 = Account Cluster, 1 = Swarm Board
 
@@ -257,10 +257,12 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     _syncTerminalScope();
   }
 
-  (AgyController, String?, String?, String?) _currentTerminalScope(
+  (AgyController, int, String?, String?, String?, String?) _currentTerminalScope(
     AgyController ctrl,
   ) => (
     ctrl,
+    ctrl.serverContext,
+    ctrl.activeRemoteId,
     ctrl.activeCascadeId,
     ctrl.activeConversationSummary?.projectId ?? ctrl.draftProject?.id,
     ctrl.settings.activeWorkspaceUri,

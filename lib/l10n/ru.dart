@@ -1993,4 +1993,8 @@ const russian = <String, String>{
   'Tool calls: {0} ({1})': 'Вызовы инструментов: {0} ({1})',
   'Total (in + cached + out): {0} ({1})': 'Всего (вх + кэш + исх): {0} ({1})',
   'Task elapsed time {0}': 'Время работы задачи {0}',
+  'UI preferences file could not be read. Saving custom models is disabled until preferences are reset (a backup copy is kept).':
+      'Не удалось прочитать файл настроек интерфейса. Сохранение пользовательских моделей отключено до сброса настроек (создаётся резервная копия).',
+  'Reset preferences': 'Сбросить настройки',
+  'Failed to save custom model.': 'Не удалось сохранить пользовательскую модель.',
 };

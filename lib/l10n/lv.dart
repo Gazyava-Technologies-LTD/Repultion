@@ -1684,4 +1684,8 @@ const latvian = <String, String>{
   'Tool calls: {0} ({1})': 'Rīku izsaukumi: {0} ({1})',
   'Total (in + cached + out): {0} ({1})': 'Kopā (iev + kešs + izv): {0} ({1})',
   'Task elapsed time {0}': 'Uzdevuma izpildes laiks {0}',
+  'UI preferences file could not be read. Saving custom models is disabled until preferences are reset (a backup copy is kept).':
+      'Neizdevās nolasīt saskarnes iestatījumu failu. Pielāgoto modeļu saglabāšana ir atspējota, līdz iestatījumi tiek atiestatīti (tiek saglabāta rezerves kopija).',
+  'Reset preferences': 'Atiestatīt iestatījumus',
+  'Failed to save custom model.': 'Neizdevās saglabāt pielāgoto modeli.',
 };

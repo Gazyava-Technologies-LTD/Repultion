@@ -109,11 +109,83 @@ class BackendUpdates {
   int _backendUpdateRequest = 0;
   String? switchingBackendPath;
   final Map<int, String> _pendingSwitchPaths = {};
+  final Object _leaseOwner = Object();
+  final Map<String, ({Directory root, String version, RandomAccessFile? raf})>
+  _heldLeases = {};
   bool _applyingBackendUpdate = false;
   String? _installingBackendVersion;
   String? _deletingBackendVersion;
   String? _deletingBackendPath;
   bool _deletingUnusedBackends = false;
+
+  void syncHeldVersionLeases() {
+    if (_session.disposed) return;
+    final root = _managedRoot;
+    final desiredVersions = <String>{};
+    void addPath(String? candidate) {
+      if (candidate == null || candidate.trim().isEmpty) return;
+      final ver = managedBackendVersionForPath(root, candidate);
+      if (ver != null) desiredVersions.add(ver);
+    }
+
+    addPath(_readActiveBackendBinaryPath());
+    addPath(_session.settings.languageServerPath);
+    addPath(switchingBackendPath);
+    for (final path in _pendingSwitchPaths.values) {
+      addPath(path);
+    }
+    final installing = _installingBackendVersion?.trim() ?? '';
+    if (installing.isNotEmpty) desiredVersions.add(installing);
+    final currentVer = backendUpdateStatus.currentVersion.trim();
+    if (currentVer.isNotEmpty) {
+      final hasManagedCurrent = backendUpdateStatus.installedBackends.any(
+        (b) =>
+            b.source == 'managed' &&
+            b.version.isNotEmpty &&
+            compareSemver(b.version, currentVer) == 0,
+      );
+      if (hasManagedCurrent) desiredVersions.add(currentVer);
+    }
+
+    for (final key in _heldLeases.keys.toList()) {
+      final held = _heldLeases[key]!;
+      if (!desiredVersions.contains(held.version) ||
+          !sameBackendPath(held.root.path, root.path)) {
+        _heldLeases.remove(key);
+        BackendVersionLockCoordinator.releaseSharedLease(
+          held.root,
+          held.version,
+          _leaseOwner,
+          held.raf,
+        );
+      }
+    }
+
+    for (final ver in desiredVersions) {
+      final leaseKey = '${root.path}\x00$ver';
+      if (_heldLeases.containsKey(leaseKey)) continue;
+      final res = BackendVersionLockCoordinator.tryAcquireSharedLease(
+        root,
+        ver,
+        _leaseOwner,
+      );
+      if (res.acquired) {
+        _heldLeases[leaseKey] = (root: root, version: ver, raf: res.raf);
+      }
+    }
+  }
+
+  void dispose() {
+    for (final held in _heldLeases.values.toList()) {
+      BackendVersionLockCoordinator.releaseSharedLease(
+        held.root,
+        held.version,
+        _leaseOwner,
+        held.raf,
+      );
+    }
+    _heldLeases.clear();
+  }
   String _backendInstallStage = '';
   double? _backendInstallProgress;
   String _alphaGateState = 'unknown';
@@ -226,6 +298,7 @@ class BackendUpdates {
       updateAvailable: updateAvailable,
       installedBackends: installed,
     );
+    syncHeldVersionLeases();
   }
 
   AlphaGateContext get _alphaContext => (
@@ -459,6 +532,13 @@ class BackendUpdates {
         compareSemver(installed.version, currentVer) == 0) {
       return false;
     }
+    if (BackendVersionLockCoordinator.isLeasedByAnother(
+      _managedRoot,
+      installed.version,
+      _leaseOwner,
+    )) {
+      return false;
+    }
     return true;
   }
 
@@ -482,6 +562,17 @@ class BackendUpdates {
     }
     final managedRoot = _managedRoot;
     final managedPath = _managedPath(target);
+    final deleteLock = BackendVersionLockCoordinator.tryAcquireDeleteLock(
+      managedRoot,
+      version,
+      _leaseOwner,
+    );
+    if (!deleteLock.acquired) {
+      _session.lastError =
+          'Cannot delete v$version: version is currently in use by another window.';
+      _notify({ChangeSlice.server});
+      return false;
+    }
     _deletingBackendVersion = version;
     _deletingBackendPath = managedPath;
     _notify({ChangeSlice.server});
@@ -507,6 +598,11 @@ class BackendUpdates {
       }
       return false;
     } finally {
+      BackendVersionLockCoordinator.releaseDeleteLock(
+        managedRoot,
+        version,
+        deleteLock.raf,
+      );
       _deletingBackendVersion = null;
       _deletingBackendPath = null;
       if (!_session.disposed) _notify({ChangeSlice.server});
@@ -531,6 +627,12 @@ class BackendUpdates {
         if (_session.disposed) break;
         if (!canDeleteBackendVersion(target)) continue;
         final managedPath = _managedPath(target);
+        final deleteLock = BackendVersionLockCoordinator.tryAcquireDeleteLock(
+          managedRoot,
+          target.version,
+          _leaseOwner,
+        );
+        if (!deleteLock.acquired) continue;
         _deletingBackendPath = managedPath;
         try {
           final freed = deleter != null
@@ -548,6 +650,11 @@ class BackendUpdates {
           reportCaughtError('DELETE_BACKEND', e, stack);
           failed.add('v${target.version}');
         } finally {
+          BackendVersionLockCoordinator.releaseDeleteLock(
+            managedRoot,
+            target.version,
+            deleteLock.raf,
+          );
           _deletingBackendPath = null;
         }
       }
@@ -614,6 +721,27 @@ class BackendUpdates {
     }
     final request = ++_backendSwitchRequest;
     _pendingSwitchPaths[request] = trimmed;
+    final targetVersion = managedBackendVersionForPath(_managedRoot, trimmed);
+    if (targetVersion != null &&
+        !_heldLeases.containsKey('${_managedRoot.path}\x00$targetVersion')) {
+      final lease = BackendVersionLockCoordinator.tryAcquireSharedLease(
+        _managedRoot,
+        targetVersion,
+        _leaseOwner,
+      );
+      if (!lease.acquired) {
+        _pendingSwitchPaths.remove(request);
+        _session.lastError =
+            'Cannot switch to language_server v$targetVersion while another window is deleting it.';
+        _notify({ChangeSlice.server});
+        return false;
+      }
+      _heldLeases['${_managedRoot.path}\x00$targetVersion'] = (
+        root: _managedRoot,
+        version: targetVersion,
+        raf: lease.raf,
+      );
+    }
     _notify({ChangeSlice.server});
     try {
       try {
@@ -665,6 +793,7 @@ class BackendUpdates {
       return !_session.disposed && request == _backendSwitchRequest;
     } finally {
       _pendingSwitchPaths.remove(request);
+      syncHeldVersionLeases();
       if (!_session.disposed) _notify({ChangeSlice.server});
     }
   }

@@ -77,12 +77,26 @@ class TerminalController {
   String? _activeTerminalId;
   int _terminalGeneration = 0;
   int _terminalListRequest = 0;
-  List<TerminalSession> get terminals => sessionsById.values.toList();
+  bool isTerminalInCurrentScope(String terminalId) {
+    if (!sessionsById.containsKey(terminalId)) return false;
+    final recordedScope = _terminalScopes[terminalId];
+    return recordedScope == null || recordedScope == _terminalScope;
+  }
 
-  String? get activeTerminalId => _activeTerminalId;
+  List<TerminalSession> get terminals => [
+    for (final s in sessionsById.values)
+      if (isTerminalInCurrentScope(s.terminalId)) s,
+  ];
 
-  TerminalSession? get activeTerminal =>
-      _activeTerminalId == null ? null : sessionsById[_activeTerminalId];
+  String? get activeTerminalId => activeTerminal?.terminalId;
+
+  TerminalSession? get activeTerminal {
+    final current = _activeTerminalId;
+    if (current != null && isTerminalInCurrentScope(current)) {
+      return sessionsById[current];
+    }
+    return terminals.firstOrNull;
+  }
 
   int get terminalGeneration => _terminalGeneration;
   String terminalDraft(String terminalId) => _terminalDrafts[terminalId] ?? '';
@@ -187,6 +201,10 @@ class TerminalController {
               : remote.workspaceUri,
           output: local?.output ?? '',
           exitCode: (raw['exitCode'] as num?)?.toInt() ?? local?.exitCode,
+          ptyModes:
+              _terminalOutputs[id]?.baseModes ??
+              local?.ptyModes ??
+              const TerminalPtyModes(),
         );
       }
       for (final id in sessionsById.keys.toList()) {
@@ -298,7 +316,11 @@ class TerminalController {
 
   void selectTerminal(String terminalId) {
     final session = sessionsById[terminalId];
-    if (session == null || !_session.serverStatus.isRunning) return;
+    if (session == null ||
+        !_session.serverStatus.isRunning ||
+        !isTerminalInCurrentScope(terminalId)) {
+      return;
+    }
     _activeTerminalId = terminalId;
     _ensureTerminalStream(session);
     _notify({ChangeSlice.terminal});
@@ -504,6 +526,7 @@ class TerminalController {
     if (_session.disposed ||
         !_session.serverStatus.isRunning ||
         !sessionsById.containsKey(terminalId) ||
+        !isTerminalInCurrentScope(terminalId) ||
         _closingTerminals.containsKey(terminalId)) {
       return;
     }
@@ -572,6 +595,7 @@ class TerminalController {
 
   /// Clears the locally rendered scrollback; the PTY and its live modes keep running.
   void clearTerminalOutput(String terminalId) {
+    if (!isTerminalInCurrentScope(terminalId)) return;
     final existing = sessionsById[terminalId];
     if (existing == null || existing.output.isEmpty) return;
     final buf = _terminalOutputs[terminalId];

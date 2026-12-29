@@ -103,6 +103,200 @@ String? managedBackendBinaryPath(Directory root, String version) {
   return p.join(absoluteRoot, version, languageServerBinaryName());
 }
 
+/// Extracts the managed backend semver if [binaryPath] points inside
+/// `<managedRoot>/<version>/<binaryName>`, or returns `null` otherwise.
+String? managedBackendVersionForPath(Directory managedRoot, String binaryPath) {
+  final trimmed = binaryPath.trim();
+  if (trimmed.isEmpty) return null;
+  final rootPath = p.normalize(p.absolute(managedRoot.path));
+  final normalized = p.normalize(p.absolute(trimmed));
+  final binaryDir = p.dirname(normalized);
+  if (!p.equals(p.dirname(binaryDir), rootPath)) return null;
+  final version = p.basename(binaryDir);
+  if (!_releaseVersion.hasMatch(version)) return null;
+  final expected = managedBackendBinaryPath(managedRoot, version);
+  return expected != null && sameBackendPath(expected, normalized)
+      ? version
+      : null;
+}
+
+/// Coordinates standalone managed backend version leases and deletion locks
+/// both across independent controllers in the same process and across separate
+/// Repultion window processes via OS file locks (`<managedRoot>/.leases/`).
+class BackendVersionLockCoordinator {
+  static final Map<String, Set<Object>> _inProcessLeases = {};
+  static final Set<String> _inProcessDeleting = {};
+
+  static String _key(Directory managedRoot, String version) {
+    final rootPath = p.normalize(p.absolute(managedRoot.path));
+    final normalizedRoot = Platform.isWindows || Platform.isMacOS
+        ? rootPath.toLowerCase()
+        : rootPath;
+    return '$normalizedRoot\x00${version.trim()}';
+  }
+
+  static File _lockFile(Directory managedRoot, String version) => File(
+    p.join(
+      p.normalize(p.absolute(managedRoot.path)),
+      '.leases',
+      '${version.trim()}.lock',
+    ),
+  );
+
+  /// Acquires a shared lease on [version] for [owner]. Returns `null` when
+  /// another controller or process currently holds an exclusive delete lock.
+  static ({bool acquired, RandomAccessFile? raf}) tryAcquireSharedLease(
+    Directory managedRoot,
+    String version,
+    Object owner,
+  ) {
+    final trimmed = version.trim();
+    if (!_releaseVersion.hasMatch(trimmed)) {
+      return (acquired: false, raf: null);
+    }
+    final key = _key(managedRoot, trimmed);
+    if (_inProcessDeleting.contains(key)) {
+      return (acquired: false, raf: null);
+    }
+    RandomAccessFile? raf;
+    try {
+      final file = _lockFile(managedRoot, trimmed);
+      file.parent.createSync(recursive: true);
+      raf = file.openSync(mode: FileMode.append);
+      raf.lockSync(FileLock.shared);
+    } on FileSystemException {
+      try {
+        raf?.closeSync();
+      } on FileSystemException {
+        // ignore-silent-catch: lock file already failed to acquire.
+      }
+      return (acquired: false, raf: null);
+    }
+    _inProcessLeases.putIfAbsent(key, () => <Object>{}).add(owner);
+    return (acquired: true, raf: raf);
+  }
+
+  /// Releases a previously acquired shared lease.
+  static void releaseSharedLease(
+    Directory managedRoot,
+    String version,
+    Object owner,
+    RandomAccessFile? raf,
+  ) {
+    final key = _key(managedRoot, version);
+    final owners = _inProcessLeases[key];
+    if (owners != null) {
+      owners.remove(owner);
+      if (owners.isEmpty) _inProcessLeases.remove(key);
+    }
+    if (raf != null) {
+      try {
+        raf.unlockSync();
+      } on FileSystemException {
+        // ignore-silent-catch: unlock on close fallback.
+      }
+      try {
+        raf.closeSync();
+      } on FileSystemException {
+        // ignore-silent-catch: best-effort handle cleanup.
+      }
+    }
+  }
+
+  /// Returns `true` if another controller instance or OS process currently
+  /// holds a shared lease or exclusive delete lock on [version].
+  static bool isLeasedByAnother(
+    Directory managedRoot,
+    String version,
+    Object owner,
+  ) {
+    final trimmed = version.trim();
+    if (!_releaseVersion.hasMatch(trimmed)) return false;
+    final key = _key(managedRoot, trimmed);
+    if (_inProcessDeleting.contains(key)) return true;
+    final owners = _inProcessLeases[key];
+    if (owners != null && owners.any((o) => !identical(o, owner))) {
+      return true;
+    }
+    // Check cross-process OS lock if another window created a lock file.
+    final file = _lockFile(managedRoot, trimmed);
+    if (!file.existsSync()) return false;
+    RandomAccessFile? probe;
+    try {
+      probe = file.openSync(mode: FileMode.append);
+      probe.lockSync(FileLock.exclusive);
+      probe.unlockSync();
+      return false;
+    } on FileSystemException {
+      return true;
+    } finally {
+      try {
+        probe?.closeSync();
+      } on FileSystemException {
+        // ignore-silent-catch: best-effort probe handle cleanup.
+      }
+    }
+  }
+
+  /// Acquires an exclusive delete lock on [version], failing immediately if
+  /// any controller or OS process holds a lease or active delete lock.
+  static ({bool acquired, RandomAccessFile? raf}) tryAcquireDeleteLock(
+    Directory managedRoot,
+    String version,
+    Object owner,
+  ) {
+    final trimmed = version.trim();
+    if (!_releaseVersion.hasMatch(trimmed)) {
+      return (acquired: false, raf: null);
+    }
+    final key = _key(managedRoot, trimmed);
+    if (_inProcessDeleting.contains(key)) {
+      return (acquired: false, raf: null);
+    }
+    final owners = _inProcessLeases[key];
+    if (owners != null && owners.isNotEmpty) {
+      return (acquired: false, raf: null);
+    }
+    RandomAccessFile? raf;
+    try {
+      final file = _lockFile(managedRoot, trimmed);
+      file.parent.createSync(recursive: true);
+      raf = file.openSync(mode: FileMode.append);
+      raf.lockSync(FileLock.exclusive);
+    } on FileSystemException {
+      try {
+        raf?.closeSync();
+      } on FileSystemException {
+        // ignore-silent-catch: exclusive lock failed to acquire.
+      }
+      return (acquired: false, raf: null);
+    }
+    _inProcessDeleting.add(key);
+    return (acquired: true, raf: raf);
+  }
+
+  static void releaseDeleteLock(
+    Directory managedRoot,
+    String version,
+    RandomAccessFile? raf,
+  ) {
+    final key = _key(managedRoot, version);
+    _inProcessDeleting.remove(key);
+    if (raf != null) {
+      try {
+        raf.unlockSync();
+      } on FileSystemException {
+        // ignore-silent-catch: unlock on close fallback.
+      }
+      try {
+        raf.closeSync();
+      } on FileSystemException {
+        // ignore-silent-catch: best-effort handle cleanup.
+      }
+    }
+  }
+}
+
 bool sameBackendPath(String first, String second) =>
     p.equals(p.normalize(p.absolute(first)), p.normalize(p.absolute(second)));
 

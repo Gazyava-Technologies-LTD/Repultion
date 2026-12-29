@@ -78,6 +78,11 @@ mixin ChatApi {
     }
   }
 
+  bool get canSendWithActiveModel => messageQueue.canSendWithActiveModel;
+
+  /// Client-local model selector lock API mirroring Antigravity 2.0's
+  /// `inputComponent.modelSelectorLock`. Confirmed against `ref_ui/main.js`
+  /// to be a host/UI-driven lock (no `language_server` RPC currently emits it).
   void setModelSelectorLock(
     String? cascadeId, {
     required String reason,

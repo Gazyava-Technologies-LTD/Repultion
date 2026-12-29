@@ -255,6 +255,39 @@ Widget buildModelsPage(BuildContext context, AgyController ctrl) {
           label: Text(context.tr('Add custom model')),
         ),
       ),
+      if (ctrl.uiPreferencesReadFailed)
+        ExpressiveCard(
+          key: const ValueKey('ui_prefs_corrupted_banner'),
+          color: scheme.errorContainer.withValues(alpha: 0.45),
+          corner: 10,
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            children: [
+              Icon(
+                Icons.warning_amber_rounded,
+                size: 18,
+                color: scheme.error,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  context.tr(
+                    'UI preferences file could not be read. Saving custom models is disabled until preferences are reset (a backup copy is kept).',
+                  ),
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: scheme.onErrorContainer,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.tonal(
+                key: const ValueKey('reset_ui_prefs_button'),
+                onPressed: ctrl.resetCorruptedUiPreferences,
+                child: Text(context.tr('Reset preferences')),
+              ),
+            ],
+          ),
+        ),
       if (ctrl.customModels.isEmpty)
         ExpressiveCard(
           color: Colors.transparent,
@@ -412,14 +445,24 @@ Future<void> _showCustomModelDialog(
                     );
                     return;
                   }
-                  Navigator.of(dialogCtx).pop(
-                    CustomModelConfig(
-                      label: label,
-                      modelName: name,
-                      baseModelId: baseIdCtrl.text.trim(),
-                      thinkingLevel: existing?.thinkingLevel ?? '',
-                    ),
+                  final candidate = CustomModelConfig(
+                    label: label,
+                    modelName: name,
+                    baseModelId: baseIdCtrl.text.trim(),
+                    thinkingLevel: existing?.thinkingLevel ?? '',
                   );
+                  if (!ctrl.saveCustomModel(
+                    candidate,
+                    oldLabel: existing?.label,
+                  )) {
+                    setDialogState(
+                      () => validationError =
+                          ctrl.lastError ??
+                          dialogCtx.tr('Failed to save custom model.'),
+                    );
+                    return;
+                  }
+                  Navigator.of(dialogCtx).pop(candidate);
                 },
                 child: Text(dialogCtx.tr('Save')),
               ),
@@ -429,7 +472,7 @@ Future<void> _showCustomModelDialog(
       },
     );
     if (saved != null) {
-      ctrl.saveCustomModel(saved, oldLabel: existing?.label);
+      // Saved inside dialog before closing so failed writes keep the dialog open.
     }
   } finally {
     labelCtrl.dispose();

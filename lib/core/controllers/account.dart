@@ -275,7 +275,7 @@ class AccountController {
     final context = _session.serverContext;
     final profileId = _session.serverProfileId;
     final modelsSeq = _modelsRequestSeq;
-    final remoteSeq = _remoteModelsRequestSeq;
+    final remoteSeq = ++_remoteModelsRequestSeq;
     if (profileId == null) return;
     try {
       // Query auth and user status in parallel so the UI updates immediately without
@@ -1045,7 +1045,7 @@ class AccountController {
     }
 
     if (!loaded && isCurrent()) {
-      final remoteSeq = _remoteModelsRequestSeq;
+      final remoteSeq = ++_remoteModelsRequestSeq;
       try {
         final userResp = await _rpc('GetUserStatus');
         if (!isCurrent()) return;

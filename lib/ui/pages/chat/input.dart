@@ -980,13 +980,23 @@ class ChatComposerState extends State<ChatComposer> {
     final text = _inputCtrl.serializedText.trim();
     final staged = List<PendingAttachment>.from(_attachments);
     if (text.isEmpty && staged.isEmpty) return;
-    ctrl.clearDraft(_lastCascadeId);
-    if (staged.isEmpty &&
+    final isBtwCommand =
+        staged.isEmpty &&
         RegExp(
           r'^/btw(?:\s+.*)?$',
           caseSensitive: false,
           dotAll: true,
-        ).hasMatch(text)) {
+        ).hasMatch(text);
+    if (!isBtwCommand && !ctrl.canSendWithActiveModel) {
+      await ctrl.sendMessage(
+        text,
+        attachments: staged,
+        forceImmediate: immediate,
+      );
+      return;
+    }
+    ctrl.clearDraft(_lastCascadeId);
+    if (isBtwCommand) {
       final question = text.replaceFirst(
         RegExp(r'^/btw(?:\s+)?', caseSensitive: false),
         '',

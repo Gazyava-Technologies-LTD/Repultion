@@ -995,6 +995,45 @@ class SettingsController {
     _uiPreferencesWrite = current;
   }
 
+  bool get uiPreferencesReadFailed => _uiPreferencesReadFailed;
+
+  /// Backs up a corrupted/oversized `ui_preferences.json` to `.bak` and resets
+  /// preferences so saving custom models and UI state can resume cleanly.
+  Future<bool> resetCorruptedUiPreferences() async {
+    if (_session.disposed) return false;
+    final file = _uiPreferencesFile;
+    if (file == null) return false;
+    final trustedRoot = _uiPreferencesTrustedRoot;
+    try {
+      _assertUiPrefsSafe(file, trustedRoot: trustedRoot);
+      if (FileSystemEntity.typeSync(file.path, followLinks: false) ==
+          FileSystemEntityType.file) {
+        final backupPath = '${file.path}.bak';
+        if (FileSystemEntity.typeSync(backupPath, followLinks: false) !=
+            FileSystemEntityType.link) {
+          file.copySync(backupPath);
+        }
+      }
+    } catch (e, stack) {
+      _reportCaught('UI_PREFS', e, stack, 'WARN');
+      _session.lastError = 'Failed to back up corrupted ui_preferences.json: $e';
+      _notify({ChangeSlice.server});
+      return false;
+    }
+    _uiPreferencesReadFailed = false;
+    _inspectorWidth = null;
+    _homeGreetingNext = 0;
+    _customModels = const [];
+    _notify({
+      ChangeSlice.settings,
+      ChangeSlice.mainConversation,
+      ChangeSlice.server,
+    });
+    _enqueueUiPreferencesWrite();
+    await flushUiPreferences();
+    return true;
+  }
+
   /// Returns the current empty-home greeting index and advances the stored
   /// counter for the next empty draft / launch (Antigravity 2.0 `agy.homeGreeting.next`).
   int consumeHomeGreetingIndex() {
@@ -1006,6 +1045,12 @@ class SettingsController {
 
   bool saveCustomModel(CustomModelConfig config, {String? oldLabel}) {
     if (_session.disposed) return false;
+    if (_uiPreferencesReadFailed) {
+      _session.lastError =
+          'Cannot save custom models while ui_preferences.json is corrupted or exceeds ${kMaxUiPreferencesBytes ~/ 1024} KiB. Reset UI preferences to restore saving.';
+      _notify({ChangeSlice.server});
+      return false;
+    }
     final label = config.label.trim();
     final modelName = config.modelName.trim();
     if (label.isEmpty || modelName.isEmpty) return false;
@@ -1056,6 +1101,12 @@ class SettingsController {
 
   void removeCustomModel(String label) {
     if (_session.disposed) return;
+    if (_uiPreferencesReadFailed) {
+      _session.lastError =
+          'Cannot modify custom models while ui_preferences.json is corrupted or exceeds ${kMaxUiPreferencesBytes ~/ 1024} KiB. Reset UI preferences to restore saving.';
+      _notify({ChangeSlice.server});
+      return;
+    }
     final trimmed = label.trim();
     if (trimmed.isEmpty) return;
     final next = _customModels.where((c) => c.label != trimmed).toList();

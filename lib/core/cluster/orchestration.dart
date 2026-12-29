@@ -633,6 +633,13 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     _runIncludeWorkspaceContext = _includeWorkspaceContext;
     _runAttachWorkspaceToWorkers = _attachWorkspaceToWorkers;
     _runAutoFailover = _autoFailover;
+    final snappedDefault = _resolvePoolCompatibleModel(
+      _controller.selectedModelOption?.id ?? _controller.settings.selectedModel,
+      preferredOption: _controller.selectedModelOption,
+    );
+    _runDefaultModelId = snappedDefault.id;
+    _runDefaultModelOption = snappedDefault.option;
+    final snappedNodeOverrides = Map<String, String>.from(_nodeModelOverrides);
     _cancelRequested = false;
     _currentPrompt = effectiveRunPrompt;
     _synthesizedOutput = '';
@@ -713,12 +720,6 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     _phase = HarnessPhase.preflight;
     notifyListeners();
 
-    final snappedDefault = _resolvePoolCompatibleModel(
-      _controller.selectedModelOption?.id ?? _controller.settings.selectedModel,
-      preferredOption: _controller.selectedModelOption,
-    );
-    _runDefaultModelId = snappedDefault.id;
-    _runDefaultModelOption = snappedDefault.option;
     final defaultModel = _runDefaultModelId;
     ModelOption? resolveModelOption(String? modelId) {
       final id = modelId?.trim() ?? '';
@@ -731,7 +732,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       for (final acc in bootedAccounts)
         () {
           final targetModelId =
-              _resolvePoolCompatibleModel(_nodeModelOverrides[acc.id]).id ??
+              _resolvePoolCompatibleModel(snappedNodeOverrides[acc.id]).id ??
               defaultModel;
           return _nodes.preflightCheckNode(
             acc.id,
