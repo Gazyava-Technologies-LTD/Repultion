@@ -882,9 +882,16 @@ class _ChatPageState extends State<_ChatPageContent> {
         (entryIndex == entries.length - 1 ||
             entries[entryIndex + 1].step?.kind == ChatStepKind.userInput);
     int? latestFinalResponseEntryIndex;
+    var lastUserEntryIndex = -1;
     for (var i = entries.length - 1; i >= 0; i--) {
-      if (isFinalTurnResponse(i)) {
+      if (latestFinalResponseEntryIndex == null && isFinalTurnResponse(i)) {
         latestFinalResponseEntryIndex = i;
+      }
+      if (lastUserEntryIndex == -1 &&
+          entries[i].step?.kind == ChatStepKind.userInput) {
+        lastUserEntryIndex = i;
+      }
+      if (latestFinalResponseEntryIndex != null && lastUserEntryIndex != -1) {
         break;
       }
     }
@@ -1016,6 +1023,28 @@ class _ChatPageState extends State<_ChatPageContent> {
                                         cascadeId: ctrl.activeCascadeId,
                                       ),
                                     ),
+                            onSubmitElicitation:
+                                ({required String action, String? contentJson}) =>
+                                    unawaited(
+                                      ctrl.submitElicitation(
+                                        entry.step!.index,
+                                        action: action,
+                                        contentJson: contentJson,
+                                        cascadeId: ctrl.activeCascadeId,
+                                      ),
+                                    ),
+                            showProceedArtifact:
+                                !ctrl.activeIsRunning &&
+                                entry.step!.isArtifact &&
+                                entry.step!.requestFeedback &&
+                                entryIndex > lastUserEntryIndex,
+                            onProceedArtifact: () => unawaited(
+                              ctrl.approveArtifactFeedback(
+                                artifactUri: entry.step!.fileUri ?? '',
+                                artifactName: entry.step!.text,
+                                cascadeId: ctrl.activeCascadeId,
+                              ),
+                            ),
                             onRevertHere:
                                 entry.step!.index >= 0 &&
                                     (entry.step!.kind ==

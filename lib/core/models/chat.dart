@@ -266,6 +266,8 @@ class ChatStep {
     this.fileUri,
     this.exitCode,
     this.isArtifact = false,
+    this.requestFeedback = false,
+    this.artifactSummary = '',
     this.waitingForInteraction = false,
     this.requestedInteraction,
     this.mediaBase64 = const [],
@@ -299,6 +301,8 @@ class ChatStep {
   final String? fileUri;
   final int? exitCode;
   final bool isArtifact;
+  final bool requestFeedback;
+  final String artifactSummary;
   final bool waitingForInteraction;
   final Map<String, dynamic>? requestedInteraction;
   final List<PendingAttachment> mediaBase64;
@@ -966,6 +970,18 @@ class ChatStep {
           '';
       final displayText = fileName.isNotEmpty ? fileName : desc;
 
+      final artifactMeta = _asStringMap(
+        ca['artifactMetadata'] ?? ca['artifact_metadata'],
+      );
+      final reqFeedback =
+          artifactMeta?['requestFeedback'] == true ||
+          artifactMeta?['request_feedback'] == true ||
+          artifactMeta?['RequestFeedback'] == true;
+      final artSummary =
+          (artifactMeta?['summary'] ?? artifactMeta?['Summary'] ?? '')
+              .toString()
+              .trim();
+
       return ChatStep(
         index: index,
         kind: ChatStepKind.codeAction,
@@ -977,6 +993,8 @@ class ChatStep {
         codeOrOutput: diffBuf.toString().trimRight(),
         fileUri: uri.isNotEmpty ? uri : null,
         isArtifact: ca['isArtifactFile'] == true,
+        requestFeedback: ca['isArtifactFile'] == true && reqFeedback,
+        artifactSummary: artSummary,
         startedAt: startedAt,
         completedAt: completedAt,
         waitingForInteraction: waiting,

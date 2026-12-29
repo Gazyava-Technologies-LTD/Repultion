@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:agy_client/core/agy_ffi.dart';
+import 'package:agy_client/core/chat/interaction_decision.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/chat_step_card.dart';
@@ -316,6 +317,161 @@ void main() {
       await tester.tap(find.widgetWithText(TextButton, 'Deny'));
       await tester.pump();
       expect(ctrl.interactionCalls, 1);
+    },
+  );
+
+  testWidgets(
+    'supports filePermission, sendCommandInput, browserAction, deploy, elicitation, and artifact Proceed',
+    (tester) async {
+      // 1. New binary interaction keys render Allow/Deny and map to valid payloads.
+      final binaryCases = <(String, Map<String, dynamic>, Map<String, dynamic>)>[
+        (
+          'filePermission',
+          {
+            'filePermission': {'absolutePathUri': 'file:///tmp/out.txt'},
+          },
+          {
+            'filePermission': {
+              'allow': true,
+              'scope': 'PERMISSION_SCOPE_ONCE',
+              'absolutePathUri': 'file:///tmp/out.txt',
+            },
+          },
+        ),
+        (
+          'sendCommandInput',
+          {'sendCommandInput': <String, dynamic>{}},
+          {
+            'sendCommandInput': {'confirm': true},
+          },
+        ),
+        (
+          'browserAction',
+          {'browserAction': <String, dynamic>{}},
+          {
+            'browserAction': {'confirm': true},
+          },
+        ),
+        (
+          'deploy',
+          {'deploy': <String, dynamic>{}},
+          {
+            'deploy': {'cancel': false},
+          },
+        ),
+      ];
+      for (final (name, req, expectedAllow) in binaryCases) {
+        final step = ChatStep(
+          index: 1,
+          kind: ChatStepKind.runCommand,
+          rawType: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+          status: 'CORTEX_STEP_STATUS_WAITING',
+          title: name,
+          waitingForInteraction: true,
+          requestedInteraction: req,
+        );
+        expect(canBinaryApproveInteraction(step), isTrue, reason: name);
+        expect(
+          interactionDecision(step, allow: true),
+          expectedAllow,
+          reason: name,
+        );
+      }
+
+      // 2. ElicitationCard renders schema fields and submits JSON payload.
+      String? elicitationAction;
+      String? elicitationJson;
+      final elicitationStep = ChatStep(
+        index: 5,
+        kind: ChatStepKind.mcpTool,
+        rawType: 'CORTEX_STEP_TYPE_MCP_TOOL',
+        status: 'CORTEX_STEP_STATUS_WAITING',
+        title: 'MCP Tool',
+        waitingForInteraction: true,
+        requestedInteraction: {
+          'elicitation': {
+            'serverName': 'github',
+            'message': 'Enter target branch name',
+            'requestedSchemaJson':
+                '{"type":"object","properties":{"branch":{"type":"string","title":"Branch"}},"required":["branch"]}',
+          },
+        },
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAgyTheme(
+            brightness: Brightness.dark,
+            seedColor: const Color(kAgyDefaultSeedArgb),
+          ),
+          home: Scaffold(
+            body: ChatStepCard(
+              step: elicitationStep,
+              showThinking: false,
+              codeFontSize: 13,
+              onSubmitElicitation: ({required action, contentJson}) {
+                elicitationAction = action;
+                elicitationJson = contentJson;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Enter target branch name'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'main');
+      await tester.tap(find.widgetWithText(FilledButton, 'Accept'));
+      await tester.pump();
+      expect(elicitationAction, 'accept');
+      expect(elicitationJson, '{"branch":"main"}');
+
+      // 3. Artifact with RequestFeedback: true renders summary and Proceed button.
+      var proceeded = false;
+      final artifactStep = ChatStep.fromJson(6, {
+        'type': 'CORTEX_STEP_TYPE_CODE_ACTION',
+        'status': 'CORTEX_STEP_STATUS_DONE',
+        'codeAction': {
+          'isArtifactFile': true,
+          'actionSpec': {
+            'targetFileUri': 'file:///workspace/implementation_plan.md',
+          },
+          'artifactMetadata': {
+            'requestFeedback': true,
+            'summary': 'Plan for migrating the database schema.',
+          },
+        },
+      });
+      expect(artifactStep.isArtifact, isTrue);
+      expect(artifactStep.requestFeedback, isTrue);
+      expect(
+        artifactStep.artifactSummary,
+        'Plan for migrating the database schema.',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAgyTheme(
+            brightness: Brightness.dark,
+            seedColor: const Color(kAgyDefaultSeedArgb),
+          ),
+          home: Scaffold(
+            body: ChatStepCard(
+              step: artifactStep,
+              showThinking: false,
+              codeFontSize: 13,
+              showProceedArtifact: true,
+              onProceedArtifact: () => proceeded = true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Plan for migrating the database schema.'),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('artifact_proceed_6')));
+      await tester.pump();
+      expect(proceeded, isTrue);
     },
   );
 }

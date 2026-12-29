@@ -482,7 +482,7 @@ void main() {
           allow: true,
         ),
         {
-          'permission': {'allow': true},
+          'permission': {'allow': true, 'scope': 'PERMISSION_SCOPE_ONCE'},
         },
       );
       expect(
@@ -1020,7 +1020,11 @@ void main() {
         );
         expect(call.profileId, 'acc_2');
         final payload = call.body['interaction'] as Map;
-        expect(payload[expectedKey], {expectedField: allow});
+        expect(payload[expectedKey], {
+          expectedField: allow,
+          if (expectedKey == 'permission' && allow)
+            'scope': 'PERMISSION_SCOPE_ONCE',
+        });
       }
 
       // Primary worker askQuestion may expose Open in chat without Allow/Deny.

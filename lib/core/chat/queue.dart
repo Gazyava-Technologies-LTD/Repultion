@@ -1754,6 +1754,8 @@ class MessageQueue {
       messageId: step.messageId,
       modelLabel: step.modelLabel,
       isArtifact: step.isArtifact,
+      requestFeedback: step.requestFeedback,
+      artifactSummary: step.artifactSummary,
       waitingForInteraction: step.waitingForInteraction,
       requestedInteraction: step.requestedInteraction,
       mediaBase64: optimistic.mediaBase64,

@@ -2010,4 +2010,7 @@ const russian = <String, String>{
   'Send to Swarm Board': 'Отправить на доску Swarm',
   'You': 'Вы',
   'Maximize Width': 'Развернуть по ширине',
+  'Decline': 'Отклонить',
+  'Review plan and proceed': 'Просмотрите план и подтвердите запуск',
+  'Proceeding…': 'Продолжаю…',
 };

@@ -432,6 +432,28 @@ mixin ChatApi {
     cascadeId: cascadeId,
   );
 
+  Future<void> submitElicitation(
+    int stepIndex, {
+    required String action,
+    String? contentJson,
+    String? cascadeId,
+  }) => chatController.submitElicitation(
+    stepIndex,
+    action: action,
+    contentJson: contentJson,
+    cascadeId: cascadeId,
+  );
+
+  Future<void> approveArtifactFeedback({
+    required String artifactUri,
+    String artifactName = '',
+    String? cascadeId,
+  }) => chatController.approveArtifactFeedback(
+    artifactUri: artifactUri,
+    artifactName: artifactName,
+    cascadeId: cascadeId,
+  );
+
   Future<void> cancelActiveCascade() => chatController.cancelActiveCascade();
 
   Future<void> deleteConversation(String cascadeId) =>

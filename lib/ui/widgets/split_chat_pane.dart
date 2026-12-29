@@ -766,6 +766,26 @@ class _SplitHistoryState extends State<_SplitHistory> {
                     cascadeId: cascadeId,
                   ),
                 ),
+            onSubmitElicitation:
+                ({required String action, String? contentJson}) => unawaited(
+                  ctrl.submitElicitation(
+                    step.index,
+                    action: action,
+                    contentJson: contentJson,
+                    cascadeId: cascadeId,
+                  ),
+                ),
+            showProceedArtifact:
+                !ctrl.splitIsRunning &&
+                step.isArtifact &&
+                step.requestFeedback,
+            onProceedArtifact: () => unawaited(
+              ctrl.approveArtifactFeedback(
+                artifactUri: step.fileUri ?? '',
+                artifactName: step.text,
+                cascadeId: cascadeId,
+              ),
+            ),
           );
         },
       ),

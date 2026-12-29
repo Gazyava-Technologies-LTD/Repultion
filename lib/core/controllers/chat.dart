@@ -1116,6 +1116,76 @@ class ChatController {
     );
   }
 
+  Future<void> submitElicitation(
+    int stepIndex, {
+    required String action,
+    String? contentJson,
+    String? cascadeId,
+  }) async {
+    await _callRespondToInteraction(
+      cascadeId: cascadeId,
+      stepIndex: stepIndex,
+      interactionPayload: elicitationDecision(
+        action: action,
+        contentJson: contentJson,
+      ),
+    );
+  }
+
+  /// Approves a `RequestFeedback` artifact (e.g. an implementation plan) and
+  /// tells the agent to proceed, matching Antigravity's `Proceed` action.
+  Future<void> approveArtifactFeedback({
+    required String artifactUri,
+    String artifactName = '',
+    String? cascadeId,
+  }) async {
+    final id = cascadeId ?? _state.activeCascadeId;
+    if (id == null || !_session.serverStatus.isRunning) return;
+    final trimmedUri = artifactUri.trim();
+    final context = _session.serverContext;
+    final clientMessageId = 'proceed_${DateTime.now().microsecondsSinceEpoch}';
+    try {
+      if (trimmedUri.isEmpty) {
+        final label = artifactName.trim().isNotEmpty
+            ? artifactName.trim()
+            : 'the plan';
+        await _rpc('SendUserCascadeMessage', {
+          'cascadeId': id,
+          'clientMessageId': clientMessageId,
+          'items': [
+            {'text': 'Looks good on $label — go ahead and proceed.'},
+          ],
+          'media': const <Map<String, dynamic>>[],
+        });
+      } else {
+        await _rpc('SendUserCascadeMessage', {
+          'cascadeId': id,
+          'clientMessageId': clientMessageId,
+          'items': const <Map<String, dynamic>>[],
+          'media': const <Map<String, dynamic>>[],
+          'artifactComments': [
+            {
+              'artifactUri': trimmedUri,
+              'scope': {'fullFile': <String, dynamic>{}},
+              'approvalStatus': 'ARTIFACT_APPROVAL_STATUS_APPROVED',
+              'comment': '',
+            },
+          ],
+        });
+      }
+      if (_session.disposed || context != _session.serverContext) return;
+      _notify({
+        ..._state.conversationSlicesFor(id),
+        ChangeSlice.sidebar,
+      });
+      _scheduleNextPoll();
+    } catch (e) {
+      if (_session.disposed || context != _session.serverContext) return;
+      _session.lastError = e.toString();
+      _notify({});
+    }
+  }
+
   Future<void> cancelActiveCascade() async {
     final id = _state.activeCascadeId;
     if (id == null || !_session.serverStatus.isRunning) return;

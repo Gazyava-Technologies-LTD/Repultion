@@ -126,6 +126,9 @@ class ChatStepCard extends StatefulWidget {
     this.onApproveInteraction,
     this.onRejectInteraction,
     this.onSubmitAskQuestion,
+    this.onSubmitElicitation,
+    this.showProceedArtifact = false,
+    this.onProceedArtifact,
     this.interactionBusy = false,
     this.interactionAnswered = false,
     this.feedbackGiven,
@@ -156,6 +159,10 @@ class ChatStepCard extends StatefulWidget {
   final VoidCallback? onRejectInteraction;
   final void Function(List<Map<String, dynamic>> responses, {bool cancelled})?
       onSubmitAskQuestion;
+  final void Function({required String action, String? contentJson})?
+      onSubmitElicitation;
+  final bool showProceedArtifact;
+  final VoidCallback? onProceedArtifact;
   final bool interactionBusy;
   final bool interactionAnswered;
   final bool? feedbackGiven;
@@ -181,6 +188,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
   bool _hovered = false;
   bool _actionsFocused = false;
   bool _copied = false;
+  bool _proceeded = false;
   bool? _feedbackGiven; // fallback when no controller/feedbackGiven prop
   String _userSelectedText = '';
   Timer? _copyReset;
@@ -1436,6 +1444,12 @@ class _ChatStepCardState extends State<ChatStepCard> {
                 ),
               if (_detailsExpanded && hasBody)
                 _buildToolDetailsBody(context, step),
+              if (step.isArtifact &&
+                  (step.artifactSummary.isNotEmpty ||
+                      (step.requestFeedback &&
+                          widget.showProceedArtifact &&
+                          widget.onProceedArtifact != null)))
+                _buildArtifactFeedbackSection(context, step),
               if (step.waitingForInteraction)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
@@ -1634,6 +1648,92 @@ class _ChatStepCardState extends State<ChatStepCard> {
     );
   }
 
+  Widget _buildArtifactFeedbackSection(BuildContext context, ChatStep step) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final showProceed =
+        step.requestFeedback &&
+        widget.showProceedArtifact &&
+        widget.onProceedArtifact != null;
+    final canOpen = step.fileUri != null && widget.onOpenFile != null;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 2, 14, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (step.artifactSummary.isNotEmpty)
+            Padding(
+              padding: EdgeInsets.only(bottom: showProceed ? 10 : 0),
+              child: Text(
+                step.artifactSummary,
+                style: textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  height: 1.45,
+                ),
+              ),
+            ),
+          if (showProceed)
+            OverflowBar(
+              alignment: MainAxisAlignment.spaceBetween,
+              spacing: 8,
+              overflowSpacing: 8,
+              overflowAlignment: OverflowBarAlignment.end,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      _proceeded
+                          ? Symbols.check_circle_rounded
+                          : Symbols.rate_review_rounded,
+                      size: 16,
+                      color: scheme.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        _proceeded
+                            ? context.tr('Proceeding…')
+                            : context.tr('Review plan and proceed'),
+                        style: textTheme.labelMedium?.copyWith(
+                          color: scheme.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  alignment: WrapAlignment.end,
+                  children: [
+                    if (canOpen)
+                      OutlinedButton.icon(
+                        onPressed: () => widget.onOpenFile!(step.fileUri!),
+                        icon: const Icon(Symbols.open_in_new_rounded, size: 15),
+                        label: Text(context.tr('Open')),
+                      ),
+                    FilledButton.icon(
+                      key: ValueKey('artifact_proceed_${step.index}'),
+                      onPressed: _proceeded
+                          ? null
+                          : () {
+                              setState(() => _proceeded = true);
+                              widget.onProceedArtifact!();
+                            },
+                      icon: const Icon(Symbols.play_arrow_rounded, size: 16),
+                      label: Text(context.tr('Proceed')),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildInteractionSection(BuildContext context, ChatStep step) {
     final askSpec = resolveAskQuestionSpec(step);
     if (askSpec != null) {
@@ -1670,6 +1770,19 @@ class _ChatStepCardState extends State<ChatStepCard> {
       );
     }
 
+    if (isElicitationInteraction(step) && widget.onSubmitElicitation != null) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: ElicitationCard(
+          key: ValueKey('elicitation_${step.index}'),
+          spec: _resolveElicitationSpec(step),
+          busy: widget.interactionBusy,
+          answered: widget.interactionAnswered,
+          onSubmit: widget.onSubmitElicitation!,
+        ),
+      );
+    }
+
     final scheme = Theme.of(context).colorScheme;
     if (!canBinaryApproveInteraction(step)) {
       final rawKey = step.requestedInteraction?.keys.firstOrNull;
@@ -1699,6 +1812,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
       );
     }
 
+    final detail = describeInteractionDetail(step);
     final locked = widget.interactionBusy || widget.interactionAnswered;
     final statusLabel = widget.interactionBusy
         ? context.tr('Sending response…')
@@ -1707,46 +1821,63 @@ class _ChatStepCardState extends State<ChatStepCard> {
         : context.tr('Action requires approval');
     return Padding(
       padding: const EdgeInsets.only(top: 10),
-      child: OverflowBar(
-        alignment: MainAxisAlignment.spaceBetween,
-        spacing: 6,
-        overflowSpacing: 6,
-        overflowAlignment: OverflowBarAlignment.end,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                widget.interactionAnswered
-                    ? Symbols.check_circle_rounded
-                    : Symbols.verified_user_rounded,
-                size: 16,
-                color: scheme.primary,
-              ),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  statusLabel,
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                    color: scheme.primary,
-                    fontWeight: FontWeight.w600,
-                  ),
+          if (detail != null && detail.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                detail,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
                 ),
               ),
-            ],
-          ),
-          Wrap(
+            ),
+          OverflowBar(
+            alignment: MainAxisAlignment.spaceBetween,
             spacing: 6,
-            runSpacing: 6,
-            alignment: WrapAlignment.end,
+            overflowSpacing: 6,
+            overflowAlignment: OverflowBarAlignment.end,
             children: [
-              TextButton(
-                onPressed: locked ? null : widget.onRejectInteraction,
-                child: Text(context.tr('Deny')),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    widget.interactionAnswered
+                        ? Symbols.check_circle_rounded
+                        : Symbols.verified_user_rounded,
+                    size: 16,
+                    color: scheme.primary,
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      statusLabel,
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-              FilledButton(
-                onPressed: locked ? null : widget.onApproveInteraction,
-                child: Text(context.tr('Allow')),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                alignment: WrapAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: locked ? null : widget.onRejectInteraction,
+                    child: Text(context.tr('Deny')),
+                  ),
+                  FilledButton(
+                    onPressed: locked ? null : widget.onApproveInteraction,
+                    child: Text(context.tr('Allow')),
+                  ),
+                ],
               ),
             ],
           ),
@@ -2160,7 +2291,35 @@ class _AskQuestionCardState extends State<AskQuestionCard> {
                                           : scheme.onSurfaceVariant,
                                     ),
                                   ),
-                                  const SizedBox(width: 10),
+                                  const SizedBox(width: 8),
+                                  Container(
+                                    width: 20,
+                                    height: 20,
+                                    alignment: Alignment.center,
+                                    decoration: BoxDecoration(
+                                      color: isSel
+                                          ? scheme.primary.withValues(
+                                              alpha: 0.16,
+                                            )
+                                          : scheme.surfaceContainerHigh,
+                                      borderRadius: ExpressiveShape.radius(
+                                        ExpressiveShape.full,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      '${oi + 1}',
+                                      style: textTheme.labelSmall?.copyWith(
+                                        color: isSel
+                                            ? scheme.primary
+                                            : scheme.onSurfaceVariant,
+                                        fontWeight: FontWeight.w700,
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
                                   Expanded(
                                     child: Text(
                                       opt.label,
@@ -2261,6 +2420,357 @@ class _AskQuestionCardState extends State<AskQuestionCard> {
                       onPressed: canSubmit ? () => _submit() : null,
                       child: Text(context.tr('Submit')),
                     ),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class ElicitationField {
+  const ElicitationField({
+    required this.name,
+    required this.label,
+    required this.description,
+    required this.type,
+    required this.requiredField,
+    this.enumValues = const [],
+  });
+
+  final String name;
+  final String label;
+  final String description;
+  final String type;
+  final bool requiredField;
+  final List<String> enumValues;
+}
+
+class ElicitationSpec {
+  const ElicitationSpec({
+    this.serverName = '',
+    this.message = '',
+    this.url = '',
+    this.fields = const [],
+  });
+
+  final String serverName;
+  final String message;
+  final String url;
+  final List<ElicitationField> fields;
+}
+
+ElicitationSpec _resolveElicitationSpec(ChatStep step) {
+  final raw = step.requestedInteraction?['elicitation'];
+  if (raw is! Map) return const ElicitationSpec();
+  final serverName =
+      (raw['serverName'] ?? raw['server_name'] ?? '').toString().trim();
+  final message = (raw['message'] ?? '').toString().trim();
+  final url = (raw['url'] ?? '').toString().trim();
+  final schemaRaw =
+      (raw['requestedSchemaJson'] ?? raw['requested_schema_json'] ?? '')
+          .toString()
+          .trim();
+  final fields = <ElicitationField>[];
+  if (schemaRaw.isNotEmpty) {
+    try {
+      final decoded = jsonDecode(schemaRaw);
+      if (decoded is Map) {
+        final reqList = decoded['required'] is List
+            ? (decoded['required'] as List).map((e) => e.toString()).toSet()
+            : const <String>{};
+        final props = decoded['properties'];
+        if (props is Map) {
+          for (final entry in props.entries) {
+            final key = entry.key.toString();
+            final val = entry.value;
+            if (val is! Map) continue;
+            final title = (val['title'] ?? key).toString().trim();
+            final desc = (val['description'] ?? '').toString().trim();
+            final type = (val['type'] ?? 'string').toString().trim();
+            final rawEnum = val['enum'];
+            final enumValues = rawEnum is List
+                ? rawEnum.map((e) => e.toString()).toList()
+                : const <String>[];
+            fields.add(
+              ElicitationField(
+                name: key,
+                label: title.isEmpty ? key : title,
+                description: desc,
+                type: type,
+                requiredField: reqList.contains(key),
+                enumValues: enumValues,
+              ),
+            );
+          }
+        }
+      }
+    } catch (e, st) {
+      reportCaughtError('ELICITATION_SCHEMA', e, st, 'DEBUG');
+    }
+  }
+  return ElicitationSpec(
+    serverName: serverName,
+    message: message,
+    url: url,
+    fields: fields,
+  );
+}
+
+class ElicitationCard extends StatefulWidget {
+  const ElicitationCard({
+    super.key,
+    required this.spec,
+    this.busy = false,
+    this.answered = false,
+    required this.onSubmit,
+  });
+
+  final ElicitationSpec spec;
+  final bool busy;
+  final bool answered;
+  final void Function({required String action, String? contentJson}) onSubmit;
+
+  @override
+  State<ElicitationCard> createState() => _ElicitationCardState();
+}
+
+class _ElicitationCardState extends State<ElicitationCard> {
+  final Map<String, TextEditingController> _textCtrls = {};
+  final Map<String, bool> _boolValues = {};
+  final Map<String, String> _enumValues = {};
+
+  @override
+  void dispose() {
+    for (final c in _textCtrls.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  void _accept() {
+    if (widget.spec.fields.isEmpty) {
+      widget.onSubmit(action: 'accept', contentJson: '{}');
+      return;
+    }
+    final payload = <String, dynamic>{};
+    for (final f in widget.spec.fields) {
+      if (f.type == 'boolean') {
+        payload[f.name] = _boolValues[f.name] ?? false;
+      } else if (f.enumValues.isNotEmpty) {
+        final selected = _enumValues[f.name];
+        if (selected != null && selected.isNotEmpty) {
+          payload[f.name] = selected;
+        }
+      } else {
+        final text = _textCtrls[f.name]?.text.trim() ?? '';
+        if (text.isEmpty) continue;
+        if (f.type == 'integer') {
+          payload[f.name] = int.tryParse(text) ?? text;
+        } else if (f.type == 'number') {
+          payload[f.name] = num.tryParse(text) ?? text;
+        } else {
+          payload[f.name] = text;
+        }
+      }
+    }
+    widget.onSubmit(action: 'accept', contentJson: jsonEncode(payload));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final locked = widget.busy || widget.answered;
+    final statusLabel = widget.busy
+        ? context.tr('Sending response…')
+        : widget.answered
+        ? context.tr('Response sent…')
+        : null;
+
+    return ExpressiveCard(
+      color: scheme.surfaceContainer,
+      corner: ExpressiveShape.large,
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (widget.spec.serverName.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Text(
+                widget.spec.serverName,
+                style: textTheme.labelSmall?.copyWith(
+                  color: scheme.primary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          if (widget.spec.message.isNotEmpty)
+            Text(
+              widget.spec.message,
+              style: textTheme.bodyMedium?.copyWith(color: scheme.onSurface),
+            ),
+          if (widget.spec.url.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            SelectableText(
+              widget.spec.url,
+              style: textTheme.bodySmall?.copyWith(
+                color: scheme.primary,
+                fontFamily: kCodeFontFamily,
+              ),
+            ),
+          ],
+          for (final field in widget.spec.fields) ...[
+            const SizedBox(height: 10),
+            if (field.type == 'boolean')
+              Row(
+                children: [
+                  Checkbox(
+                    value: _boolValues[field.name] ?? false,
+                    onChanged: locked
+                        ? null
+                        : (v) => setState(
+                            () => _boolValues[field.name] = v ?? false,
+                          ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      field.description.isNotEmpty
+                          ? '${field.label} — ${field.description}'
+                          : field.label,
+                      style: textTheme.bodySmall,
+                    ),
+                  ),
+                ],
+              )
+            else if (field.enumValues.isNotEmpty)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    field.label,
+                    style: textTheme.labelMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final opt in field.enumValues)
+                        ChoiceChip(
+                          label: Text(opt),
+                          selected: _enumValues[field.name] == opt,
+                          onSelected: locked
+                              ? null
+                              : (sel) => setState(() {
+                                  if (sel) {
+                                    _enumValues[field.name] = opt;
+                                  } else {
+                                    _enumValues.remove(field.name);
+                                  }
+                                }),
+                        ),
+                    ],
+                  ),
+                ],
+              )
+            else
+              TextField(
+                controller: _textCtrls.putIfAbsent(
+                  field.name,
+                  () => TextEditingController(),
+                ),
+                enabled: !locked,
+                style: textTheme.bodySmall,
+                decoration: InputDecoration(
+                  labelText: field.requiredField
+                      ? '${field.label} *'
+                      : field.label,
+                  hintText: field.description.isNotEmpty
+                      ? field.description
+                      : null,
+                  filled: true,
+                  fillColor: scheme.surfaceContainerLow,
+                  border: OutlineInputBorder(
+                    borderRadius: ExpressiveShape.radius(
+                      ExpressiveShape.medium,
+                    ),
+                    borderSide: BorderSide(color: scheme.outlineVariant),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: ExpressiveShape.radius(
+                      ExpressiveShape.medium,
+                    ),
+                    borderSide: BorderSide(color: scheme.outlineVariant),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: ExpressiveShape.radius(
+                      ExpressiveShape.medium,
+                    ),
+                    borderSide: BorderSide(color: scheme.primary, width: 1.5),
+                  ),
+                ),
+              ),
+          ],
+          const SizedBox(height: 12),
+          OverflowBar(
+            alignment: statusLabel == null
+                ? MainAxisAlignment.end
+                : MainAxisAlignment.spaceBetween,
+            spacing: 8,
+            overflowSpacing: 8,
+            overflowAlignment: OverflowBarAlignment.end,
+            children: [
+              if (statusLabel != null)
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      widget.answered
+                          ? Symbols.check_circle_rounded
+                          : Symbols.verified_user_rounded,
+                      size: 16,
+                      color: scheme.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        statusLabel,
+                        style: textTheme.labelMedium?.copyWith(
+                          color: scheme.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                alignment: WrapAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: locked
+                        ? null
+                        : () => widget.onSubmit(action: 'cancel'),
+                    child: Text(context.tr('Cancel')),
+                  ),
+                  OutlinedButton(
+                    onPressed: locked
+                        ? null
+                        : () => widget.onSubmit(action: 'decline'),
+                    child: Text(context.tr('Decline')),
+                  ),
+                  FilledButton(
+                    onPressed: locked ? null : _accept,
+                    child: Text(context.tr('Accept')),
+                  ),
                 ],
               ),
             ],
