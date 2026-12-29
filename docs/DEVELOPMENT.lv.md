@@ -99,9 +99,12 @@ Ja mainījās Material ikonas, pirms `flutter build windows` iztīriet `build/fl
 
 Īpašnieks privāto atslēgu ģenerē lokāli un CI noslēpumus iestata manuāli. Privātās atslēgas datus nedrīkst pievienot Git.
 
-1. **Ģenerējiet atslēgas** ārpus repozitorija.
+1. **Ģenerējiet atslēgas** ārpus repozitorija (jāizmanto klasiskais Ed25519; versijā `minisign 0.12+` pievienojiet `-E`).
 
    ```bash
+   # minisign 0.12+ (Ed25519):
+   minisign -G -E -p repultion.pub -s repultion.key
+   # minisign 0.11:
    minisign -G -p repultion.pub -s repultion.key
    ```
 

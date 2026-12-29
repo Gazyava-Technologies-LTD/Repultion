@@ -294,4 +294,83 @@ assert_eq "$FILTERED_DECOY" "" "SERIES_RE awk rejects decoy v1a0.99"
 FILTERED_MATCH="$(printf 'v1a0.99\nv1.0.1\n' | DESKTOP_SERIES=1.0 bash -euo pipefail -c 'git() { cat; }; eval "$1"' _ "$awk_cmd")"
 assert_eq "$FILTERED_MATCH" "v1.0.1" "SERIES_RE awk accepts v1.0.1 and rejects v1a0.99"
 
+# Verify MINISIGN_SECRET_KEY normalization and Ed25519 structural validation in publish.
+MINISIGN_LOG="$TMP_DIR/minisign.log"
+cat > "$FAKE_BIN/sudo" <<'STUB'
+#!/usr/bin/env bash
+echo "sudo $*" >> "$MINISIGN_LOG"
+exit 0
+STUB
+cat > "$FAKE_BIN/minisign" <<'STUB'
+#!/usr/bin/env bash
+key_path=""
+out_path=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -s) key_path="$2"; shift 2 ;;
+    -x) out_path="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+IFS= read -r pass_in || true
+echo "key_lines=$(wc -l < "$key_path" | tr -d '[:space:]')" >> "$MINISIGN_LOG"
+echo "line1=$(sed -n '1p' "$key_path")" >> "$MINISIGN_LOG"
+echo "pass=$pass_in" >> "$MINISIGN_LOG"
+printf 'untrusted comment: signature\nFAKE_SIG\n' > "$out_path"
+exit 0
+STUB
+chmod +x "$FAKE_BIN/sudo" "$FAKE_BIN/minisign"
+
+# Construct synthetic 158-byte Ed25519 secret key ("Ed" + "Sc" + 154 zero bytes),
+# 42-byte public key ("Ed" + 40 zero bytes), and 158-byte non-Ed25519 key ("PQ" + 156 zero bytes).
+VALID_ED_B64="$({ printf 'EdSc'; dd if=/dev/zero bs=1 count=154 2>/dev/null; } | base64 | tr -d '\r\n')"
+PUB_ED_B64="$({ printf 'Ed'; dd if=/dev/zero bs=1 count=40 2>/dev/null; } | base64 | tr -d '\r\n')"
+PQ_BAD_B64="$({ printf 'PQSc'; dd if=/dev/zero bs=1 count=154 2>/dev/null; } | base64 | tr -d '\r\n')"
+
+# 1) CRLF 2-line key with surrounding blank lines and CRLF password.
+CRLF_KEY="$(printf '\r\n\r\nuntrusted comment: test key\r\n%s\r\n\r\n' "$VALID_ED_B64")"
+rm -f "$GH_LOG" "$MINISIGN_LOG" "$PUB_REPO/dist/SHA256SUMS.minisig"
+(cd "$PUB_REPO" && PATH="$FAKE_BIN:$PATH" DESKTOP_SERIES=1.0 GITHUB_REPOSITORY=owner/repo GITHUB_SHA="$PUB_C2" FAKE_MAIN_SHA="$PUB_C2" RELEASE_TAG=v1.0.1 GH_LOG="$GH_LOG" MINISIGN_LOG="$MINISIGN_LOG" MINISIGN_SECRET_KEY="$CRLF_KEY" MINISIGN_PASSWORD="$(printf 'secret-pw\r')" bash -euo pipefail "$PUBLISH_SCRIPT" >/dev/null)
+assert_file_contains "$MINISIGN_LOG" "key_lines=2" "CRLF Ed25519 key normalizes to 2 lines"
+assert_file_contains "$MINISIGN_LOG" "line1=untrusted comment: test key" "CRLF key keeps comment line"
+assert_file_contains "$MINISIGN_LOG" "pass=secret-pw" "CRLF password strips trailing CR"
+assert_file_contains "$GH_LOG" "SHA256SUMS.minisig" "publish uploads SHA256SUMS.minisig"
+
+# 2) Single-line raw base64 Ed25519 key (missing untrusted comment line).
+rm -f "$GH_LOG" "$MINISIGN_LOG" "$PUB_REPO/dist/SHA256SUMS.minisig"
+(cd "$PUB_REPO" && PATH="$FAKE_BIN:$PATH" DESKTOP_SERIES=1.0 GITHUB_REPOSITORY=owner/repo GITHUB_SHA="$PUB_C2" FAKE_MAIN_SHA="$PUB_C2" RELEASE_TAG=v1.0.1 GH_LOG="$GH_LOG" MINISIGN_LOG="$MINISIGN_LOG" MINISIGN_SECRET_KEY="$VALID_ED_B64" MINISIGN_PASSWORD="pw" bash -euo pipefail "$PUBLISH_SCRIPT" >/dev/null)
+assert_file_contains "$MINISIGN_LOG" "key_lines=2" "single-line Ed25519 key gets comment line prepended"
+assert_file_contains "$MINISIGN_LOG" "line1=untrusted comment: minisign secret key" "single-line key uses default comment"
+
+# 3) Base64-wrapped 2-line .key file.
+WRAPPED_KEY="$(printf 'untrusted comment: wrapped key\n%s\n' "$VALID_ED_B64" | base64 | tr -d '\r\n')"
+rm -f "$GH_LOG" "$MINISIGN_LOG" "$PUB_REPO/dist/SHA256SUMS.minisig"
+(cd "$PUB_REPO" && PATH="$FAKE_BIN:$PATH" DESKTOP_SERIES=1.0 GITHUB_REPOSITORY=owner/repo GITHUB_SHA="$PUB_C2" FAKE_MAIN_SHA="$PUB_C2" RELEASE_TAG=v1.0.1 GH_LOG="$GH_LOG" MINISIGN_LOG="$MINISIGN_LOG" MINISIGN_SECRET_KEY="$WRAPPED_KEY" MINISIGN_PASSWORD="pw" bash -euo pipefail "$PUBLISH_SCRIPT" >/dev/null)
+assert_file_contains "$MINISIGN_LOG" "line1=untrusted comment: wrapped key" "base64-wrapped .key file is unwrapped"
+
+# 4) 42-byte public key (.pub) fails before sudo/minisign with clear diagnostic.
+rm -f "$GH_LOG" "$MINISIGN_LOG"
+set +e
+PUB_KEY_ERR="$(cd "$PUB_REPO" && PATH="$FAKE_BIN:$PATH" DESKTOP_SERIES=1.0 GITHUB_REPOSITORY=owner/repo GITHUB_SHA="$PUB_C2" FAKE_MAIN_SHA="$PUB_C2" RELEASE_TAG=v1.0.1 GH_LOG="$GH_LOG" MINISIGN_LOG="$MINISIGN_LOG" MINISIGN_SECRET_KEY="$(printf 'untrusted comment: pub\n%s\n' "$PUB_ED_B64")" bash -euo pipefail "$PUBLISH_SCRIPT" 2>&1)"
+PUB_KEY_RC=$?
+set -e
+test "$PUB_KEY_RC" -ne 0 || fail "public key in MINISIGN_SECRET_KEY must fail"
+test ! -f "$MINISIGN_LOG" || fail "public key failure must abort before sudo/minisign"
+printf '%s\n' "$PUB_KEY_ERR" > "$TMP_DIR/pub_key_err"
+assert_file_contains "$TMP_DIR/pub_key_err" "42-byte minisign PUBLIC key" "public key error explains mistake"
+
+# 5) Non-Ed25519 (e.g. SLH-DSA / minisign 0.12+ without -E) fails before sudo/minisign without leaking key material.
+rm -f "$GH_LOG" "$MINISIGN_LOG"
+set +e
+PQ_KEY_ERR="$(cd "$PUB_REPO" && PATH="$FAKE_BIN:$PATH" DESKTOP_SERIES=1.0 GITHUB_REPOSITORY=owner/repo GITHUB_SHA="$PUB_C2" FAKE_MAIN_SHA="$PUB_C2" RELEASE_TAG=v1.0.1 GH_LOG="$GH_LOG" MINISIGN_LOG="$MINISIGN_LOG" MINISIGN_SECRET_KEY="$(printf 'untrusted comment: pq\n%s\n' "$PQ_BAD_B64")" bash -euo pipefail "$PUBLISH_SCRIPT" 2>&1)"
+PQ_KEY_RC=$?
+set -e
+test "$PQ_KEY_RC" -ne 0 || fail "non-Ed25519 key in MINISIGN_SECRET_KEY must fail"
+test ! -f "$MINISIGN_LOG" || fail "non-Ed25519 key failure must abort before sudo/minisign"
+printf '%s\n' "$PQ_KEY_ERR" > "$TMP_DIR/pq_key_err"
+assert_file_contains "$TMP_DIR/pq_key_err" "minisign -G -E" "non-Ed25519 error instructs using -E"
+if grep -Fq "$PQ_BAD_B64" "$TMP_DIR/pq_key_err"; then
+  fail "error output must never leak MINISIGN_SECRET_KEY contents"
+fi
+
 echo "OK: compute_version_test.sh passed"

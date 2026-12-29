@@ -99,9 +99,12 @@ If Material icons changed, clear the `build/flutter_assets` cache before `flutte
 
 The owner generates the private key locally and configures CI secrets manually. Keep all private key material out of Git.
 
-1. **Generate keys** outside the repository.
+1. **Generate keys** outside the repository (use classic Ed25519; pass `-E` on `minisign 0.12+`).
 
    ```bash
+   # minisign 0.12+ (Ed25519):
+   minisign -G -E -p repultion.pub -s repultion.key
+   # minisign 0.11:
    minisign -G -p repultion.pub -s repultion.key
    ```
 
