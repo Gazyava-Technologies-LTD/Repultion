@@ -369,7 +369,7 @@ void main() {
       expect(border, isA<OutlineInputBorder>());
       expect(
         (border as OutlineInputBorder).borderRadius,
-        BorderRadius.circular(8),
+        BorderRadius.circular(12),
       );
     }
 

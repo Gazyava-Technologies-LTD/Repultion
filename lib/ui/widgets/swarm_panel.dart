@@ -797,7 +797,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
             margin: const EdgeInsets.only(bottom: 8),
             decoration: BoxDecoration(
               color: scheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -906,7 +906,9 @@ class _SwarmPanelState extends State<SwarmPanel> {
                             ),
                             decoration: BoxDecoration(
                               color: scheme.surfaceContainerHigh,
-                              borderRadius: BorderRadius.circular(6),
+                              borderRadius: ExpressiveShape.radius(
+                                ExpressiveShape.full,
+                              ),
                             ),
                             child: Text(
                               '@$worker',
@@ -1127,7 +1129,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
           margin: const EdgeInsets.only(bottom: 10),
           decoration: BoxDecoration(
             color: scheme.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
           ),
           clipBehavior: Clip.antiAlias,
           child: Column(

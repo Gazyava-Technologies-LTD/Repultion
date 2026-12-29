@@ -327,30 +327,56 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
         return CustomScrollView(
           slivers: [
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
               sliver: SliverToBoxAdapter(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-              // 1. Swarm status header + auto-sleep control
-              Text(
-                'Repultion Swarm',
-                style: textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                context.tr('{0} / {1} selected nodes online', [onlineCount, selectedCount]),
-                style: textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-              const SizedBox(height: 6),
+              // 1. Swarm header + unified pill controls
               Wrap(
-                spacing: 6,
-                runSpacing: 4,
+                spacing: 8,
+                runSpacing: 6,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    'Repultion Swarm',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: onlineCount > 0
+                          ? scheme.secondaryContainer
+                          : scheme.surfaceContainerHigh,
+                      borderRadius: ExpressiveShape.radius(
+                        ExpressiveShape.full,
+                      ),
+                    ),
+                    child: Text(
+                      context.tr('{0} / {1} selected nodes online', [onlineCount, selectedCount]),
+                      style: textTheme.labelSmall?.copyWith(
+                        color: onlineCount > 0
+                            ? scheme.onSecondaryContainer
+                            : scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   FilledButton.tonalIcon(
@@ -359,7 +385,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                         : _harness.powerOnSelectedNodes,
                     icon: const Icon(
                       Symbols.power_settings_new_rounded,
-                      size: 15,
+                      size: 16,
                     ),
                     label: Text(context.tr('Power On All')),
                   ),
@@ -368,11 +394,11 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                       onPressed: controlsLocked
                           ? null
                           : _harness.powerOffAllPoolNodes,
-                      icon: const Icon(Symbols.stop_circle_rounded, size: 15),
+                      icon: const Icon(Symbols.stop_circle_rounded, size: 16),
                       label: Text(context.tr('Stop Workers')),
                     ),
                   if (selectedCount < accounts.length)
-                    TextButton(
+                    OutlinedButton(
                       onPressed: controlsLocked
                           ? null
                           : _harness.selectAllProfiles,
@@ -400,36 +426,42 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                         child: Text(context.tr('Auto-sleep: 15 min idle')),
                       ),
                     ],
-                    borderRadius: BorderRadius.circular(7),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: 34),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Symbols.bedtime_rounded,
-                              size: 15,
-                              color: scheme.onSurfaceVariant,
-                            ),
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
-                                _autoSleepLabel(_harness.autoSleepMinutes),
-                                style: textTheme.labelMedium?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                ),
+                    borderRadius: ExpressiveShape.radius(ExpressiveShape.full),
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 36),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      decoration: BoxDecoration(
+                        borderRadius: ExpressiveShape.radius(
+                          ExpressiveShape.full,
+                        ),
+                        border: Border.all(
+                          color: scheme.outlineVariant.withValues(alpha: 0.7),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Symbols.bedtime_rounded,
+                            size: 16,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              _autoSleepLabel(_harness.autoSleepMinutes),
+                              style: textTheme.labelLarge?.copyWith(
+                                color: scheme.onSurfaceVariant,
                               ),
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
                 ],
               ),
-              const Divider(height: 17),
+              const SizedBox(height: 14),
 
               // 2. Account Compute Nodes
               Row(
@@ -437,7 +469,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   Expanded(
                     child: Text(
                       context.tr('Compute Nodes'),
-                      style: textTheme.labelMedium?.copyWith(
+                      style: textTheme.labelLarge?.copyWith(
                         color: scheme.onSurfaceVariant,
                         fontWeight: FontWeight.w600,
                       ),
@@ -451,9 +483,9 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   ),
                 ],
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
               for (final (index, account) in accounts.indexed) ...[
-                if (index > 0) const Divider(height: 5),
+                if (index > 0) const SizedBox(height: 4),
                 _buildAccountNodeCard(
                   context,
                   account,
@@ -462,123 +494,149 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   controlsLocked: controlsLocked,
                 ),
               ],
-              const Divider(height: 17),
+              const SizedBox(height: 14),
 
-              // 3. Swarm Prompt Composer (silent auto-copy enabled by default)
-              TextField(
-                controller: _promptCtrl,
-                enabled: !controlsLocked,
-                minLines: 2,
-                maxLines: 5,
-                style: textTheme.bodyMedium,
-                decoration: agyFieldDecoration(
-                  context,
-                  hintText: selectedCount > 1
-                      ? context.tr(
-                          'Describe the task — Swarm splits it across {0} accounts in isolated auto-copies…',
-                          [selectedCount],
-                        )
-                      : context.tr(
-                          'Describe the task for the selected account…',
-                        ),
-                ).copyWith(hintMaxLines: 4),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  FilterChip(
-                    label: Text(context.tr('Auto-failover')),
-                    selected: _harness.autoFailover,
-                    onSelected: controlsLocked
-                        ? null
-                        : _harness.setAutoFailover,
-                    visualDensity: VisualDensity.compact,
+              // 3. Swarm Prompt Composer (focused card anchor)
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerLow,
+                  borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+                  border: Border.all(
+                    color: scheme.outlineVariant.withValues(alpha: 0.45),
                   ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  if (_harness.isRunning)
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: _harness.cancelRun,
-                        style: FilledButton.styleFrom(
-                          backgroundColor: scheme.errorContainer,
-                          foregroundColor: scheme.onErrorContainer,
-                        ),
-                        icon: const Icon(Symbols.stop_rounded, size: 16),
-                        label: Text(context.tr('Stop Swarm')),
-                      ),
-                    )
-                  else if (_harness.phase ==
-                      HarnessPhase.awaitingPlanApproval) ...[
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: runnableCount == 0
-                            ? null
-                            : _harness.approvePlanAndExecute,
-                        icon: const Icon(Symbols.play_arrow_rounded, size: 16),
-                        label: Text(
-                          runnableCount == 1
-                              ? context.tr('Launch 1 Node')
-                              : context.tr('Launch {0} Nodes', [runnableCount]),
-                        ),
-                      ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextField(
+                      controller: _promptCtrl,
+                      enabled: !controlsLocked,
+                      minLines: 2,
+                      maxLines: 5,
+                      style: textTheme.bodyMedium,
+                      decoration: agyFieldDecoration(
+                        context,
+                        hintText: selectedCount > 1
+                            ? context.tr(
+                                'Describe the task — Swarm splits it across {0} accounts in isolated auto-copies…',
+                                [selectedCount],
+                              )
+                            : context.tr(
+                                'Describe the task for the selected account…',
+                              ),
+                      ).copyWith(hintMaxLines: 4),
                     ),
-                    const SizedBox(width: 8),
-                    OutlinedButton(
-                      onPressed: _harness.resetRun,
-                      child: Text(context.tr('Cancel')),
-                    ),
-                  ] else ...[
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: selectedCount == 0
-                            ? null
-                            : () => _confirmStartRun(context),
-                        icon: const Icon(Symbols.bolt_rounded, size: 16),
-                        label: Text(
-                          selectedCount > 1
-                              ? context.tr('Run Swarm ({0}x)', [selectedCount])
-                              : context.tr('Run on 1 Account'),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        FilterChip(
+                          label: Text(context.tr('Auto-failover')),
+                          selected: _harness.autoFailover,
+                          onSelected: controlsLocked
+                              ? null
+                              : _harness.setAutoFailover,
+                          visualDensity: VisualDensity.compact,
                         ),
-                      ),
+                      ],
                     ),
-                    if (_harness.slices.isNotEmpty ||
-                        _harness.boardMessages.isNotEmpty ||
-                        _harness.synthesizedOutput.isNotEmpty) ...[
-                      const SizedBox(width: 6),
-                      IconButton(
-                        onPressed: () => _confirmResetRun(context),
-                        tooltip: context.tr('Clear run'),
-                        icon: Icon(
-                          Symbols.delete_sweep_rounded,
-                          size: 18,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        if (_harness.isRunning)
+                          Expanded(
+                            child: FilledButton.icon(
+                              onPressed: _harness.cancelRun,
+                              style: FilledButton.styleFrom(
+                                backgroundColor: scheme.errorContainer,
+                                foregroundColor: scheme.onErrorContainer,
+                              ),
+                              icon: const Icon(Symbols.stop_rounded, size: 16),
+                              label: Text(context.tr('Stop Swarm')),
+                            ),
+                          )
+                        else if (_harness.phase ==
+                            HarnessPhase.awaitingPlanApproval) ...[
+                          Expanded(
+                            child: FilledButton.icon(
+                              onPressed: runnableCount == 0
+                                  ? null
+                                  : _harness.approvePlanAndExecute,
+                              icon: const Icon(
+                                Symbols.play_arrow_rounded,
+                                size: 16,
+                              ),
+                              label: Text(
+                                runnableCount == 1
+                                    ? context.tr('Launch 1 Node')
+                                    : context.tr(
+                                        'Launch {0} Nodes',
+                                        [runnableCount],
+                                      ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          OutlinedButton(
+                            onPressed: _harness.resetRun,
+                            child: Text(context.tr('Cancel')),
+                          ),
+                        ] else ...[
+                          Expanded(
+                            child: FilledButton.icon(
+                              onPressed: selectedCount == 0
+                                  ? null
+                                  : () => _confirmStartRun(context),
+                              icon: const Icon(Symbols.bolt_rounded, size: 16),
+                              label: Text(
+                                selectedCount > 1
+                                    ? context.tr(
+                                        'Run Swarm ({0}x)',
+                                        [selectedCount],
+                                      )
+                                    : context.tr('Run on 1 Account'),
+                              ),
+                            ),
+                          ),
+                          if (_harness.slices.isNotEmpty ||
+                              _harness.boardMessages.isNotEmpty ||
+                              _harness.synthesizedOutput.isNotEmpty) ...[
+                            const SizedBox(width: 6),
+                            IconButton(
+                              onPressed: () => _confirmResetRun(context),
+                              tooltip: context.tr('Clear run'),
+                              icon: Icon(
+                                Symbols.delete_sweep_rounded,
+                                size: 18,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ],
+                    ),
                   ],
-                ],
+                ),
               ),
 
               // 4. Phase progress, pre-flight notes & errors
               if (_harness.phase != HarnessPhase.idle) ...[
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 _buildPhaseBanner(context, scheme, textTheme),
               ],
 
               if (_harness.preflightNotes.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 Container(
-                  padding: const EdgeInsets.all(10),
+                  padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
                     color: scheme.secondaryContainer.withValues(alpha: 0.45),
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: ExpressiveShape.radius(
+                      ExpressiveShape.medium,
+                    ),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -614,10 +672,12 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
               if (_harness.dirtyWorktreeWarning != null) ...[
                 const SizedBox(height: 8),
                 Container(
-                  padding: const EdgeInsets.all(10),
+                  padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
                     color: scheme.tertiaryContainer.withValues(alpha: 0.7),
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: ExpressiveShape.radius(
+                      ExpressiveShape.medium,
+                    ),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -667,10 +727,12 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
               if (_harness.runError != null) ...[
                 const SizedBox(height: 8),
                 Container(
-                  padding: const EdgeInsets.all(10),
+                  padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
                     color: scheme.errorContainer.withValues(alpha: 0.7),
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: ExpressiveShape.radius(
+                      ExpressiveShape.medium,
+                    ),
                   ),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -944,10 +1006,10 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
     final canPost = _harness.canPostBoardMessage;
 
     return Container(
-      padding: const EdgeInsets.all(10),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
         border: Border.all(
           color: scheme.outlineVariant.withValues(alpha: 0.45),
         ),
@@ -1165,6 +1227,10 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
     final models = ctrl.models;
     final selectedModel = _harness.modelOverrideFor(acc.id);
 
+    final selectedModelObj = models
+        .where((m) => m.id == selectedModel)
+        .firstOrNull;
+
     return TweenAnimationBuilder<Color?>(
       tween: ColorTween(
         end: selected ? scheme.surfaceContainerHigh : Colors.transparent,
@@ -1175,183 +1241,180 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
       curve: ExpressiveMotion.emphasizedDecelerate,
       builder: (context, color, child) => Material(
         color: color,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
         clipBehavior: Clip.antiAlias,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
           child: child,
         ),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: Row(
         children: [
-          Row(
-            children: [
-              SizedBox(
-                width: 32,
-                height: 32,
-                child: Checkbox(
-                  value: selected,
-                  onChanged: controlsLocked
-                      ? null
-                      : (_) => _harness.toggleProfileSelected(acc.id),
-                  visualDensity: VisualDensity.compact,
-                ),
-              ),
-              const SizedBox(width: 6),
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  color: statusColor,
-                  shape: BoxShape.circle,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 2,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(
-                          acc.displayTitleFor(context.uiLanguage),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        if (rosterTag != null && rosterTag.isNotEmpty)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 1,
-                            ),
-                            decoration: BoxDecoration(
-                              color: scheme.primaryContainer,
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              '@$rosterTag',
-                              style: textTheme.labelSmall?.copyWith(
-                                fontFamily: kCodeFontFamily,
-                                fontWeight: FontWeight.w600,
-                                color: scheme.onPrimaryContainer,
-                              ),
-                            ),
-                          ),
-                        if (planBadge.isNotEmpty)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 1,
-                            ),
-                            decoration: BoxDecoration(
-                              color: scheme.secondaryContainer,
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              planBadge,
-                              style: textTheme.labelSmall?.copyWith(
-                                fontWeight: FontWeight.w700,
-                                color: scheme.onSecondaryContainer,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                    Text(
-                      _workerStatusText(status, isPrimary),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.labelSmall?.copyWith(
-                        color: status.isError
-                            ? scheme.error
-                            : scheme.onSurfaceVariant,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              if (!isPrimary)
-                IconButton(
-                  onPressed: controlsLocked
-                      ? null
-                      : () {
-                          if (status.isRunning || status.isStarting) {
-                            _harness.powerOffNode(acc.id);
-                          } else {
-                            _harness.powerOnNode(acc.id);
-                          }
-                        },
-                  tooltip: status.isRunning ? context.tr('Stop worker') : context.tr('Start worker'),
-                  iconSize: 16,
-                  icon: status.isStarting
-                      ? SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: scheme.primary,
-                          ),
-                        )
-                      : Icon(
-                          status.isRunning
-                              ? Symbols.power_off_rounded
-                              : Symbols.play_arrow_rounded,
-                          color: status.isRunning
-                              ? scheme.onSurfaceVariant
-                              : scheme.primary,
-                        ),
-                ),
-            ],
+          SizedBox(
+            width: 32,
+            height: 32,
+            child: Checkbox(
+              value: selected,
+              onChanged: controlsLocked
+                  ? null
+                  : (_) => _harness.toggleProfileSelected(acc.id),
+              visualDensity: VisualDensity.compact,
+            ),
           ),
-          if (selected && models.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            DropdownButtonHideUnderline(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: DropdownButton<String>(
-                  isExpanded: true,
-                  isDense: true,
-                  value: models.any((m) => m.id == selectedModel)
-                      ? selectedModel
-                      : '',
-                  style: textTheme.labelSmall?.copyWith(
-                    color: scheme.onSurface,
-                  ),
-                  items: [
-                    DropdownMenuItem(
-                      value: '',
-                      child: Text(
-                        context.tr('Model: Default'),
-                        overflow: TextOverflow.ellipsis,
+          const SizedBox(width: 6),
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(
+              color: statusColor,
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 2,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      acc.displayTitleFor(context.uiLanguage),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
-                    for (final m in models)
-                      DropdownMenuItem(
-                        value: m.id,
+                    if (rosterTag != null && rosterTag.isNotEmpty)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scheme.primaryContainer,
+                          borderRadius: ExpressiveShape.radius(
+                            ExpressiveShape.full,
+                          ),
+                        ),
                         child: Text(
-                          m.label,
-                          overflow: TextOverflow.ellipsis,
+                          '@$rosterTag',
+                          style: textTheme.labelSmall?.copyWith(
+                            fontFamily: kCodeFontFamily,
+                            fontWeight: FontWeight.w600,
+                            color: scheme.onPrimaryContainer,
+                          ),
+                        ),
+                      ),
+                    if (planBadge.isNotEmpty)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scheme.secondaryContainer,
+                          borderRadius: ExpressiveShape.radius(
+                            ExpressiveShape.full,
+                          ),
+                        ),
+                        child: Text(
+                          planBadge,
+                          style: textTheme.labelSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: scheme.onSecondaryContainer,
+                          ),
                         ),
                       ),
                   ],
-                  onChanged: controlsLocked
-                      ? null
-                      : (v) => _harness.setNodeModelOverride(
-                            acc.id,
-                            (v == null || v.isEmpty) ? null : v,
-                          ),
                 ),
+                Text(
+                  selectedModelObj != null
+                      ? '${_workerStatusText(status, isPrimary)} · ${selectedModelObj.label}'
+                      : _workerStatusText(status, isPrimary),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.labelSmall?.copyWith(
+                    color: status.isError
+                        ? scheme.error
+                        : scheme.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (selected && models.isNotEmpty)
+            PopupMenuButton<String>(
+              enabled: !controlsLocked,
+              popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
+                  ? AnimationStyle.noAnimation
+                  : null,
+              tooltip: selectedModelObj != null
+                  ? selectedModelObj.label
+                  : context.tr('Model: Default'),
+              initialValue: selectedModelObj?.id ?? '',
+              onSelected: (v) => _harness.setNodeModelOverride(
+                acc.id,
+                v.isEmpty ? null : v,
+              ),
+              itemBuilder: (_) => [
+                CheckedPopupMenuItem(
+                  value: '',
+                  checked: selectedModelObj == null,
+                  child: Text(context.tr('Model: Default')),
+                ),
+                for (final m in models)
+                  CheckedPopupMenuItem(
+                    value: m.id,
+                    checked: selectedModelObj?.id == m.id,
+                    child: Text(m.label, overflow: TextOverflow.ellipsis),
+                  ),
+              ],
+              icon: Icon(
+                Symbols.tune_rounded,
+                size: 16,
+                color: selectedModelObj != null
+                    ? scheme.primary
+                    : scheme.onSurfaceVariant,
               ),
             ),
-          ],
+          if (!isPrimary)
+            IconButton(
+              onPressed: controlsLocked
+                  ? null
+                  : () {
+                      if (status.isRunning || status.isStarting) {
+                        _harness.powerOffNode(acc.id);
+                      } else {
+                        _harness.powerOnNode(acc.id);
+                      }
+                    },
+              tooltip: status.isRunning
+                  ? context.tr('Stop worker')
+                  : context.tr('Start worker'),
+              iconSize: 16,
+              icon: status.isStarting
+                  ? SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: scheme.primary,
+                      ),
+                    )
+                  : Icon(
+                      status.isRunning
+                          ? Symbols.power_off_rounded
+                          : Symbols.play_arrow_rounded,
+                      color: status.isRunning
+                          ? scheme.onSurfaceVariant
+                          : scheme.primary,
+                    ),
+            ),
         ],
       ),
     );
@@ -1434,7 +1497,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
         color: scheme.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

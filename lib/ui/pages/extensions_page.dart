@@ -238,7 +238,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
       builder: (context, constraints) {
         final compact =
             constraints.maxWidth <
-            240 + MediaQuery.textScalerOf(context).scale(80);
+            280 + MediaQuery.textScalerOf(context).scale(160);
         return Row(
           children: [
             if (widget.sidebarCollapsed) ...[
