@@ -771,54 +771,23 @@ class _SplitHistoryState extends State<_SplitHistory> {
       ),
     );
 
-    final showGeneratingFooter =
-        isSideQuestion &&
-        ctrl.splitIsRunning &&
-        (entries.isEmpty ||
-            entries.first.step?.kind == ChatStepKind.userInput);
-
     final showFallbackBanner =
         isSideQuestion && inheritedVisible.isNotEmpty && !showInlineChip;
 
-    if (!showFallbackBanner && !showGeneratingFooter) return timeline;
+    if (!showFallbackBanner) return timeline;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (showFallbackBanner)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
-            child: _buildStartedFromChip(
-              context,
-              snippet: startedFromSnippet,
-              inheritedCount: inheritedVisible.length,
-            ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+          child: _buildStartedFromChip(
+            context,
+            snippet: startedFromSnippet,
+            inheritedCount: inheritedVisible.length,
           ),
+        ),
         Expanded(child: timeline),
-        if (showGeneratingFooter)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-            child: Row(
-              children: [
-                AgyFourDotSpinner(
-                  size: 17,
-                  color: scheme.onSurfaceVariant,
-                  semanticsLabel: context.tr('Working…'),
-                ),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    context.tr('Working…'),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: textTheme.labelSmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
       ],
     );
   }
