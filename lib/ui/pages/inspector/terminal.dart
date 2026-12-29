@@ -90,6 +90,7 @@ class InspectorTerminalTab extends StatelessWidget {
                         child: AnsiTerminalView(
                           key: ValueKey((ctrl, generation, active.terminalId)),
                           output: active.output,
+                          initialModes: active.ptyModes,
                           searchRequests: state.terminalSearchRequests,
                           fontSize: ctrl.settings.codeFontSize - 0.5,
                           onSendInput: (seq) => send(active.terminalId, seq),
@@ -110,6 +111,7 @@ class InspectorTerminalTab extends StatelessWidget {
                               secondary.terminalId,
                             )),
                             output: secondary.output,
+                            initialModes: secondary.ptyModes,
                             fontSize: ctrl.settings.codeFontSize - 0.5,
                             onSendInput: (seq) =>
                                 send(secondary.terminalId, seq),

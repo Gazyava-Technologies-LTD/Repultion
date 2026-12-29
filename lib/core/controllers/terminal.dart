@@ -1,12 +1,23 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import '../agy_ffi.dart';
 import '../chat/state.dart';
 import '../models.dart';
 import '../models/terminal_output.dart';
 import '../session.dart';
+
+class _TerminalInputStream {
+  _TerminalInputStream(this.streamId);
+
+  String streamId;
+  int ackedOffset = 0;
+  final List<int> pendingBytes = <int>[];
+  int failedSends = 0;
+  bool syncBroken = false;
+}
 
 class TerminalController {
   TerminalController({
@@ -32,7 +43,25 @@ class TerminalController {
   final Map<String, TerminalOutputBuffer> _terminalOutputs = {};
   final Map<String, Completer<void>> _closingTerminals = {};
   final Map<String, (int, int)> _lastTerminalSizes = {};
-  final Map<String, ({String streamId, int offset})> _inputStreams = {};
+  static const int _maxPendingInputBytes = 64 * 1024;
+  static const int _maxFailedInputSends = 8;
+  static const int _maxPartialAckRounds = 32;
+
+  static bool _isUncertainInputFailure(Object error) {
+    if (error is TimeoutException) return true;
+    final msg = error.toString().toLowerCase();
+    return msg.contains('timeout') ||
+        msg.contains('timed out') ||
+        msg.contains('deadline') ||
+        msg.contains('unavailable') ||
+        msg.contains('connection') ||
+        msg.contains('socket') ||
+        msg.contains('broken pipe') ||
+        msg.contains('reset by peer') ||
+        msg.contains('eof');
+  }
+
+  final Map<String, _TerminalInputStream> _inputStreams = {};
   final Map<String, (int, String?, String?, String, String?)> _terminalScopes =
       {};
   int _inputStreamSeq = 0;
@@ -315,33 +344,118 @@ class TerminalController {
           if (bytes.isEmpty) return;
           final stream = _inputStreams.putIfAbsent(
             terminalId,
-            () => (
-              streamId: 'term-in-$_terminalGeneration-${++_inputStreamSeq}',
-              offset: 0,
+            () => _TerminalInputStream(
+              'term-in-$_terminalGeneration-${++_inputStreamSeq}',
             ),
           );
-          try {
-            final resp = await _rpc('SendTerminalInput', {
-              'terminalId': terminalId,
-              'input': base64Encode(bytes),
-              'inputStreamId': stream.streamId,
-              'inputOffset': stream.offset,
-            });
-            if (!isCurrent()) return;
-            final acked = _parseInt64(resp['ackedOffset']);
-            final nextOffset = (acked != null && acked >= stream.offset)
-                ? acked
-                : stream.offset + bytes.length;
-            _inputStreams[terminalId] = (
-              streamId: stream.streamId,
-              offset: nextOffset,
-            );
-          } catch (e) {
-            // ignore-silent-catch: a retired terminal's failure is stale.
-            if (!isCurrent()) return;
-            _reportCaught('TERMINAL_INPUT', e);
-            _session.lastError = userMessage(e);
-            _notify({});
+          if (stream.syncBroken) {
+            _session.lastError =
+                'Terminal input stream is paused after a synchronization error. Reopen the terminal to resume input.';
+            _notify({ChangeSlice.terminal});
+            return;
+          }
+          if (stream.pendingBytes.length + bytes.length >
+              _maxPendingInputBytes) {
+            _session.lastError =
+                'Terminal input buffer full (${stream.pendingBytes.length} pending bytes); input was paused to prevent corruption.';
+            _notify({ChangeSlice.terminal});
+            return;
+          }
+          stream.pendingBytes.addAll(bytes);
+
+          var rounds = 0;
+          var zeroProgressRounds = 0;
+          while (stream.pendingBytes.isNotEmpty &&
+              isCurrent() &&
+              _callCanSendTerminalInput(terminalId)) {
+            if (++rounds > _maxPartialAckRounds) {
+              _session.lastError =
+                  'Terminal input was only partially acknowledged; remaining bytes are buffered for retry.';
+              _notify({ChangeSlice.terminal});
+              return;
+            }
+            final payload = Uint8List.fromList(stream.pendingBytes);
+            final sentOffset = stream.ackedOffset;
+            try {
+              final resp = await _rpc('SendTerminalInput', {
+                'terminalId': terminalId,
+                'input': base64Encode(payload),
+                'inputStreamId': stream.streamId,
+                'inputOffset': sentOffset,
+              });
+              if (!isCurrent()) return;
+              final acked = _parseInt64(resp['ackedOffset']);
+              if (acked == null) {
+                // Legacy/mock servers that omit ackedOffset accept the full payload.
+                stream.pendingBytes.removeRange(0, payload.length);
+                stream.ackedOffset = sentOffset + payload.length;
+                stream.failedSends = 0;
+                break;
+              }
+              if (acked < sentOffset || acked > sentOffset + payload.length) {
+                stream.syncBroken = true;
+                _session.lastError =
+                    'Terminal input paused: server acknowledged offset $acked outside [$sentOffset, ${sentOffset + payload.length}].';
+                _notify({ChangeSlice.terminal});
+                return;
+              }
+              final advance = acked - sentOffset;
+              if (advance == 0) {
+                zeroProgressRounds++;
+                stream.failedSends++;
+                if (zeroProgressRounds >= 3 ||
+                    stream.failedSends >= _maxFailedInputSends) {
+                  stream.syncBroken = true;
+                  _session.lastError =
+                      'Terminal input paused: server acknowledged 0 bytes at offset $sentOffset.';
+                  _notify({ChangeSlice.terminal});
+                  return;
+                }
+                continue;
+              }
+              stream.pendingBytes.removeRange(0, advance);
+              stream.ackedOffset = acked;
+              stream.failedSends = 0;
+              zeroProgressRounds = 0;
+            } catch (e) {
+              // ignore-silent-catch: a retired terminal's failure is stale.
+              if (!isCurrent()) return;
+              _reportCaught('TERMINAL_INPUT', e);
+              if (!_isUncertainInputFailure(e)) {
+                // Explicit server rejection: drop the rejected payload and rotate
+                // streamId so subsequent input never collides with offset 0 of
+                // the previous streamId or replays the rejected payload.
+                stream.pendingBytes.clear();
+                stream.ackedOffset = 0;
+                stream.streamId =
+                    'term-in-$_terminalGeneration-${++_inputStreamSeq}';
+                stream.failedSends = 0;
+                _session.lastError = userMessage(e);
+                _notify({ChangeSlice.terminal});
+                return;
+              }
+              stream.failedSends++;
+              if (stream.failedSends >= _maxFailedInputSends) {
+                // Rotate to a fresh streamId and pause with a clear error rather
+                // than ever sending new bytes at offset 0 of the old streamId.
+                stream.pendingBytes.clear();
+                stream.ackedOffset = 0;
+                stream.streamId =
+                    'term-in-$_terminalGeneration-${++_inputStreamSeq}';
+                stream.failedSends = 0;
+                stream.syncBroken = true;
+                _session.lastError =
+                    'Terminal input paused after repeated delivery failures: ${userMessage(e)}';
+              } else {
+                // Uncertain outcome (e.g. timeout/network failure): keep
+                // unacknowledged bytes buffered on the same (streamId, ackedOffset)
+                // so the next send synchronizes idempotently via server dedup
+                // without re-executing already accepted commands or overwriting offset 0.
+                _session.lastError = userMessage(e);
+              }
+              _notify({ChangeSlice.terminal});
+              return;
+            }
           }
         })
         .whenComplete(() {
@@ -432,10 +546,11 @@ class TerminalController {
       if (existing == null || !_terminalStreams.contains(tid)) return;
       var next = existing;
       if (payload['output'] case final String output) {
-        final updated = _terminalOutputs[tid]!.append(existing.output, output);
-        if (updated != existing.output) {
+        final buf = _terminalOutputs[tid]!;
+        final updated = buf.append(existing.output, output);
+        if (updated != existing.output || buf.baseModes != existing.ptyModes) {
           _session.receivedTerminalOutput = true;
-          next = next.copyWith(output: updated);
+          next = next.copyWith(output: updated, ptyModes: buf.baseModes);
         }
       }
       if (payload['title'] is String &&
@@ -455,12 +570,16 @@ class TerminalController {
     }
   }
 
-  /// Clears the locally rendered scrollback; the PTY itself keeps running.
+  /// Clears the locally rendered scrollback; the PTY and its live modes keep running.
   void clearTerminalOutput(String terminalId) {
     final existing = sessionsById[terminalId];
     if (existing == null || existing.output.isEmpty) return;
-    _terminalOutputs[terminalId]?.clearDisplay();
-    sessionsById[terminalId] = existing.copyWith(output: '');
+    final buf = _terminalOutputs[terminalId];
+    buf?.clearDisplay();
+    sessionsById[terminalId] = existing.copyWith(
+      output: '',
+      ptyModes: buf?.baseModes ?? existing.ptyModes,
+    );
     _notify({ChangeSlice.terminal});
   }
 

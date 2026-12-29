@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../diag_reporter.dart';
+import 'terminal.dart';
 
 /// Decodes the byte stream of one terminal, including split UTF-8 characters.
 class TerminalOutputDecoder {
@@ -43,6 +44,73 @@ class TerminalOutputBuffer {
   TerminalOutputDecoder _decoder = TerminalOutputDecoder();
   ({Uint8List bytes, String output})? _replay;
   int _matched = 0;
+  TerminalPtyModes _modes = const TerminalPtyModes();
+  TerminalPtyModes _baseModes = const TerminalPtyModes();
+  String _modePendingEscape = '';
+  int? _modePendingOscBytes;
+
+  TerminalPtyModes get modes => _modes;
+
+  /// Live PTY modes active at the start of the currently displayed output
+  /// (updated to [modes] when [clearDisplay] discards prior text).
+  TerminalPtyModes get baseModes => _baseModes;
+
+  void _resetModeTracker() {
+    _modes = const TerminalPtyModes();
+    _modePendingEscape = '';
+    _modePendingOscBytes = null;
+  }
+
+  void _scanModes(String text) {
+    if (text.isEmpty) return;
+    final raw = _modePendingEscape + text;
+    _modePendingEscape = '';
+    var offset = 0;
+    while (offset < raw.length) {
+      final escape = _modePendingOscBytes == null
+          ? raw.indexOf('\x1b', offset)
+          : offset;
+      if (escape < 0) return;
+      final sequence = scanTerminalEscape(
+        raw,
+        escape,
+        oscBytes: _modePendingOscBytes,
+      );
+      _modePendingOscBytes = sequence.oscBytes;
+      if (sequence.incomplete) {
+        _modePendingEscape = raw.substring(
+          _modePendingOscBytes == null ? escape : sequence.end,
+        );
+        return;
+      }
+      final command = sequence.command;
+      if (command == '\x1bc') {
+        _modes = const TerminalPtyModes();
+      } else if ((command == 'h' || command == 'l') &&
+          sequence.params.isNotEmpty &&
+          sequence.params[0] == '?') {
+        final enable = command == 'h';
+        for (final rawMode in sequence.params.substring(1).split(';')) {
+          final mode = int.tryParse(rawMode);
+          if (mode == null) continue;
+          if (mode == 25) {
+            _modes = _modes.copyWith(cursorVisible: enable);
+          } else if (mode == 1) {
+            _modes = _modes.copyWith(applicationCursorKeys: enable);
+          } else if (mode == 2004) {
+            _modes = _modes.copyWith(bracketedPaste: enable);
+          } else if (mode == 1000 || mode == 1002 || mode == 1003) {
+            _modes = _modes.copyWith(mouseReporting: enable);
+          } else if (mode == 1006) {
+            _modes = _modes.copyWith(sgrMouse: enable);
+          } else if (mode == 1049 || mode == 47 || mode == 1047) {
+            _modes = _modes.copyWith(altScreenActive: enable);
+          }
+        }
+      }
+      offset = sequence.end;
+    }
+  }
 
   void expectReplay(String output) {
     if (_replay != null) return;
@@ -66,25 +134,32 @@ class TerminalOutputBuffer {
       if (_matched + offset == replay.bytes.length) {
         // Rebuild the decoder at the replay boundary, including a possible
         // partial UTF-8 character, and discard provisional bytes and display.
-        _decoder = TerminalOutputDecoder().._addBytes(replay.bytes);
+        _decoder = TerminalOutputDecoder();
+        final replayedText = _decoder._addBytes(replay.bytes);
+        _resetModeTracker();
+        _scanModes(replayedText);
         _history = BytesBuilder()..add(replay.bytes);
         _clearReplay();
         _remember(Uint8List.sublistView(bytes, offset));
-        return trimTerminalBuffer(
-          replay.output + _decoder._addBytes(bytes, offset),
-        );
+        final tailText = _decoder._addBytes(bytes, offset);
+        _scanModes(tailText);
+        return trimTerminalBuffer(replay.output + tailText);
       }
       if (offset == bytes.length) {
         _matched += offset;
         // Show a possible prompt immediately while the replay is ambiguous.
         _remember(bytes);
-        return trimTerminalBuffer(output + _decoder._addBytes(bytes));
+        final chunkText = _decoder._addBytes(bytes);
+        _scanModes(chunkText);
+        return trimTerminalBuffer(output + chunkText);
       }
       // The bytes already shown were part of a continuation.
       _clearReplay();
     }
     _remember(bytes);
-    return trimTerminalBuffer(output + _decoder._addBytes(bytes));
+    final chunkText = _decoder._addBytes(bytes);
+    _scanModes(chunkText);
+    return trimTerminalBuffer(output + chunkText);
   }
 
   void finishReplay() {
@@ -92,9 +167,10 @@ class TerminalOutputBuffer {
     _matched = 0;
   }
 
-  /// Keeps replay matching intact but makes a completed replay resume from an
-  /// empty display after the user cleared the terminal.
+  /// Keeps replay matching intact and snapshots active PTY modes as the base
+  /// state for subsequent output after the user clears the terminal display.
   void clearDisplay() {
+    _baseModes = _modes;
     final replay = _replay;
     if (replay != null) _replay = (bytes: replay.bytes, output: '');
   }

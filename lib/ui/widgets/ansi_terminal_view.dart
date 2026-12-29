@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/strings.dart';
+import '../../core/models/terminal.dart';
 import '../../core/models/terminal_output.dart';
 import '../theme.dart' show kCodeFontFamily;
 
@@ -100,6 +101,7 @@ class AnsiTerminalView extends StatefulWidget {
   const AnsiTerminalView({
     super.key,
     required this.output,
+    this.initialModes,
     this.onSendInput,
     this.onResize,
     this.fontSize = 12.0,
@@ -108,6 +110,7 @@ class AnsiTerminalView extends StatefulWidget {
   });
 
   final String output;
+  final TerminalPtyModes? initialModes;
   final ValueChanged<String>? onSendInput;
   final void Function(int cols, int rows)? onResize;
   final double fontSize;
@@ -511,6 +514,7 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
                 isDark,
                 background,
                 screenRows: measuredRows ?? 24,
+                initialModes: widget.initialModes,
               );
               _parsedOutput = '';
             } else {
@@ -530,12 +534,20 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
                     _parsedCodeUnits += appended.length;
                   }
                   _parsedOutput = widget.output;
+                } else if (widget.output.isEmpty) {
+                  existing.clearDisplayPreservingModes(
+                    fallbackModes: widget.initialModes,
+                  );
+                  _parsedOutput = '';
                 } else {
+                  final preservedModes =
+                      widget.initialModes ?? existing.snapshotModes();
                   _buffer = _AnsiLineBuffer(
                     baseStyle,
                     isDark,
                     background,
                     screenRows: measuredRows ?? existing.screenRows,
+                    initialModes: preservedModes,
                   );
                   _parsedOutput = '';
                 }
@@ -1106,9 +1118,14 @@ class _AnsiLineBuffer {
     this.background, {
     this.maxColumn = _maxColumn,
     int screenRows = 24,
+    TerminalPtyModes? initialModes,
   }) : standard = isDark ? _kAnsiStandardDark : _kAnsiStandardLight,
        bright = isDark ? _kAnsiBrightDark : _kAnsiBrightLight,
-       _screenRows = screenRows.clamp(1, 200);
+       _screenRows = screenRows.clamp(1, 200) {
+    if (initialModes != null) {
+      _applyModes(initialModes);
+    }
+  }
 
   static const _maxColumn = 4096;
   static const _maxPaddingCells = 256;
@@ -1158,9 +1175,120 @@ class _AnsiLineBuffer {
   int _scrollTop = 0;
   int? _scrollBottom;
 
+  TerminalPtyModes snapshotModes() => TerminalPtyModes(
+    applicationCursorKeys: applicationCursorKeys,
+    bracketedPaste: bracketedPaste,
+    cursorVisible: cursorVisible,
+    mouseReporting: mouseReporting,
+    sgrMouse: sgrMouse,
+    altScreenActive: altScreenActive,
+  );
+
+  void _applyModes(TerminalPtyModes modes) {
+    applicationCursorKeys = modes.applicationCursorKeys;
+    bracketedPaste = modes.bracketedPaste;
+    cursorVisible = modes.cursorVisible;
+    mouseReporting = modes.mouseReporting;
+    sgrMouse = modes.sgrMouse;
+    altScreenActive = modes.altScreenActive;
+    if (altScreenActive && _altRows.isEmpty) {
+      _altRows.add(<({int rune, TextStyle style})>[]);
+    }
+  }
+
+  /// Clears visible display & scrollback without discarding active PTY modes
+  /// (e.g. `?1h` application cursor keys or `?2004h` bracketed paste).
+  void clearDisplayPreservingModes({TerminalPtyModes? fallbackModes}) {
+    final savedModes = fallbackModes ?? snapshotModes();
+    _pendingEscape = '';
+    _pendingOscBytes = null;
+    _clearHistory();
+    _clearMainScreen();
+    _altRows.clear();
+    _altRow = 0;
+    _altCol = 0;
+    _applyModes(savedModes);
+  }
+
   int get _regionTop => _scrollTop.clamp(0, screenRows - 1);
   int get _regionBottom =>
       (_scrollBottom ?? screenRows - 1).clamp(_regionTop, screenRows - 1);
+
+  void _mainScrollUp(int count, {bool allowHistory = true}) {
+    final top = _regionTop;
+    final bottom = _regionBottom;
+    if (top == 0 && bottom == _screenRows - 1 && allowHistory) {
+      for (var i = 0; i < math.min(count, _screenRows); i++) {
+        _scrollTopToHistory();
+        _screen.add(_ScreenRow());
+      }
+      return;
+    }
+    _ensureScreenRow(bottom);
+    for (var i = 0; i < math.min(count, bottom - top + 1); i++) {
+      _screen
+        ..removeAt(top)
+        ..insert(bottom, _ScreenRow());
+    }
+  }
+
+  void _mainScrollDown(int count) {
+    final top = _regionTop;
+    final bottom = _regionBottom;
+    _ensureScreenRow(bottom);
+    for (var i = 0; i < math.min(count, bottom - top + 1); i++) {
+      _screen
+        ..removeAt(bottom)
+        ..insert(top, _ScreenRow());
+    }
+  }
+
+  void _mainLineFeed({required bool resetColumn}) {
+    _activeRow.breakStyle = _currentStyle;
+    final top = _regionTop;
+    final bottom = _regionBottom;
+    final fullScreenRegion = top == 0 && bottom == _screenRows - 1;
+    if (fullScreenRegion && (_row > 0 || lines.isNotEmpty)) {
+      final newCells = _activeRow.cells.length + 1;
+      var prevScreenCells = 0;
+      for (var i = 0; i < _row; i++) {
+        prevScreenCells += _screen[i].cells.length + 1;
+      }
+      while (lines.isNotEmpty &&
+          _historyCells + prevScreenCells + newCells > _maxHistoryCells) {
+        _historyCells -= lines.removeFirst().cells;
+      }
+      if (_historyCells < 0) _historyCells = 0;
+      while (_row > 0 &&
+          _historyCells + prevScreenCells + newCells > _maxHistoryCells) {
+        final dropped = _screen.removeAt(0);
+        prevScreenCells -= dropped.cells.length + 1;
+        _row--;
+      }
+    }
+    if (_row == bottom) {
+      if (fullScreenRegion) {
+        _scrollTopToHistory();
+        _screen.add(_ScreenRow());
+        _row = _screen.length - 1;
+      } else {
+        _mainScrollUp(1, allowHistory: false);
+      }
+    } else if (_row + 1 < _screenRows) {
+      _row++;
+      _ensureScreenRow(_row);
+    }
+    progressUpdate = false;
+    if (resetColumn) column = 0;
+  }
+
+  void _mainReverseIndex() {
+    if (_row == _regionTop) {
+      _mainScrollDown(1);
+    } else if (_row > 0) {
+      _row--;
+    }
+  }
 
   /// Moves rows inside the alt-screen scroll region up by [count]
   /// (content scrolls up, blank rows appear at the region bottom).
@@ -1228,23 +1356,20 @@ class _AnsiLineBuffer {
         if (altScreenActive) {
           _altLineFeed();
         } else {
-          _writeText('\n');
+          _mainLineFeed(resetColumn: false);
         }
       case 'E':
         if (altScreenActive) {
           _altLineFeed();
           _altCol = 0;
         } else {
-          _writeText('\r\n');
+          _mainLineFeed(resetColumn: true);
         }
       case 'M':
         if (altScreenActive) {
           _altReverseIndex();
-        } else if (_row > 0) {
-          _row--;
         } else {
-          _screen.insert(0, _ScreenRow());
-          if (_screen.length > _screenRows) _screen.removeLast();
+          _mainReverseIndex();
         }
       case 'c':
         _scrollTop = 0;
@@ -1540,37 +1665,7 @@ class _AnsiLineBuffer {
           progressUpdate = _activeCells.isNotEmpty;
           column = 0;
         case 0x0a: // Line feed
-          _activeRow.breakStyle = style;
-          if (_row > 0 || lines.isNotEmpty) {
-            final newCells = _activeRow.cells.length + 1;
-            var prevScreenCells = 0;
-            for (var i = 0; i < _row; i++) {
-              prevScreenCells += _screen[i].cells.length + 1;
-            }
-            while (lines.isNotEmpty &&
-                _historyCells + prevScreenCells + newCells > _maxHistoryCells) {
-              _historyCells -= lines.removeFirst().cells;
-            }
-            if (_historyCells < 0) _historyCells = 0;
-            while (_row > 0 &&
-                _historyCells + prevScreenCells + newCells > _maxHistoryCells) {
-              final dropped = _screen.removeAt(0);
-              prevScreenCells -= dropped.cells.length + 1;
-              _row--;
-            }
-          }
-          if (_row + 1 < _screenRows) {
-            _row++;
-            if (_row == _screen.length) {
-              _screen.add(_ScreenRow());
-            }
-          } else {
-            _scrollTopToHistory();
-            _screen.add(_ScreenRow());
-            _row = _screen.length - 1;
-          }
-          progressUpdate = false;
-          column = 0;
+          _mainLineFeed(resetColumn: true);
         case 0x08: // Backspace
           if (column > 0) column--;
         default:
@@ -1733,7 +1828,9 @@ class _AnsiLineBuffer {
       final bottom = parts.length > 1 ? int.tryParse(parts[1]) : null;
       _scrollTop = math.max(0, top - 1);
       _scrollBottom = bottom == null || bottom <= 0 ? null : bottom - 1;
-      if (_scrollBottom case final b? when b <= _scrollTop) {
+      final effectiveBottom = (_scrollBottom ?? (_screenRows - 1))
+          .clamp(0, _screenRows - 1);
+      if (_scrollTop >= _screenRows - 1 || effectiveBottom <= _scrollTop) {
         _scrollTop = 0;
         _scrollBottom = null;
       }
@@ -1852,16 +1949,10 @@ class _AnsiLineBuffer {
           if (_row >= _screen.length) _row = _screen.length - 1;
         }
       case 'S':
-        for (var i = 0; i < math.min(distance, _screenRows); i++) {
-          _scrollTopToHistory();
-          _screen.add(_ScreenRow());
-        }
+        _mainScrollUp(distance);
         _ensureScreenRow(_row);
       case 'T':
-        for (var i = 0; i < math.min(distance, _screenRows); i++) {
-          _screen.insert(0, _ScreenRow());
-          if (_screen.length > _screenRows) _screen.removeLast();
-        }
+        _mainScrollDown(distance);
       case 'K':
         eraseLine(param);
       case 'X':
