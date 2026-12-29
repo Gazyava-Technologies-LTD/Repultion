@@ -1220,6 +1220,7 @@ mod linux_supervisor {
         csrf_token: &str,
         force_file_token_storage: bool,
         profile_home_dir: Option<&Path>,
+        real_home_dir: Option<&Path>,
     ) -> CoreResult<(
         ServerChild,
         tokio::net::unix::pipe::Receiver,
@@ -1241,6 +1242,7 @@ mod linux_supervisor {
             csrf_token,
             force_file_token_storage,
             profile_home_dir,
+            real_home_dir,
             false,
         ) {
             env_map.insert(OsString::from(key), value);
@@ -1579,43 +1581,69 @@ mod linux_supervisor {
     }
 }
 
-fn profile_env_overrides(
-    home_dir: &Path,
-    is_windows: bool,
-) -> Vec<(&'static str, std::ffi::OsString)> {
-    if is_windows {
-        vec![
-            ("USERPROFILE", home_dir.as_os_str().to_owned()),
-            (
-                "APPDATA",
-                home_dir.join("AppData").join("Roaming").into_os_string(),
-            ),
-            (
-                "LOCALAPPDATA",
-                home_dir.join("AppData").join("Local").into_os_string(),
-            ),
-        ]
-    } else {
-        vec![
-            ("HOME", home_dir.as_os_str().to_owned()),
-            ("XDG_CONFIG_HOME", home_dir.join(".config").into_os_string()),
-            (
-                "XDG_DATA_HOME",
-                home_dir.join(".local").join("share").into_os_string(),
-            ),
-            (
-                "XDG_STATE_HOME",
-                home_dir.join(".local").join("state").into_os_string(),
-            ),
-        ]
-    }
+fn env_is_nonempty(lookup_env: &impl Fn(&str) -> Option<std::ffi::OsString>, key: &str) -> bool {
+    lookup_env(key).is_some_and(|value| !value.is_empty())
 }
 
-pub(crate) fn build_server_env_overrides(
+fn profile_env_overrides_with(
+    home_dir: &Path,
+    real_home_dir: Option<&Path>,
+    is_windows: bool,
+    lookup_env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Vec<(&'static str, std::ffi::OsString)> {
+    let mut vars = Vec::new();
+    if is_windows {
+        // Go's `os.UserHomeDir()` reads `USERPROFILE` on Windows, which is the only
+        // variable `language_server` uses to locate `.gemini/jetski-standalone-oauth-token`.
+        // Leave `APPDATA` and `LOCALAPPDATA` inherited from the host environment so tools
+        // spawned by the agent or terminal (e.g. `gh`, Inno Setup, Flutter/Dart) still
+        // find user credentials and installed programs.
+        vars.push(("USERPROFILE", home_dir.as_os_str().to_owned()));
+    } else {
+        // Go's `os.UserHomeDir()` reads `HOME` on Unix.
+        vars.push(("HOME", home_dir.as_os_str().to_owned()));
+        // Anchor unset XDG base directories to the real home so Unix CLIs (such as `gh`,
+        // `git`, and `uv`) do not fall back to the isolated profile directory.
+        if let Some(real_home) = real_home_dir {
+            for (key, value) in [
+                ("XDG_CONFIG_HOME", real_home.join(".config")),
+                ("XDG_DATA_HOME", real_home.join(".local").join("share")),
+                ("XDG_STATE_HOME", real_home.join(".local").join("state")),
+                ("XDG_CACHE_HOME", real_home.join(".cache")),
+            ] {
+                if !env_is_nonempty(&lookup_env, key) {
+                    vars.push((key, value.into_os_string()));
+                }
+            }
+        }
+    }
+    if let Some(real_home) = real_home_dir {
+        if !env_is_nonempty(&lookup_env, "CARGO_HOME") {
+            vars.push(("CARGO_HOME", real_home.join(".cargo").into_os_string()));
+        }
+        if !env_is_nonempty(&lookup_env, "RUSTUP_HOME") {
+            vars.push(("RUSTUP_HOME", real_home.join(".rustup").into_os_string()));
+        }
+        if !is_windows && !env_is_nonempty(&lookup_env, "PUB_CACHE") {
+            vars.push(("PUB_CACHE", real_home.join(".pub-cache").into_os_string()));
+        }
+        if !env_is_nonempty(&lookup_env, "GIT_CONFIG_GLOBAL") {
+            let real_gitconfig = real_home.join(".gitconfig");
+            if real_gitconfig.is_file() {
+                vars.push(("GIT_CONFIG_GLOBAL", real_gitconfig.into_os_string()));
+            }
+        }
+    }
+    vars
+}
+
+pub(crate) fn build_server_env_overrides_with(
     csrf_token: &str,
     force_file_token_storage: bool,
     profile_home_dir: Option<&Path>,
+    real_home_dir: Option<&Path>,
     is_windows: bool,
+    lookup_env: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Vec<(&'static str, std::ffi::OsString)> {
     let mut vars = vec![
         (
@@ -1634,9 +1662,31 @@ pub(crate) fn build_server_env_overrides(
         ));
     }
     if let Some(home_dir) = profile_home_dir {
-        vars.extend(profile_env_overrides(home_dir, is_windows));
+        vars.extend(profile_env_overrides_with(
+            home_dir,
+            real_home_dir,
+            is_windows,
+            lookup_env,
+        ));
     }
     vars
+}
+
+pub(crate) fn build_server_env_overrides(
+    csrf_token: &str,
+    force_file_token_storage: bool,
+    profile_home_dir: Option<&Path>,
+    real_home_dir: Option<&Path>,
+    is_windows: bool,
+) -> Vec<(&'static str, std::ffi::OsString)> {
+    build_server_env_overrides_with(
+        csrf_token,
+        force_file_token_storage,
+        profile_home_dir,
+        real_home_dir,
+        is_windows,
+        |key| std::env::var_os(key),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1666,18 +1716,18 @@ where
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_APP_DATA_DIR_NAME.to_string());
 
-    // When running an isolated account profile, point `USERPROFILE` / `HOME` (plus
-    // XDG dirs on Unix and APPDATA/LOCALAPPDATA on Windows) to the profile's own
-    // directory (where `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` stores
+    // When running an isolated account profile, point `USERPROFILE` / `HOME` to the
+    // profile's own directory (where `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` stores
     // `.gemini/jetski-standalone-oauth-token`) while keeping `--gemini_dir` pointed
-    // directly at the user's real `~/.gemini` so conversations, projects, brain, and
-    // MCP configs remain 100% shared across all accounts.
+    // directly at the user's real `~/.gemini` (so conversations, projects, brain, and
+    // MCP configs remain shared) and preserving host `APPDATA`/`LOCALAPPDATA`/XDG/toolchain
+    // paths for tools spawned by the agent or terminal.
+    let real_home_dir = BaseDirs::new().map(|b| b.home_dir().to_path_buf());
     let native_gemini_str = if let Some(ref home_dir) = profile_home_dir {
         std::fs::create_dir_all(home_dir.join(".gemini"))?;
-        for (_, dir) in profile_env_overrides(home_dir, cfg!(target_os = "windows")) {
-            std::fs::create_dir_all(dir)?;
-        }
-        BaseDirs::new().map(|b| b.home_dir().join(".gemini").to_string_lossy().to_string())
+        real_home_dir
+            .as_ref()
+            .map(|home| home.join(".gemini").to_string_lossy().to_string())
     } else {
         None
     };
@@ -1744,6 +1794,7 @@ where
             &csrf_token,
             force_file_token_storage,
             profile_home_dir.as_deref(),
+            real_home_dir.as_deref(),
         )?;
         SpawnParts {
             child,
@@ -1766,6 +1817,7 @@ where
             &csrf_token,
             force_file_token_storage,
             profile_home_dir.as_deref(),
+            real_home_dir.as_deref(),
             cfg!(target_os = "windows"),
         ) {
             cmd.env(key, value);
@@ -2543,14 +2595,25 @@ while True:
     }
 
     #[test]
-    fn server_env_overrides_isolate_profile_xdg_and_appdata() {
+    fn server_env_overrides_isolate_home_while_preserving_host_tool_dirs() {
         use std::collections::BTreeMap;
         use std::ffi::OsString;
 
-        let non_isolated: BTreeMap<&'static str, OsString> =
-            build_server_env_overrides("csrf-tok", false, None, false)
-                .into_iter()
-                .collect();
+        let real_home = tempfile::tempdir().unwrap();
+        let real_home_path = real_home.path();
+        std::fs::write(real_home_path.join(".gitconfig"), "[user]\n\tname = Test\n").unwrap();
+
+        let empty_env = |_: &str| None;
+        let non_isolated: BTreeMap<&'static str, OsString> = build_server_env_overrides_with(
+            "csrf-tok",
+            false,
+            None,
+            Some(real_home_path),
+            false,
+            empty_env,
+        )
+        .into_iter()
+        .collect();
         assert_eq!(
             non_isolated.get("ANTIGRAVITY_SERVER_CSRF_TOKEN"),
             Some(&OsString::from("csrf-tok"))
@@ -2565,8 +2628,13 @@ while True:
             "XDG_CONFIG_HOME",
             "XDG_DATA_HOME",
             "XDG_STATE_HOME",
+            "XDG_CACHE_HOME",
             "APPDATA",
             "LOCALAPPDATA",
+            "CARGO_HOME",
+            "RUSTUP_HOME",
+            "PUB_CACHE",
+            "GIT_CONFIG_GLOBAL",
             "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
         ] {
             assert!(
@@ -2576,10 +2644,16 @@ while True:
         }
 
         let profile = PathBuf::from("/tmp/agy-test-profile/home");
-        let linux_iso: BTreeMap<&'static str, OsString> =
-            build_server_env_overrides("csrf-tok", true, Some(&profile), false)
-                .into_iter()
-                .collect();
+        let linux_iso: BTreeMap<&'static str, OsString> = build_server_env_overrides_with(
+            "csrf-tok",
+            true,
+            Some(&profile),
+            Some(real_home_path),
+            false,
+            empty_env,
+        )
+        .into_iter()
+        .collect();
         assert_eq!(
             linux_iso.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"),
             Some(&OsString::from("1"))
@@ -2587,60 +2661,131 @@ while True:
         assert_eq!(linux_iso.get("HOME"), Some(&profile.as_os_str().to_owned()));
         assert_eq!(
             linux_iso.get("XDG_CONFIG_HOME"),
-            Some(&profile.join(".config").into_os_string())
+            Some(&real_home_path.join(".config").into_os_string())
         );
         assert_eq!(
             linux_iso.get("XDG_DATA_HOME"),
-            Some(&profile.join(".local").join("share").into_os_string())
+            Some(&real_home_path.join(".local").join("share").into_os_string())
         );
         assert_eq!(
             linux_iso.get("XDG_STATE_HOME"),
-            Some(&profile.join(".local").join("state").into_os_string())
+            Some(&real_home_path.join(".local").join("state").into_os_string())
+        );
+        assert_eq!(
+            linux_iso.get("XDG_CACHE_HOME"),
+            Some(&real_home_path.join(".cache").into_os_string())
+        );
+        assert_eq!(
+            linux_iso.get("CARGO_HOME"),
+            Some(&real_home_path.join(".cargo").into_os_string())
+        );
+        assert_eq!(
+            linux_iso.get("RUSTUP_HOME"),
+            Some(&real_home_path.join(".rustup").into_os_string())
+        );
+        assert_eq!(
+            linux_iso.get("PUB_CACHE"),
+            Some(&real_home_path.join(".pub-cache").into_os_string())
+        );
+        assert_eq!(
+            linux_iso.get("GIT_CONFIG_GLOBAL"),
+            Some(&real_home_path.join(".gitconfig").into_os_string())
         );
         assert!(!linux_iso.contains_key("USERPROFILE"));
         assert!(!linux_iso.contains_key("APPDATA"));
         assert!(!linux_iso.contains_key("LOCALAPPDATA"));
 
-        let win_iso: BTreeMap<&'static str, OsString> =
-            build_server_env_overrides("csrf-tok", true, Some(&profile), true)
-                .into_iter()
-                .collect();
+        let win_iso: BTreeMap<&'static str, OsString> = build_server_env_overrides_with(
+            "csrf-tok",
+            true,
+            Some(&profile),
+            Some(real_home_path),
+            true,
+            empty_env,
+        )
+        .into_iter()
+        .collect();
         assert_eq!(
             win_iso.get("USERPROFILE"),
             Some(&profile.as_os_str().to_owned())
         );
-        assert_eq!(
-            win_iso.get("APPDATA"),
-            Some(&profile.join("AppData").join("Roaming").into_os_string())
-        );
-        assert_eq!(
-            win_iso.get("LOCALAPPDATA"),
-            Some(&profile.join("AppData").join("Local").into_os_string())
-        );
+        assert!(!win_iso.contains_key("APPDATA"));
+        assert!(!win_iso.contains_key("LOCALAPPDATA"));
         assert!(!win_iso.contains_key("HOME"));
         assert!(!win_iso.contains_key("XDG_CONFIG_HOME"));
         assert!(!win_iso.contains_key("XDG_DATA_HOME"));
         assert!(!win_iso.contains_key("XDG_STATE_HOME"));
+        assert!(!win_iso.contains_key("XDG_CACHE_HOME"));
+        assert!(!win_iso.contains_key("PUB_CACHE"));
+        assert_eq!(
+            win_iso.get("CARGO_HOME"),
+            Some(&real_home_path.join(".cargo").into_os_string())
+        );
+        assert_eq!(
+            win_iso.get("RUSTUP_HOME"),
+            Some(&real_home_path.join(".rustup").into_os_string())
+        );
+        assert_eq!(
+            win_iso.get("GIT_CONFIG_GLOBAL"),
+            Some(&real_home_path.join(".gitconfig").into_os_string())
+        );
+
+        // Existing user env vars (e.g. custom CARGO_HOME/RUSTUP_HOME/XDG_CONFIG_HOME)
+        // must never be clobbered, and GIT_CONFIG_GLOBAL is omitted if ~/.gitconfig is absent.
+        let bare_home = tempfile::tempdir().unwrap();
+        let custom_env = |key: &str| match key {
+            "CARGO_HOME" => Some(OsString::from("/custom/cargo")),
+            "RUSTUP_HOME" => Some(OsString::from("/custom/rustup")),
+            "XDG_CONFIG_HOME" => Some(OsString::from("/custom/config")),
+            _ => None,
+        };
+        let preserved: BTreeMap<&'static str, OsString> = build_server_env_overrides_with(
+            "csrf-tok",
+            true,
+            Some(&profile),
+            Some(bare_home.path()),
+            false,
+            custom_env,
+        )
+        .into_iter()
+        .collect();
+        assert!(!preserved.contains_key("CARGO_HOME"));
+        assert!(!preserved.contains_key("RUSTUP_HOME"));
+        assert!(!preserved.contains_key("XDG_CONFIG_HOME"));
+        assert!(!preserved.contains_key("GIT_CONFIG_GLOBAL"));
+        assert_eq!(
+            preserved.get("XDG_DATA_HOME"),
+            Some(&bare_home.path().join(".local").join("share").into_os_string())
+        );
     }
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn linux_supervisor_applies_isolated_xdg_env_to_child() {
+    async fn linux_supervisor_isolates_home_and_preserves_real_xdg_env() {
         use std::os::unix::fs::PermissionsExt;
         use tokio::io::AsyncReadExt;
 
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("profile-home");
+        let real_home = dir.path().join("real-home");
+        std::fs::create_dir_all(&real_home).unwrap();
         let script = dir.path().join("print-env.sh");
         std::fs::write(
             &script,
-            "#!/bin/sh\nprintf '%s\n%s\n%s\n%s\n' \"$HOME\" \"$XDG_CONFIG_HOME\" \"$XDG_DATA_HOME\" \"$XDG_STATE_HOME\"\n",
+            "#!/bin/sh\nprintf '%s\n%s\n%s\n%s\n%s\n' \"$HOME\" \"$XDG_CONFIG_HOME\" \"$XDG_DATA_HOME\" \"$XDG_STATE_HOME\" \"$XDG_CACHE_HOME\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let (mut child, mut stdout, _stderr, _pid) =
-            linux_supervisor::spawn(&script, &[], "csrf-test", true, Some(&profile)).unwrap();
+        let (mut child, mut stdout, _stderr, _pid) = linux_supervisor::spawn(
+            &script,
+            &[],
+            "csrf-test",
+            true,
+            Some(&profile),
+            Some(&real_home),
+        )
+        .unwrap();
         let mut out = String::new();
         tokio::time::timeout(Duration::from_secs(10), stdout.read_to_string(&mut out))
             .await
@@ -2652,22 +2797,23 @@ while True:
             .unwrap();
         assert!(status.success());
 
-        let lines: Vec<&str> = out.lines().collect();
+        let expected_xdg = |key: &str, fallback: PathBuf| {
+            std::env::var_os(key)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or(fallback)
+                .to_string_lossy()
+                .into_owned()
+        };
+        let lines: Vec<String> = out.lines().map(str::to_owned).collect();
         assert_eq!(
             lines,
             vec![
-                profile.to_string_lossy().as_ref(),
-                profile.join(".config").to_string_lossy().as_ref(),
-                profile
-                    .join(".local")
-                    .join("share")
-                    .to_string_lossy()
-                    .as_ref(),
-                profile
-                    .join(".local")
-                    .join("state")
-                    .to_string_lossy()
-                    .as_ref(),
+                profile.to_string_lossy().into_owned(),
+                expected_xdg("XDG_CONFIG_HOME", real_home.join(".config")),
+                expected_xdg("XDG_DATA_HOME", real_home.join(".local").join("share")),
+                expected_xdg("XDG_STATE_HOME", real_home.join(".local").join("state")),
+                expected_xdg("XDG_CACHE_HOME", real_home.join(".cache")),
             ]
         );
     }
