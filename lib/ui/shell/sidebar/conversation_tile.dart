@@ -380,7 +380,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
         return Tooltip(
           message: label,
           child: AgyFourDotSpinner(
-            size: 13,
+            size: 16,
             color: secondary,
             semanticsLabel: label,
           ),

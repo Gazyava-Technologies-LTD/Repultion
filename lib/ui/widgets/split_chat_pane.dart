@@ -801,7 +801,7 @@ class _SplitHistoryState extends State<_SplitHistory> {
             child: Row(
               children: [
                 AgyFourDotSpinner(
-                  size: 13,
+                  size: 17,
                   color: scheme.onSurfaceVariant,
                   semanticsLabel: context.tr('Working…'),
                 ),
@@ -1128,7 +1128,7 @@ class _SplitComposerState extends State<_SplitComposer> {
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 const AgyExpressiveLoadingIndicator(
-                  size: 18,
+                  size: 24,
                   contained: true,
                 ),
                 const SizedBox(width: 8),

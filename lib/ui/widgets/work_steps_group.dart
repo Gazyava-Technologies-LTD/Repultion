@@ -274,8 +274,8 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
                 children: [
                   if (isRunning && focus.isEmpty) ...[
                     ChatRunningIndicator(
-                      size: 12,
-                      strokeWidth: 1.8,
+                      size: 16,
+                      strokeWidth: 2.2,
                       color: scheme.primary,
                     ),
                     const SizedBox(width: 8),
@@ -1028,8 +1028,8 @@ class _CompactStepHeader extends StatelessWidget {
       children: [
         if (isLive) ...[
           ChatRunningIndicator(
-            size: 12,
-            strokeWidth: 1.7,
+            size: 15,
+            strokeWidth: 2.0,
             color: scheme.primary,
           ),
           const SizedBox(width: 8),

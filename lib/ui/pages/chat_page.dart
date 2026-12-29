@@ -765,7 +765,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                           ? Center(
                               key: const ValueKey('connecting'),
                               child: AgyLoadingIndicator(
-                                size: 32,
+                                size: 42,
                                 color: scheme.primary,
                               ),
                             )

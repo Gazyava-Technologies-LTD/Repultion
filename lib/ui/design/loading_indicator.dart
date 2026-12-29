@@ -9,7 +9,7 @@ import 'package:material_ui/material_ui.dart';
 class AgyLoadingIndicator extends StatefulWidget {
   const AgyLoadingIndicator({
     super.key,
-    this.size = 28,
+    this.size = 32,
     this.color,
     this.strokeWidth,
     this.semanticsLabel,
@@ -89,7 +89,8 @@ class _AgyLoadingIndicatorState extends State<AgyLoadingIndicator>
   @override
   Widget build(BuildContext context) {
     final color = widget.color ?? Theme.of(context).colorScheme.primary;
-    final strokeWidth = widget.strokeWidth ?? (widget.size * 0.1).clamp(2.0, 3.2);
+    final strokeWidth =
+        widget.strokeWidth ?? (widget.size * 0.115).clamp(2.2, 3.6);
     return Semantics(
       label: widget.semanticsLabel ?? context.tr('Loading'),
       child: SizedBox.square(
@@ -167,7 +168,7 @@ class _ArcSpinnerPainter extends CustomPainter {
 class AgyExpressiveLoadingIndicator extends StatefulWidget {
   const AgyExpressiveLoadingIndicator({
     super.key,
-    this.size = 22,
+    this.size = 28,
     this.contained = true,
     this.color,
     this.containerColor,
@@ -292,17 +293,17 @@ class _ExpressiveMorphPainter extends CustomPainter {
   static double _radiusForShape(int shapeIndex, double theta) {
     return switch (shapeIndex % _shapeCount) {
       // 0: Soft 4-lobe M3 clover
-      0 => 0.84 + 0.17 * math.cos(4 * theta),
+      0 => 0.82 + 0.20 * math.cos(4 * theta),
       // 1: Soft rounded squircle
       1 => math.pow(
         math.pow(math.cos(theta).abs(), 3.6) +
             math.pow(math.sin(theta).abs(), 3.6),
         -1 / 3.6,
-      ).toDouble() * 0.86,
+      ).toDouble() * 0.88,
       // 2: Soft 6-lobe M3 scalloped flower
-      2 => 0.88 + 0.12 * math.cos(6 * theta),
+      2 => 0.86 + 0.14 * math.cos(6 * theta),
       // 3: Soft rounded 3-lobe / soft diamond
-      _ => 0.85 + 0.16 * math.cos(3 * theta),
+      _ => 0.84 + 0.18 * math.cos(3 * theta),
     };
   }
 
@@ -324,8 +325,8 @@ class _ExpressiveMorphPainter extends CustomPainter {
     }
 
     final shapeRadius = containerColor != null
-        ? outerRadius * 0.64
-        : outerRadius * 0.92;
+        ? outerRadius * 0.76
+        : outerRadius * 0.94;
     final t = progress?.value ?? 0.0;
     final scaled = t * _shapeCount;
     final fromIdx = scaled.floor() % _shapeCount;
@@ -375,7 +376,7 @@ class _ExpressiveMorphPainter extends CustomPainter {
 class AgyFourDotSpinner extends StatefulWidget {
   const AgyFourDotSpinner({
     super.key,
-    this.size = 13,
+    this.size = 16,
     this.color,
     this.semanticsLabel,
   });
@@ -479,17 +480,17 @@ class _FourDotPainter extends CustomPainter {
 
   // Clockwise traversal: top-left, top-right, bottom-right, bottom-left.
   static const List<Offset> _positions = [
-    Offset(0.28, 0.28),
-    Offset(0.72, 0.28),
-    Offset(0.72, 0.72),
-    Offset(0.28, 0.72),
+    Offset(0.27, 0.27),
+    Offset(0.73, 0.27),
+    Offset(0.73, 0.73),
+    Offset(0.27, 0.73),
   ];
 
   @override
   void paint(Canvas canvas, Size size) {
     final side = math.min(size.width, size.height);
     if (side <= 0) return;
-    final radius = (side * 0.14).clamp(1.2, 3.0);
+    final radius = (side * 0.165).clamp(1.6, 3.4);
     final t = progress?.value;
     final paint = Paint()
       ..style = PaintingStyle.fill

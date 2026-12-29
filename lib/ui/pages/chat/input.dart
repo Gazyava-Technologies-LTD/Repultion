@@ -1451,13 +1451,13 @@ class ChatComposerState extends State<ChatComposer> {
           if (onlyBgTasks)
             AgyFourDotSpinner(
               key: const ValueKey('composer_bg_task_spinner'),
-              size: 14,
+              size: 18,
               color: scheme.primary,
             )
           else
             const AgyExpressiveLoadingIndicator(
               key: ValueKey('composer_working_indicator'),
-              size: 22,
+              size: 28,
               contained: true,
             ),
           const SizedBox(width: 9),

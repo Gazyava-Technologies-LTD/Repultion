@@ -578,8 +578,8 @@ class _ChatStepCardState extends State<ChatStepCard> {
                         children: [
                           if (activelyThinking)
                             ChatRunningIndicator(
-                              size: 14,
-                              strokeWidth: 2,
+                              size: 16,
+                              strokeWidth: 2.2,
                               color: scheme.primary,
                             )
                           else
@@ -2401,8 +2401,8 @@ class _ToolPillHeader extends StatelessWidget {
             children: [
               if (isLive)
                 ChatRunningIndicator(
-                  size: 15,
-                  strokeWidth: 2,
+                  size: 18,
+                  strokeWidth: 2.3,
                   color: scheme.primary,
                 )
               else
