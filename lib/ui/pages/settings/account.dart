@@ -192,10 +192,11 @@ class AccountSettings extends StatelessWidget {
             label: Row(
               children: [
                 SizedBox(
-                  width: 14,
-                  height: 14,
+                  width: 15,
+                  height: 15,
                   child: CircularProgressIndicator(
                     strokeWidth: 2,
+                    padding: EdgeInsets.zero,
                     color: scheme.primary,
                   ),
                 ),

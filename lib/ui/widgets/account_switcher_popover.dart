@@ -411,9 +411,10 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                             children: [
                               if (refreshing && !disableAnimations)
                                 SizedBox.square(
-                                  dimension: 12,
+                                  dimension: 14,
                                   child: CircularProgressIndicator(
-                                    strokeWidth: 1.8,
+                                    strokeWidth: 2,
+                                    padding: EdgeInsets.zero,
                                     color: fg,
                                   ),
                                 )
@@ -531,6 +532,7 @@ class _AccountChoices extends StatelessWidget {
                         dimension: 16,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
+                          padding: EdgeInsets.zero,
                           color: scheme.primary,
                         ),
                       ),

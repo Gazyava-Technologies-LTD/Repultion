@@ -843,10 +843,11 @@ class InspectorOverviewTab extends StatelessWidget {
                             children: [
                               if (sub.isRunning)
                                 SizedBox(
-                                  width: 13,
-                                  height: 13,
+                                  width: 15,
+                                  height: 15,
                                   child: CircularProgressIndicator(
                                     strokeWidth: 1.8,
+                                    padding: EdgeInsets.zero,
                                     color: scheme.primary,
                                   ),
                                 )
@@ -1112,10 +1113,11 @@ class InspectorOverviewTab extends StatelessWidget {
                                   children: [
                                     if (task.isRunning)
                                       SizedBox(
-                                        width: 13,
-                                        height: 13,
+                                        width: 15,
+                                        height: 15,
                                         child: CircularProgressIndicator(
                                           strokeWidth: 1.8,
+                                          padding: EdgeInsets.zero,
                                           color: scheme.primary,
                                         ),
                                       )
@@ -1223,10 +1225,11 @@ class InspectorOverviewTab extends StatelessWidget {
                                 children: [
                                   if (g.active)
                                     SizedBox(
-                                      width: 13,
-                                      height: 13,
+                                      width: 15,
+                                      height: 15,
                                       child: CircularProgressIndicator(
                                         strokeWidth: 1.8,
+                                        padding: EdgeInsets.zero,
                                         color: scheme.primary,
                                       ),
                                     )

@@ -236,10 +236,12 @@ class ConversationHeading extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     SizedBox.square(
-                      dimension: 12,
+                      dimension: 14,
                       child: CircularProgressIndicator(
                         value: contextUsage.fraction,
                         strokeWidth: 2,
+                        strokeAlign: CircularProgressIndicator.strokeAlignInside,
+                        padding: EdgeInsets.zero,
                         backgroundColor: scheme.surfaceContainerHighest,
                         color: contextUsage.fraction > 0.85
                             ? scheme.error

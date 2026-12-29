@@ -1241,7 +1241,11 @@ class _ReducedMotionSpinner extends StatelessWidget {
               color: effectiveColor,
               semanticLabel: context.tr(semanticLabel),
             )
-          : CircularProgressIndicator(strokeWidth: 1.8, color: effectiveColor),
+          : CircularProgressIndicator(
+              strokeWidth: 1.8,
+              padding: EdgeInsets.zero,
+              color: effectiveColor,
+            ),
     );
   }
 }

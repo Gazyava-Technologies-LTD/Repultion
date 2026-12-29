@@ -829,8 +829,11 @@ class _AppUpdateVersionGroup extends StatelessWidget {
                       ? (reduceMotion
                             ? const Icon(Symbols.hourglass_top_rounded, size: 16)
                             : const SizedBox.square(
-                                dimension: 14,
-                                child: CircularProgressIndicator(strokeWidth: 2),
+                                dimension: 15,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  padding: EdgeInsets.zero,
+                                ),
                               ))
                       : const Icon(Symbols.refresh_rounded, size: 16),
                   label: Text(

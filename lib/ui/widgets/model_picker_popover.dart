@@ -1052,6 +1052,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                       dimension: 16,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
+                        padding: EdgeInsets.zero,
                         color: scheme.primary,
                       ),
                     ),
@@ -1202,6 +1203,8 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
           child: CircularProgressIndicator(
             value: hasFraction ? fraction.clamp(0.0, 1.0) : 0.0,
             strokeWidth: 2,
+            strokeAlign: CircularProgressIndicator.strokeAlignInside,
+            padding: EdgeInsets.zero,
             backgroundColor: scheme.surfaceContainerHighest,
             color: ringColor,
           ),

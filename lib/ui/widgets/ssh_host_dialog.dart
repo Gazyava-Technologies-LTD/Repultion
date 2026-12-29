@@ -234,10 +234,11 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                         Row(
                           children: [
                             SizedBox(
-                              width: 14,
-                              height: 14,
+                              width: 15,
+                              height: 15,
                               child: CircularProgressIndicator(
                                 strokeWidth: 2,
+                                padding: EdgeInsets.zero,
                                 color: scheme.primary,
                               ),
                             ),
@@ -369,7 +370,10 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                       child: SizedBox(
                         width: 18,
                         height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          padding: EdgeInsets.zero,
+                        ),
                       ),
                     ),
                   )

@@ -111,6 +111,7 @@ class ComposerVoiceButton extends StatelessWidget {
                   )
                 : CircularProgressIndicator(
                     strokeWidth: 2,
+                    padding: EdgeInsets.zero,
                     color: scheme.onSecondaryContainer,
                   ),
           );
@@ -130,6 +131,7 @@ class ComposerVoiceButton extends StatelessWidget {
                   )
                 : CircularProgressIndicator(
                     strokeWidth: 2,
+                    padding: EdgeInsets.zero,
                     color: scheme.onSurfaceVariant,
                   ),
           );
@@ -390,6 +392,7 @@ class ComposerVoiceStrip extends StatelessWidget {
                       )
                     : CircularProgressIndicator(
                         strokeWidth: 2,
+                        padding: EdgeInsets.zero,
                         color: scheme.primary,
                       ),
               ),
@@ -438,6 +441,7 @@ class ComposerVoiceStrip extends StatelessWidget {
                   )
                 : CircularProgressIndicator(
                     strokeWidth: 2,
+                    padding: EdgeInsets.zero,
                     color: scheme.onSurfaceVariant,
                   ),
           ),
@@ -737,6 +741,7 @@ class ComposerVoiceModeBar extends StatelessWidget {
                                     )
                                   : CircularProgressIndicator(
                                       strokeWidth: 2,
+                                      padding: EdgeInsets.zero,
                                       color: accentColor,
                                     ),
                             )

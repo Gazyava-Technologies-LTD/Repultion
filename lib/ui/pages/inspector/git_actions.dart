@@ -204,8 +204,11 @@ class InspectorGitActions {
                           : () => generate(dialogCtx, setDialogState),
                       icon: generating
                           ? const SizedBox.square(
-                              dimension: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2),
+                              dimension: 15,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                padding: EdgeInsets.zero,
+                              ),
                             )
                           : const Icon(Symbols.auto_awesome_rounded, size: 16),
                       label: Text(dialogCtx.tr('Generate message')),
@@ -239,8 +242,11 @@ class InspectorGitActions {
                     : () => commit(dialogCtx, setDialogState),
                 child: committing
                     ? const SizedBox.square(
-                        dimension: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
+                        dimension: 15,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          padding: EdgeInsets.zero,
+                        ),
                       )
                     : Text(dialogCtx.tr('Commit')),
               ),

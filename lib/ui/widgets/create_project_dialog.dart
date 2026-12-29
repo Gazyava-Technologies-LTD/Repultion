@@ -420,10 +420,11 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                     onPressed: (!_submitting && canCreate) ? _submit : null,
                     child: _submitting
                         ? SizedBox(
-                            width: 14,
-                            height: 14,
+                            width: 15,
+                            height: 15,
                             child: CircularProgressIndicator(
                               strokeWidth: 2,
+                              padding: EdgeInsets.zero,
                               color: scheme.onPrimary,
                             ),
                           )
@@ -655,6 +656,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                         height: 15,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
+                          padding: EdgeInsets.zero,
                           color: scheme.onSurfaceVariant,
                         ),
                       )

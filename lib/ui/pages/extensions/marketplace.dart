@@ -672,6 +672,7 @@ class _MarketplaceItemCard extends StatelessWidget {
                                         )
                                       : CircularProgressIndicator(
                                           strokeWidth: 2,
+                                          padding: EdgeInsets.zero,
                                           color: scheme.onPrimary,
                                         ),
                                 )

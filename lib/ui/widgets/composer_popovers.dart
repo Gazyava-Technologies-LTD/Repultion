@@ -337,10 +337,11 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
               children: [
                 if (widget.connectingSsh)
                   SizedBox(
-                    width: 13,
-                    height: 13,
+                    width: 15,
+                    height: 15,
                     child: CircularProgressIndicator(
                       strokeWidth: 1.8,
+                      padding: EdgeInsets.zero,
                       color: scheme.primary,
                     ),
                   )

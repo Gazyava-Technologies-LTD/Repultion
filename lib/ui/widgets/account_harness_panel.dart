@@ -1399,10 +1399,11 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
               iconSize: 16,
               icon: status.isStarting
                   ? SizedBox(
-                      width: 14,
-                      height: 14,
+                      width: 15,
+                      height: 15,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
+                        padding: EdgeInsets.zero,
                         color: scheme.primary,
                       ),
                     )
@@ -1614,10 +1615,11 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                 if (slice.status == HarnessNodeRunStatus.running ||
                     slice.status == HarnessNodeRunStatus.booting)
                   SizedBox(
-                    width: 14,
-                    height: 14,
+                    width: 15,
+                    height: 15,
                     child: CircularProgressIndicator(
                       strokeWidth: 2,
+                      padding: EdgeInsets.zero,
                       color: statusColor,
                     ),
                   )

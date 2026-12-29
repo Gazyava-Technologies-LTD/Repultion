@@ -2007,7 +2007,10 @@ class _DraftBranchPickerState extends State<DraftBranchPicker> {
             padding: EdgeInsets.all(12),
             child: SizedBox.square(
               dimension: 16,
-              child: CircularProgressIndicator(strokeWidth: 2),
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                padding: EdgeInsets.zero,
+              ),
             ),
           )
         else if (_branches.isEmpty)
