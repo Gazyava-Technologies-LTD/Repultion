@@ -940,7 +940,10 @@ class InspectorFilesTab extends StatelessWidget {
                 child: SizedBox(
                   width: 16,
                   height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    padding: EdgeInsets.zero,
+                  ),
                 ),
               ),
             )
@@ -1116,7 +1119,10 @@ class InspectorFilesTab extends StatelessWidget {
       return const Center(
         child: SizedBox.square(
           dimension: 18,
-          child: CircularProgressIndicator(strokeWidth: 2),
+          child: CircularProgressIndicator(
+            strokeWidth: 2,
+            padding: EdgeInsets.zero,
+          ),
         ),
       );
     }
@@ -1592,7 +1598,12 @@ class InspectorFilesTab extends StatelessWidget {
                 ? context.tr('Hide file sidebar')
                 : context.tr('Show file sidebar'),
             visualDensity: VisualDensity.compact,
-            iconSize: 16,
+            iconSize: 17,
+            style: sidebarActive
+                ? IconButton.styleFrom(
+                    backgroundColor: scheme.surfaceContainerHigh,
+                  )
+                : null,
             onPressed: () => state.updatePanel(() {
               if (isWideLayout) {
                 state.showFilesSidebar = !state.showFilesSidebar;
@@ -1601,8 +1612,10 @@ class InspectorFilesTab extends StatelessWidget {
               }
             }),
             icon: Icon(
-              Symbols.view_sidebar_rounded,
-              color: sidebarActive ? scheme.primary : null,
+              Symbols.format_list_bulleted_rounded,
+              color: sidebarActive
+                  ? scheme.onSurface
+                  : scheme.onSurfaceVariant,
             ),
           ),
         if (ctrl.openedFileKind == FilePreviewKind.markdown ||

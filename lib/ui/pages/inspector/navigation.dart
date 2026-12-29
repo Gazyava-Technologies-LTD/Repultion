@@ -82,6 +82,7 @@ mixin InspectorSession implements OverviewHost {
   int terminalViewRevision = 0;
   final ValueNotifier<int> terminalSearchRequests = ValueNotifier(0);
   bool showReviewSidebar = true;
+  bool showReviewSidebarNarrow = false;
   bool wrapReviewLines = true;
   bool showFilesSidebar = true;
   bool showFilesSidebarNarrow = false;

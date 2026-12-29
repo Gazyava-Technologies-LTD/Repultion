@@ -131,6 +131,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   (AgyController, int, String?, String?, String?, String?)? _terminalScope;
 
   int _swarmSubTab = 0; // 0 = Account Cluster, 1 = Swarm Board
+  String? _selectedBackgroundTaskId;
 
   @override
   late final git = InspectorGitActions(
@@ -172,6 +173,9 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   @override
   void didUpdateWidget(covariant InspectorPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.focusedBackgroundTaskId != oldWidget.focusedBackgroundTaskId) {
+      _selectedBackgroundTaskId = null;
+    }
     if (widget.controller != oldWidget.controller) {
       oldWidget.controller.workspaceChanges.removeListener(_onWorkspaceChanged);
       oldWidget.controller.settingsChanges.removeListener(_syncScopes);
@@ -626,7 +630,14 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
                   ),
                   InspectorTab.backgroundTasks => InspectorBackgroundTasksTab(
                     controller: ctrl,
-                    focusedTaskId: widget.focusedBackgroundTaskId,
+                    focusedTaskId:
+                        _selectedBackgroundTaskId ??
+                        widget.focusedBackgroundTaskId,
+                    onTaskSelected: (taskId) {
+                      if (_selectedBackgroundTaskId != taskId && mounted) {
+                        setState(() => _selectedBackgroundTaskId = taskId);
+                      }
+                    },
                   ),
                   InspectorTab.sidecars => NativeSidecarsPanel(
                     controller: ctrl,
@@ -739,9 +750,26 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     final isFileOrReview =
         widget.activeTab == InspectorTab.files ||
         widget.activeTab == InspectorTab.diffs;
+    final isBackgroundTasks = widget.activeTab == InspectorTab.backgroundTasks;
+
+    BackgroundTaskItem? activeBgTask;
+    if (isBackgroundTasks) {
+      final tasks = ctrl.activeBackgroundTasks;
+      final wantedId =
+          _selectedBackgroundTaskId ?? widget.focusedBackgroundTaskId;
+      if (wantedId != null && wantedId.isNotEmpty) {
+        for (final t in tasks) {
+          if (t.id == wantedId) {
+            activeBgTask = t;
+            break;
+          }
+        }
+      }
+      activeBgTask ??= tasks.isNotEmpty ? tasks.first : null;
+    }
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 3, 5, 3),
+      padding: const EdgeInsets.fromLTRB(8, 4, 5, 4),
       child: Row(
         spacing: 4,
         children: [
@@ -780,6 +808,56 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
                         ),
                       ),
                     ],
+                  )
+                : isBackgroundTasks
+                ? Align(
+                    alignment: Alignment.centerLeft,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 320),
+                      child: Material(
+                        color: scheme.surfaceContainerHigh,
+                        borderRadius: ExpressiveShape.radius(
+                          ExpressiveShape.full,
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            spacing: 6,
+                            children: [
+                              Icon(
+                                activeBgTask?.isTimer == true
+                                    ? Symbols.timer_rounded
+                                    : (activeBgTask?.isFailed == true
+                                          ? Symbols.cancel_rounded
+                                          : Symbols.terminal_rounded),
+                                size: 15,
+                                color: activeBgTask?.isFailed == true
+                                    ? scheme.error
+                                    : scheme.onSurfaceVariant,
+                              ),
+                              Flexible(
+                                child: Text(
+                                  activeBgTask?.displayTitle ??
+                                      context.tr('Background Tasks'),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.labelMedium
+                                      ?.copyWith(
+                                        color: scheme.onSurface,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                   )
                 : Row(
                     children: [

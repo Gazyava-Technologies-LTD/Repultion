@@ -629,7 +629,7 @@ void main() {
 
         // Place focus on a focusable control inside CallbackShortcuts and trigger Ctrl+P.
         final insideFilesFocus = Focus.of(
-          tester.element(find.byIcon(Symbols.view_sidebar_rounded)),
+          tester.element(find.byIcon(Symbols.format_list_bulleted_rounded)),
         );
         insideFilesFocus.requestFocus();
         await tester.pump();

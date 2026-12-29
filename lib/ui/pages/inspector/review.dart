@@ -275,7 +275,15 @@ class InspectorReviewTab extends StatelessWidget {
     final layout = LayoutBuilder(
       builder: (context, constraints) {
         final canShowSidebar = constraints.maxWidth >= 520;
-        final showSidebar = state.showReviewSidebar && canShowSidebar;
+        final showWideSidebar = canShowSidebar && state.showReviewSidebar;
+        final showNarrowSidebar =
+            !canShowSidebar && state.showReviewSidebarNarrow;
+        final sidebarOpen = showWideSidebar || showNarrowSidebar;
+        final isDark = Theme.of(context).brightness == Brightness.dark;
+        final drawerWidth = 224.0.clamp(
+          180.0,
+          (constraints.maxWidth * 0.85).clamp(180.0, 240.0),
+        );
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -293,6 +301,7 @@ class InspectorReviewTab extends StatelessWidget {
               diffs,
               allCollapsed,
               canShowSidebar,
+              sidebarOpen,
             ),
             if (state.diffs.selectedTurnStepIndex != null)
               Padding(
@@ -316,7 +325,7 @@ class InspectorReviewTab extends StatelessWidget {
                   ),
                 ),
               )
-            else
+            else if (canShowSidebar)
               Expanded(
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -327,10 +336,80 @@ class InspectorReviewTab extends StatelessWidget {
                         reviewFiles,
                         diffs,
                         snapshotsByUri,
-                        showSidebar,
+                        showWideSidebar,
                       ),
                     ),
-                    if (showSidebar) _agentEdits(context, diffs, activeUri),
+                    if (showWideSidebar) ...[
+                      VerticalDivider(
+                        width: 1,
+                        thickness: 1,
+                        color: scheme.outlineVariant.withValues(alpha: 0.3),
+                      ),
+                      _agentEdits(
+                        context,
+                        diffs,
+                        activeUri,
+                        closeAfterSelect: false,
+                      ),
+                    ],
+                  ],
+                ),
+              )
+            else
+              Expanded(
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: _diffList(
+                        context,
+                        reviewFiles,
+                        diffs,
+                        snapshotsByUri,
+                        false,
+                      ),
+                    ),
+                    if (showNarrowSidebar) ...[
+                      Positioned.fill(
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => state.updatePanel(
+                            () => state.showReviewSidebarNarrow = false,
+                          ),
+                          child: ColoredBox(
+                            color: Colors.black.withValues(
+                              alpha: isDark ? 0.28 : 0.10,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        top: 0,
+                        bottom: 0,
+                        right: 0,
+                        width: drawerWidth,
+                        child: Material(
+                          color: scheme.surfaceContainerLow,
+                          elevation: 6,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.horizontal(
+                              left: Radius.circular(ExpressiveShape.large),
+                            ),
+                            side: BorderSide(
+                              color: scheme.outlineVariant.withValues(
+                                alpha: 0.4,
+                              ),
+                            ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: _agentEdits(
+                            context,
+                            diffs,
+                            activeUri,
+                            closeAfterSelect: true,
+                          ),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -369,6 +448,7 @@ class InspectorReviewTab extends StatelessWidget {
     List<FileDiffItem> diffs,
     bool allCollapsed,
     bool canShowSidebar,
+    bool sidebarOpen,
   ) {
     final scheme = Theme.of(context).colorScheme;
     return Padding(
@@ -448,19 +528,27 @@ class InspectorReviewTab extends StatelessWidget {
                     color: scheme.onSurfaceVariant,
                   ),
                 ),
-              if (canShowSidebar && diffs.isNotEmpty)
+              if (diffs.isNotEmpty)
                 IconButton(
-                  tooltip: state.showReviewSidebar
-                      ? context.tr('Hide Agent Edits sidebar')
-                      : context.tr('Show Agent Edits sidebar'),
-                  iconSize: 16,
-                  onPressed: () => state.updatePanel(
-                    () => state.showReviewSidebar = !state.showReviewSidebar,
-                  ),
+                  tooltip: context.tr('Toggle sidebar'),
+                  iconSize: 17,
+                  style: sidebarOpen
+                      ? IconButton.styleFrom(
+                          backgroundColor: scheme.surfaceContainerHigh,
+                        )
+                      : null,
+                  onPressed: () => state.updatePanel(() {
+                    if (canShowSidebar) {
+                      state.showReviewSidebar = !state.showReviewSidebar;
+                    } else {
+                      state.showReviewSidebarNarrow =
+                          !state.showReviewSidebarNarrow;
+                    }
+                  }),
                   icon: Icon(
-                    Symbols.view_sidebar_rounded,
-                    color: state.showReviewSidebar
-                        ? scheme.primary
+                    Symbols.format_list_bulleted_rounded,
+                    color: sidebarOpen
+                        ? scheme.onSurface
                         : scheme.onSurfaceVariant,
                   ),
                 ),
@@ -853,13 +941,14 @@ class InspectorReviewTab extends StatelessWidget {
   Widget _agentEdits(
     BuildContext context,
     List<FileDiffItem> diffs,
-    String activeUri,
-  ) {
+    String activeUri, {
+    required bool closeAfterSelect,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     return Container(
-      width: 196,
-      padding: const EdgeInsets.fromLTRB(4, 2, 12, 12),
+      width: closeAfterSelect ? null : 212,
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -887,7 +976,9 @@ class InspectorReviewTab extends StatelessWidget {
                     color: isSelected
                         ? scheme.secondaryContainer
                         : Colors.transparent,
-                    borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+                    borderRadius: ExpressiveShape.radius(
+                      ExpressiveShape.medium,
+                    ),
                     clipBehavior: Clip.antiAlias,
                     child: InkWell(
                       onTap: () {
@@ -895,6 +986,9 @@ class InspectorReviewTab extends StatelessWidget {
                           state.diffs.selectedDiffUri = d.uri;
                           state.diffs.collapsedDiffUris.remove(d.uri);
                           state.diffs.allowRetry(d.uri);
+                          if (closeAfterSelect) {
+                            state.showReviewSidebarNarrow = false;
+                          }
                         });
                         WidgetsBinding.instance.addPostFrameCallback((_) {
                           if (state.mounted) state.scrollToDiffFile(d.uri);

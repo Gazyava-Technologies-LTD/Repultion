@@ -277,9 +277,16 @@ void main() {
           () => find.text('line one').evaluate().isNotEmpty,
         );
 
+        expect(find.text('Background Task Output'), findsOneWidget);
         expect(find.text('flutter build'), findsOneWidget);
         expect(find.text('line one'), findsOneWidget);
         expect(find.text('line two'), findsOneWidget);
+        // Task list stays collapsed by default (matching Antigravity 2.0) and
+        // toggles open/closed via the Toggle sidebar button.
+        expect(find.text('Background Tasks'), findsNothing);
+        await tester.tap(find.byTooltip('Toggle sidebar'));
+        await tester.pumpAndSettle();
+
         expect(find.text('Background Tasks'), findsOneWidget);
         expect(find.text('Run build'), findsOneWidget);
         expect(find.text('Verify clippy'), findsOneWidget);
@@ -289,8 +296,29 @@ void main() {
 
         expect(find.text('cargo clippy'), findsOneWidget);
         expect(find.text('done output line'), findsOneWidget);
+        // Wide layout keeps split sidebar open until toggled shut.
+        expect(find.text('Background Tasks'), findsOneWidget);
+        await tester.tap(find.byTooltip('Toggle sidebar'));
+        await tester.pumpAndSettle();
+        expect(find.text('Background Tasks'), findsNothing);
       },
     );
+
+    test('fromStep prefers runCommand commandLine over cwd subtitle', () {
+      final step = ChatStep.fromJson(3, {
+        'type': 'CORTEX_STEP_TYPE_RUN_COMMAND',
+        'status': 'CORTEX_STEP_STATUS_DONE',
+        'runCommand': {
+          'commandLine': 'flutter analyze --no-pub',
+          'cwd': r'D:\Media\Music\Linkin Park',
+          'toolSummary': 'Run analyze',
+          'exitCode': 0,
+        },
+      });
+      final task = BackgroundTaskItem.fromStep(step);
+      expect(task.displayTitle, 'Run analyze');
+      expect(task.displayCommand, 'flutter analyze --no-pub');
+    });
 
     testWidgets(
       'Overview Background Tasks item tap opens side panel instead of AlertDialog',
