@@ -63,7 +63,7 @@ class InlineSideQuestionMentionChip extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              Icons.add_comment_outlined,
+              Symbols.add_comment_rounded,
               size: 13,
               color: scheme.primary,
             ),
@@ -472,10 +472,10 @@ class ComposerSendButton extends StatelessWidget {
         ? const ValueKey('btn_queue')
         : const ValueKey('btn_send');
     final buttonIcon = blockedQueue
-        ? Icons.schedule_send_rounded
+        ? Symbols.schedule_send_rounded
         : (generating || willQueue)
-        ? Icons.arrow_upward_rounded
-        : Icons.arrow_forward_rounded;
+        ? Symbols.arrow_upward_rounded
+        : Symbols.arrow_forward_rounded;
     final useVoiceModeSlot =
         !generating && !hasContent && showVoiceModeButton && onToggleVoiceMode != null;
 
@@ -496,7 +496,7 @@ class ComposerSendButton extends StatelessWidget {
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             visualDensity: VisualDensity.standard,
           ),
-          child: const Icon(Icons.stop_rounded, size: 18),
+          child: const Icon(Symbols.stop_rounded, size: 18),
         ),
       );
     } else if (useVoiceModeSlot) {
@@ -530,7 +530,7 @@ class ComposerSendButton extends StatelessWidget {
             visualDensity: VisualDensity.standard,
           ),
           child: voiceModeActive
-              ? const Icon(Icons.stop_rounded, size: 18)
+              ? const Icon(Symbols.stop_rounded, size: 18)
               : VoiceModeIcon(
                   color: voiceModeEnabled
                       ? activeFg
@@ -558,7 +558,7 @@ class ComposerSendButton extends StatelessWidget {
               value: false,
               child: Row(
                 children: [
-                  const Icon(Icons.schedule_send_rounded, size: 18),
+                  const Icon(Symbols.schedule_send_rounded, size: 18),
                   const SizedBox(width: 12),
                   Text(context.tr('Queue')),
                 ],
@@ -569,7 +569,7 @@ class ComposerSendButton extends StatelessWidget {
               value: true,
               child: Row(
                 children: [
-                  const Icon(Icons.send_rounded, size: 18),
+                  const Icon(Symbols.send_rounded, size: 18),
                   const SizedBox(width: 12),
                   Text(context.tr('Send immediately')),
                 ],

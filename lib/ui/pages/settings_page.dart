@@ -143,7 +143,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     child: IconButton(
                       tooltip: context.tr('Close settings (Esc)'),
                       onPressed: widget.onBackToChat,
-                      icon: const Icon(Icons.close_rounded, size: 22),
+                      icon: const Icon(Symbols.close_rounded, size: 22),
                     ),
                   ),
                 ],
@@ -301,11 +301,11 @@ class _SettingsPageState extends State<SettingsPage> {
                 onTap: () => _openInExplorer(fsPath),
                 child: Row(
                   children: [
-                    const Icon(Icons.folder_open_rounded, size: 18),
+                    const Icon(Symbols.folder_open_rounded, size: 18),
                     const SizedBox(width: 12),
                     Expanded(child: Text(context.tr(openFolderLabel()))),
                     Icon(
-                      Icons.open_in_new_rounded,
+                      Symbols.open_in_new_rounded,
                       size: 16,
                       color: scheme.onSurfaceVariant,
                     ),
@@ -316,7 +316,7 @@ class _SettingsPageState extends State<SettingsPage> {
               onTap: () => _confirmProjectDeletion(context, ctrl, proj),
               child: Row(
                 children: [
-                  Icon(Icons.delete_outline_rounded, size: 18, color: scheme.error),
+                  Icon(Symbols.delete_rounded, size: 18, color: scheme.error),
                   const SizedBox(width: 12),
                   Text(
                     context.tr('Delete Project'),

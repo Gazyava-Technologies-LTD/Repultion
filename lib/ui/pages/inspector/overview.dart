@@ -64,7 +64,7 @@ class OverviewCardHeader extends StatelessWidget {
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
             icon: Icon(
-              Icons.more_vert_rounded,
+              Symbols.more_vert_rounded,
               size: 16,
               color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
             ),
@@ -533,7 +533,7 @@ class InspectorOverviewTab extends StatelessWidget {
                           child: Row(
                             children: [
                               Icon(
-                                Icons.merge_type_rounded,
+                                Symbols.merge_type_rounded,
                                 size: 15,
                                 color: scheme.tertiary,
                               ),
@@ -652,7 +652,7 @@ class InspectorOverviewTab extends StatelessWidget {
                   child: Row(
                     children: [
                       Icon(
-                        Icons.timer_outlined,
+                        Symbols.timer_rounded,
                         size: 13,
                         color: isRunning
                             ? scheme.primary
@@ -700,7 +700,7 @@ class InspectorOverviewTab extends StatelessWidget {
                   child: Row(
                     children: [
                       Icon(
-                        Icons.token_outlined,
+                        Symbols.token_rounded,
                         size: 13,
                         color: scheme.onSurfaceVariant,
                       ),
@@ -746,7 +746,7 @@ class InspectorOverviewTab extends StatelessWidget {
       children: [
         _navRow(
           context,
-          icon: Icons.difference_outlined,
+          icon: Symbols.difference_rounded,
           label: context.tr('Review'),
           inlineDetail: (totalAdded > 0 || totalRemoved > 0 || totalsPartial)
               ? InspectorDiffTotals(
@@ -764,7 +764,7 @@ class InspectorOverviewTab extends StatelessWidget {
         ),
         _navRow(
           context,
-          icon: Icons.description_outlined,
+          icon: Symbols.description_rounded,
           label: context.tr('Files'),
           onTap: () => state.onTabChanged(InspectorTab.files),
         ),
@@ -772,7 +772,7 @@ class InspectorOverviewTab extends StatelessWidget {
           listenable: ctrl.terminalChanges,
           builder: (context, _) => _navRow(
             context,
-            icon: Icons.terminal_rounded,
+            icon: Symbols.terminal_rounded,
             label: context.tr('Terminal'),
             trailing: ctrl.terminals.isNotEmpty
                 ? _countPill(context, ctrl.terminals.length)
@@ -782,20 +782,20 @@ class InspectorOverviewTab extends StatelessWidget {
         ),
         _navRow(
           context,
-          icon: Icons.hub_outlined,
+          icon: Symbols.hub_rounded,
           label: context.tr('Swarm'),
           onTap: () => state.onTabChanged(InspectorTab.swarm),
         ),
         _navRow(
           context,
-          icon: Icons.devices_other_rounded,
+          icon: Symbols.devices_other_rounded,
           label: context.tr('Sidecars'),
           onTap: () => state.onTabChanged(InspectorTab.sidecars),
         ),
         if (state.onOpenPlugins != null)
           _navRow(
             context,
-            icon: Icons.extension_outlined,
+            icon: Symbols.extension_rounded,
             label: context.tr('Plugins'),
             onTap: () => state.onOpenPlugins!(),
           ),
@@ -852,7 +852,7 @@ class InspectorOverviewTab extends StatelessWidget {
                                 )
                               else
                                 Icon(
-                                  Icons.smart_toy_outlined,
+                                  Symbols.smart_toy_rounded,
                                   size: 14,
                                   color: ctrl.splitCascadeId == sub.cascadeId
                                       ? scheme.primary
@@ -935,7 +935,7 @@ class InspectorOverviewTab extends StatelessWidget {
                             child: Row(
                               children: [
                                 Icon(
-                                  Icons.add_comment_outlined,
+                                  Symbols.add_comment_rounded,
                                   size: 14,
                                   color: ctrl.splitCascadeId == sq.cascadeId
                                       ? scheme.primary
@@ -977,7 +977,7 @@ class InspectorOverviewTab extends StatelessWidget {
                                     child: Padding(
                                       padding: const EdgeInsets.all(3),
                                       child: Icon(
-                                        Icons.reply_rounded,
+                                        Symbols.reply_rounded,
                                         size: 13.5,
                                         color: scheme.onSurfaceVariant
                                             .withValues(alpha: 0.75),
@@ -1122,10 +1122,10 @@ class InspectorOverviewTab extends StatelessWidget {
                                     else
                                       Icon(
                                         task.isTimer
-                                            ? Icons.timer_outlined
+                                            ? Symbols.timer_rounded
                                             : (task.isFailed
-                                                  ? Icons.cancel_outlined
-                                                  : Icons.terminal_rounded),
+                                                  ? Symbols.cancel_rounded
+                                                  : Symbols.terminal_rounded),
                                         size: 14,
                                         color: task.isFailed
                                             ? scheme.error
@@ -1232,7 +1232,7 @@ class InspectorOverviewTab extends StatelessWidget {
                                     )
                                   else
                                     Icon(
-                                      Icons.check_circle_outline_rounded,
+                                      Symbols.check_circle_rounded,
                                       size: 15,
                                       color: scheme.onSurfaceVariant,
                                     ),

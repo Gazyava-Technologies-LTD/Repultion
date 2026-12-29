@@ -1,4 +1,5 @@
 import 'package:agy_client/l10n/strings.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/ui/app_shell.dart';
 import 'package:agy_client/ui/pages/chat_page.dart';
 import 'package:agy_client/ui/pages/extensions_page.dart';
@@ -415,7 +416,7 @@ void _registerSweep(Locale locale) {
             await visit('Split chat /btw', () async {
               final back = find.descendant(
                 of: find.byType(ExtensionsPage),
-                matching: find.byIcon(Icons.arrow_back_rounded),
+                matching: find.byIcon(Symbols.arrow_back_rounded),
               );
               expect(back, findsOneWidget);
               await tester.tap(back);

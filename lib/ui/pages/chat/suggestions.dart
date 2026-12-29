@@ -323,24 +323,24 @@ class SlashSuggestions extends StatelessWidget {
 /// Resolves the Antigravity 2.0 icon for a slash command, skill, workflow, or MCP prompt.
 IconData slashCommandIcon(SlashCommandItem cmd) {
   final name = cmd.displayName.toLowerCase();
-  if (name == 'btw') return Icons.add_comment_outlined;
+  if (name == 'btw') return Symbols.add_comment_rounded;
   if (name == 'goal' || name == 'schedule' || name == 'automation') {
-    return Icons.timer_outlined;
+    return Symbols.timer_rounded;
   }
-  if (name == 'browser') return Icons.language_rounded;
-  if (name == 'plan' || name == 'grill-me') return Icons.checklist_rounded;
-  if (name == 'compact') return Icons.compress_rounded;
-  if (name == 'swarm' || name == 'teamwork') return Icons.groups_outlined;
-  if (name == 'learn') return Icons.school_outlined;
-  if (name == 'boost') return Icons.rocket_launch_outlined;
-  if (name == 'run-workflow') return Icons.play_circle_outline_rounded;
-  if (name == 'generative_ui') return Icons.widgets_outlined;
-  if (name == 'agy-customizations') return Icons.tune_rounded;
-  if (name == 'antigravity-guide') return Icons.menu_book_outlined;
-  if (name == 'plugin') return Icons.extension_rounded;
-  if (name == 'theme') return Icons.palette_outlined;
-  if (cmd.category == 'mcp') return Icons.chat_bubble_outline_rounded;
-  if (cmd.category == 'workflow') return Icons.account_tree_outlined;
-  if (cmd.category == 'skill') return Icons.auto_awesome_outlined;
-  return Icons.bolt_rounded;
+  if (name == 'browser') return Symbols.language_rounded;
+  if (name == 'plan' || name == 'grill-me') return Symbols.checklist_rounded;
+  if (name == 'compact') return Symbols.compress_rounded;
+  if (name == 'swarm' || name == 'teamwork') return Symbols.groups_rounded;
+  if (name == 'learn') return Symbols.school_rounded;
+  if (name == 'boost') return Symbols.rocket_launch_rounded;
+  if (name == 'run-workflow') return Symbols.play_circle_rounded;
+  if (name == 'generative_ui') return Symbols.widgets_rounded;
+  if (name == 'agy-customizations') return Symbols.tune_rounded;
+  if (name == 'antigravity-guide') return Symbols.menu_book_rounded;
+  if (name == 'plugin') return Symbols.extension_rounded;
+  if (name == 'theme') return Symbols.palette_rounded;
+  if (cmd.category == 'mcp') return Symbols.chat_bubble_rounded;
+  if (cmd.category == 'workflow') return Symbols.account_tree_rounded;
+  if (cmd.category == 'skill') return Symbols.auto_awesome_rounded;
+  return Symbols.bolt_rounded;
 }

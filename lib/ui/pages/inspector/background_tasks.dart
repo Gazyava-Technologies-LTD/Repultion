@@ -540,7 +540,7 @@ class _InspectorBackgroundTasksTabState
                           ),
                         )
                       : Icon(
-                          Icons.stop_circle_outlined,
+                          Symbols.stop_circle_rounded,
                           color: scheme.error,
                         ),
                 ),
@@ -556,7 +556,7 @@ class _InspectorBackgroundTasksTabState
                   );
                 },
                 icon: Icon(
-                  Icons.content_copy_rounded,
+                  Symbols.content_copy_rounded,
                   color: scheme.onSurfaceVariant,
                 ),
               ),
@@ -566,7 +566,7 @@ class _InspectorBackgroundTasksTabState
                 iconSize: 16,
                 onPressed: () => unawaited(_fetchOutput(selected)),
                 icon: Icon(
-                  Icons.refresh_rounded,
+                  Symbols.refresh_rounded,
                   color: scheme.onSurfaceVariant,
                 ),
               ),
@@ -581,7 +581,7 @@ class _InspectorBackgroundTasksTabState
                     () => _showTaskListNarrow = !_showTaskListNarrow,
                   ),
                   icon: Icon(
-                    Icons.list_rounded,
+                    Symbols.list_rounded,
                     color: _showTaskListNarrow
                         ? scheme.primary
                         : scheme.onSurfaceVariant,
@@ -667,7 +667,7 @@ class _InspectorBackgroundTasksTabState
                         vertical: 6,
                       ),
                     ),
-                    icon: const Icon(Icons.arrow_downward_rounded, size: 14),
+                    icon: const Icon(Symbols.arrow_downward_rounded, size: 14),
                     label: Text(
                       context.tr('Jump to bottom'),
                       style: textTheme.labelSmall,
@@ -726,7 +726,7 @@ class _InspectorBackgroundTasksTabState
                           ),
                         )
                       : Icon(
-                          Icons.stop_circle_outlined,
+                          Symbols.stop_circle_rounded,
                           color: scheme.error,
                         ),
                 ),
@@ -764,10 +764,10 @@ class _InspectorBackgroundTasksTabState
                                     ? scheme.onSecondaryContainer
                                     : scheme.onSurfaceVariant));
                     final iconData = task.isTimer
-                        ? Icons.timer_outlined
+                        ? Symbols.timer_rounded
                         : (task.isFailed
-                              ? Icons.cancel_outlined
-                              : Icons.terminal_rounded);
+                              ? Symbols.cancel_rounded
+                              : Symbols.terminal_rounded);
 
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 2),

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:agy_client/core/cluster/worktrees.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/core/controllers/workspace.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/widgets/chat_step_card.dart';
@@ -189,7 +190,7 @@ void main() {
         expect(observed.statCalls, 1);
         observed.pendingStat.complete(stat);
         await t.pump();
-        expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
+        expect(find.byIcon(Symbols.broken_image_rounded), findsOneWidget);
         expect(find.byType(Image), findsNothing);
         expect(observed.lengthCalls, 0);
       },
@@ -290,7 +291,7 @@ void main() {
         );
         await t.pump();
         expect(find.byType(Image), findsNothing);
-        expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
+        expect(find.byIcon(Symbols.broken_image_rounded), findsOneWidget);
         await t.tap(find.byType(ChatImagePreview));
         await t.pumpAndSettle();
         expect(find.byType(Dialog), findsNothing);

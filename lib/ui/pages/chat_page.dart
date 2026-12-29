@@ -508,7 +508,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                           IconButton(
                             tooltip: context.tr('Close search (Esc)'),
                             onPressed: _closeChatSearch,
-                            icon: const Icon(Icons.close_rounded, size: 16),
+                            icon: const Icon(Symbols.close_rounded, size: 16),
                           ),
                         ],
                       ),
@@ -552,7 +552,7 @@ class _ChatPageState extends State<_ChatPageContent> {
             IconButton(
               tooltip: context.tr('Expand sidebar (Ctrl+B)'),
               onPressed: () => _page.onToggleSidebar(),
-              icon: const Icon(Icons.view_sidebar_outlined, size: 19),
+              icon: const Icon(Symbols.view_sidebar_rounded, size: 19),
             ),
           ],
         ),
@@ -578,17 +578,17 @@ class _ChatPageState extends State<_ChatPageContent> {
     );
     final tools = {
       InspectorTab.files: (
-        Icons.folder_copy_outlined,
+        Symbols.folder_copy_rounded,
         context.tr('Files & Editor'),
       ),
       InspectorTab.diffs: (
-        Icons.difference_outlined,
+        Symbols.difference_rounded,
         context.tr('Changes & Diffs'),
       ),
-      InspectorTab.terminal: (Icons.terminal_rounded, context.tr('Terminal')),
-      InspectorTab.swarm: (Icons.hub_outlined, context.tr('Swarm')),
+      InspectorTab.terminal: (Symbols.terminal_rounded, context.tr('Terminal')),
+      InspectorTab.swarm: (Symbols.hub_rounded, context.tr('Swarm')),
       InspectorTab.sidecars: (
-        Icons.devices_other_rounded,
+        Symbols.devices_other_rounded,
         context.tr('Device Hub & Compose Preview'),
       ),
     };
@@ -607,7 +607,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                 IconButton(
                   tooltip: context.tr('Expand sidebar (Ctrl+B)'),
                   onPressed: () => _page.onToggleSidebar(),
-                  icon: const Icon(Icons.view_sidebar_outlined, size: 19),
+                  icon: const Icon(Symbols.view_sidebar_rounded, size: 19),
                 ),
               Expanded(
                 child: ConversationHeading(
@@ -694,7 +694,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                   label: Text('${ctrl.activeDiffs.length}'),
                   child: _topActionPill(
                     context,
-                    icon: Icons.dashboard_outlined,
+                    icon: Symbols.dashboard_rounded,
                     tooltip: context.tr('Overview'),
                     active:
                         _page.overviewOpen ||
@@ -706,7 +706,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                 const SizedBox(width: 4),
                 _topActionPill(
                   context,
-                  icon: Icons.vertical_split_outlined,
+                  icon: Symbols.vertical_split_rounded,
                   tooltip: context.tr('Toggle inspector'),
                   active:
                       _page.inspectorOpen &&
@@ -837,7 +837,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                     const SizedBox(height: 16),
                     FilledButton.tonalIcon(
                       onPressed: ctrl.startServer,
-                      icon: const Icon(Icons.play_arrow_rounded),
+                      icon: const Icon(Symbols.play_arrow_rounded),
                       label: Text(
                         context.tr('Start language_server'),
                         textAlign: TextAlign.center,

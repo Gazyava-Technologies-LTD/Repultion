@@ -789,8 +789,8 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
                           padding: const EdgeInsets.only(top: 3),
                           child: Icon(
                             block.taskChecked!
-                                ? Icons.check_box_rounded
-                                : Icons.check_box_outline_blank_rounded,
+                                ? Symbols.check_box_rounded
+                                : Symbols.check_box_outline_blank_rounded,
                             size: 16,
                             color: block.taskChecked!
                                 ? scheme.primary
@@ -2232,7 +2232,7 @@ class _MermaidDiagramCardState extends State<_MermaidDiagramCard> {
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
             child: Row(
               children: [
-                Icon(Icons.account_tree_outlined, size: 14, color: scheme.primary),
+                Icon(Symbols.account_tree_rounded, size: 14, color: scheme.primary),
                 const SizedBox(width: 6),
                 Text(
                   'mermaid',
@@ -2764,7 +2764,7 @@ class _MarkdownImageCard extends StatelessWidget {
       padding: const EdgeInsets.all(14),
       child: Row(
         children: [
-          Icon(Icons.broken_image_outlined, size: 18, color: scheme.onSurfaceVariant),
+          Icon(Symbols.broken_image_rounded, size: 18, color: scheme.onSurfaceVariant),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -2856,7 +2856,7 @@ class _QuietCopyButtonState extends State<_QuietCopyButton> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              _copied ? Icons.check_rounded : Icons.copy_rounded,
+              _copied ? Symbols.check_rounded : Symbols.content_copy_rounded,
               size: 14,
               color: _copied ? scheme.primary : scheme.onSurfaceVariant,
             ),

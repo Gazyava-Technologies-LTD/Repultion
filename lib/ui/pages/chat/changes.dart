@@ -111,7 +111,7 @@ class TurnFilesChangedCard extends StatelessWidget {
                             duration: duration,
                             curve: ExpressiveMotion.emphasizedDecelerate,
                             child: Icon(
-                              Icons.keyboard_arrow_right_rounded,
+                              Symbols.keyboard_arrow_right_rounded,
                               size: 16,
                               color: scheme.onSurfaceVariant,
                             ),
@@ -139,7 +139,7 @@ class TurnFilesChangedCard extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(
-                            Icons.difference_outlined,
+                            Symbols.difference_rounded,
                             size: 13,
                             color: scheme.onSurfaceVariant,
                           ),

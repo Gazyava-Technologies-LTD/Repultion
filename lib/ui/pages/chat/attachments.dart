@@ -4,6 +4,7 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:path/path.dart' as p;
 
 import '../../../l10n/strings.dart';
@@ -331,7 +332,7 @@ class ComposerAttachments extends StatelessWidget {
                             child: Container(
                               color: scheme.surfaceContainerHigh,
                               child: Icon(
-                                Icons.broken_image_outlined,
+                                Symbols.broken_image_rounded,
                                 size: 18,
                                 color: scheme.onSurfaceVariant,
                               ),
@@ -372,7 +373,7 @@ class ComposerAttachments extends StatelessWidget {
                                       errorBuilder: (_, _, _) => Container(
                                         color: scheme.surfaceContainerHigh,
                                         child: Icon(
-                                          Icons.broken_image_outlined,
+                                          Symbols.broken_image_rounded,
                                           size: 18,
                                           color: scheme.onSurfaceVariant,
                                         ),
@@ -440,7 +441,7 @@ class ComposerAttachments extends StatelessWidget {
                     child: Padding(
                       padding: const EdgeInsets.all(4),
                       child: Icon(
-                        Icons.close_rounded,
+                        Symbols.close_rounded,
                         size: 12,
                         color: scheme.onSurface,
                       ),

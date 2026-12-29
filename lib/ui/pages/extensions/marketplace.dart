@@ -88,7 +88,7 @@ Widget buildMarketplaceTab(
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Icon(Icons.sort_rounded, size: 16),
+                            const Icon(Symbols.sort_rounded, size: 16),
                             const SizedBox(width: 5),
                             Text(switch (sortOrder) {
                               'MARKETPLACE_SORT_NEWEST' => context.tr('Newest'),
@@ -103,7 +103,7 @@ Widget buildMarketplaceTab(
                 ),
                 OutlinedButton.icon(
                   onPressed: loading ? null : () => reload(),
-                  icon: const Icon(Icons.refresh_rounded, size: 16),
+                  icon: const Icon(Symbols.refresh_rounded, size: 16),
                   label: Text(context.tr('Reload')),
                 ),
               ],
@@ -144,7 +144,7 @@ Widget buildMarketplaceTab(
             ? Center(
                 child: MediaQuery.disableAnimationsOf(context)
                     ? Icon(
-                        Icons.hourglass_top_rounded,
+                        Symbols.hourglass_top_rounded,
                         size: 24,
                         color: scheme.primary,
                         semanticLabel: context.tr('Loading Marketplace'),
@@ -172,7 +172,7 @@ Widget buildMarketplaceTab(
                             padding: const EdgeInsets.only(bottom: 12),
                             child: ExpressiveNotice(
                               color: scheme.error,
-                              icon: Icons.error_outline_rounded,
+                              icon: Symbols.error_rounded,
                               text: context.tr('Failed to load Marketplace: {0}', [error]),
                               action: TextButton(
                                 onPressed: () => reload(),
@@ -186,7 +186,7 @@ Widget buildMarketplaceTab(
                             selectedShelfId.isEmpty) ...[
                           ExtensionsSectionHeader(
                             context.tr('Featured'),
-                            icon: Icons.star_outline_rounded,
+                            icon: Symbols.star_rounded,
                           ),
                           SingleChildScrollView(
                             scrollDirection: Axis.horizontal,
@@ -665,7 +665,7 @@ class _MarketplaceItemCard extends StatelessWidget {
                                   dimension: 14,
                                   child: MediaQuery.disableAnimationsOf(context)
                                       ? Icon(
-                                          Icons.hourglass_top_rounded,
+                                          Symbols.hourglass_top_rounded,
                                           size: 14,
                                           color: scheme.onPrimary,
                                           semanticLabel: context.tr('Adding plugin'),
@@ -675,7 +675,7 @@ class _MarketplaceItemCard extends StatelessWidget {
                                           color: scheme.onPrimary,
                                         ),
                                 )
-                              : const Icon(Icons.add_rounded, size: 15),
+                              : const Icon(Symbols.add_rounded, size: 15),
                           label: Text(installing ? context.tr('Adding…') : context.tr('Add')),
                         ),
                       )
@@ -683,7 +683,7 @@ class _MarketplaceItemCard extends StatelessWidget {
                       OutlinedButton.icon(
                         onPressed: () =>
                             onManagePlugin(installed.pluginKey.encode()),
-                        icon: const Icon(Icons.tune_rounded, size: 15),
+                        icon: const Icon(Symbols.tune_rounded, size: 15),
                         label: Text(context.tr('Installed · Manage')),
                       ),
                       if (update != null)

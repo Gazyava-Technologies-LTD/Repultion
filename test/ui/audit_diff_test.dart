@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:agy_client/core/agy_ffi.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/widgets/code_syntax.dart';
@@ -422,7 +423,7 @@ void main() {
     await mouse.moveTo(tester.getCenter(remText));
     await tester.pump();
     final remRow = find.ancestor(of: remText, matching: find.byType(Row)).first;
-    await tester.tap(find.descendant(of: remRow, matching: find.byIcon(Icons.add_rounded)));
+    await tester.tap(find.descendant(of: remRow, matching: find.byIcon(Symbols.add_rounded)));
     await tester.pump();
 
     await tester.enterText(find.byType(TextField), 'why removed?');
@@ -440,7 +441,7 @@ void main() {
     await mouse.moveTo(tester.getCenter(addText));
     await tester.pump();
     final addRow = find.ancestor(of: addText, matching: find.byType(Row)).first;
-    await tester.tap(find.descendant(of: addRow, matching: find.byIcon(Icons.add_rounded)));
+    await tester.tap(find.descendant(of: addRow, matching: find.byIcon(Symbols.add_rounded)));
     await tester.pump();
 
     await tester.enterText(find.byType(TextField), 'check added');
@@ -699,7 +700,7 @@ void main() {
     await tester.pump();
     final remRow = find.ancestor(of: remText, matching: find.byType(Row)).first;
     await tester.tap(
-      find.descendant(of: remRow, matching: find.byIcon(Icons.add_rounded)),
+      find.descendant(of: remRow, matching: find.byIcon(Symbols.add_rounded)),
     );
     await tester.pump();
 

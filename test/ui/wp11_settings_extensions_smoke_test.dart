@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:agy_client/core/models.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/ui/pages/extensions_page.dart';
 import 'package:agy_client/ui/pages/settings_page.dart';
 import 'package:agy_client/ui/theme.dart';
@@ -150,7 +151,7 @@ void main() {
     await _pumpPage(tester, size: const Size(1340, 860), scale: 1);
     final search = find.widgetWithText(TextField, 'Search settings');
     final input = find.descendant(of: search, matching: find.byType(EditableText));
-    final icon = find.byIcon(Icons.search_rounded);
+    final icon = find.byIcon(Symbols.search_rounded);
     final hint = find.text('Search settings');
     expect(tester.getSize(search).height, inInclusiveRange(32, 36));
     final navRow = find.ancestor(of: find.text('Application'), matching: find.byType(InkWell)).first;

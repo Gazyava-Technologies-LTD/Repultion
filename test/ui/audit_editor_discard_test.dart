@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:agy_client/core/agy_controller.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/services/git_process.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
@@ -221,7 +222,7 @@ void main() {
       expect(file.readAsStringSync(), 'unsaved disk change');
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
-      final undo = find.widgetWithIcon(IconButton, Icons.undo_rounded);
+      final undo = find.widgetWithIcon(IconButton, Symbols.undo_rounded);
       await waitFor(
         tester,
         () => tester.widget<IconButton>(undo).onPressed != null,

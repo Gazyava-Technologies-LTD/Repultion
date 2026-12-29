@@ -93,27 +93,27 @@ Widget buildCustomizationsList(
     children: [
       _CustomizationExpressiveSection(
         title: context.tr('Skills'),
-        icon: Icons.auto_fix_high_rounded,
+        icon: Symbols.auto_fix_high_rounded,
         items: ctrl.skills,
       ),
       _CustomizationExpressiveSection(
         title: context.tr('Rules'),
-        icon: Icons.rule_rounded,
+        icon: Symbols.rule_rounded,
         items: ctrl.rules,
       ),
       _CustomizationExpressiveSection(
         title: context.tr('Hooks (hooks.json)'),
-        icon: Icons.webhook_rounded,
+        icon: Symbols.webhook_rounded,
         items: snapshot.data?.hooks ?? const [],
       ),
       _CustomizationExpressiveSection(
         title: context.tr('Custom Subagents'),
-        icon: Icons.groups_outlined,
+        icon: Symbols.groups_rounded,
         items: snapshot.data?.subagents ?? const [],
       ),
       _CustomizationExpressiveSection(
         title: context.tr('Workflows'),
-        icon: Icons.account_tree_outlined,
+        icon: Symbols.account_tree_rounded,
         items: ctrl.workflows,
       ),
     ],

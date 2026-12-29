@@ -57,7 +57,7 @@ class ShellBanner extends StatelessWidget {
           child: _showsBackendInstall(ctrl)
               ? _ShellMessageBanner(
                   color: scheme.primary,
-                  icon: Icons.downloading_rounded,
+                  icon: Symbols.downloading_rounded,
                   message: context.tr(ctrl.backendInstallStage),
                   title: context.tr('Backend update'),
                   progress: SizedBox(
@@ -71,7 +71,7 @@ class ShellBanner extends StatelessWidget {
               : error != null
               ? _ShellMessageBanner(
                   color: scheme.error,
-                  icon: Icons.error_outline_rounded,
+                  icon: Symbols.error_rounded,
                   message: context.tr(error),
                   title: context.tr('Error details'),
                   onDismiss: ctrl.clearError,
@@ -80,7 +80,7 @@ class ShellBanner extends StatelessWidget {
               ? _ShellMessageBanner(
                   key: const ValueKey('shell_app_update_error_banner'),
                   color: scheme.error,
-                  icon: Icons.error_outline_rounded,
+                  icon: Symbols.error_rounded,
                   message: context.tr(appUpdateState.errorMessage!),
                   title: context.tr('App update error'),
                   extraAction: openSettings != null
@@ -100,7 +100,7 @@ class ShellBanner extends StatelessWidget {
                   padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
                   child: ExpressiveNotice(
                     color: scheme.primary,
-                    icon: Icons.system_update_rounded,
+                    icon: Symbols.system_update_rounded,
                     text: context.tr('Repultion v{0} is available', [appUpdateLatest]),
                     action: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -118,7 +118,7 @@ class ShellBanner extends StatelessWidget {
                           ),
                           tooltip: context.tr('Dismiss'),
                           onPressed: ctrl.appUpdater.dismissBanner,
-                          icon: const Icon(Icons.close_rounded, size: 18),
+                          icon: const Icon(Symbols.close_rounded, size: 18),
                         ),
                       ],
                     ),
@@ -129,7 +129,7 @@ class ShellBanner extends StatelessWidget {
                   padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
                   child: ExpressiveNotice(
                     color: scheme.secondary,
-                    icon: Icons.system_update_alt_rounded,
+                    icon: Symbols.system_update_alt_rounded,
                     text: ctrl.backendUpdateStatus.latestVersion.isNotEmpty
                         ? (ctrl.backendUpdateStatus.currentVersion.isNotEmpty
                               ? context.tr('Backend update available: {0} → {1}', [ctrl.backendUpdateStatus.currentVersion, ctrl.backendUpdateStatus.latestVersion])
@@ -271,7 +271,7 @@ class ShellNoticeToast extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Icon(
-                  Icons.notifications_none_rounded,
+                  Symbols.notifications_none_rounded,
                   size: 16,
                   color: scheme.primary,
                 ),
@@ -295,7 +295,7 @@ class ShellNoticeToast extends StatelessWidget {
                   constraints: const BoxConstraints(),
                   onPressed: ctrl.clearInAppNotice,
                   icon: Icon(
-                    Icons.close_rounded,
+                    Symbols.close_rounded,
                     size: 15,
                     color: scheme.onSurfaceVariant,
                   ),

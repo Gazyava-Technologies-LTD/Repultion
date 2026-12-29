@@ -179,7 +179,7 @@ class ConversationHeading extends StatelessWidget {
                       ),
                       const SizedBox(width: 5),
                       Icon(
-                        Icons.terminal_rounded,
+                        Symbols.terminal_rounded,
                         size: 12,
                         color: scheme.primary,
                       ),
@@ -208,7 +208,7 @@ class ConversationHeading extends StatelessWidget {
           Tooltip(
             message: context.tr('Cloud conversation'),
             child: Icon(
-              Icons.cloud_outlined,
+              Symbols.cloud_rounded,
               size: 15,
               color: scheme.onSurfaceVariant,
             ),
@@ -352,7 +352,7 @@ class _TaskStopwatchPillState extends State<TaskStopwatchPill> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.timer_outlined, size: 12, color: fg),
+                Icon(Symbols.timer_rounded, size: 12, color: fg),
                 const SizedBox(width: 4),
                 Text(
                   formatted,

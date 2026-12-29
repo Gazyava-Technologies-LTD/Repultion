@@ -46,7 +46,7 @@ class McpSignInPrompts extends StatelessWidget {
                       child: Row(
                         children: [
                           Icon(
-                            Icons.vpn_key_outlined,
+                            Symbols.vpn_key_rounded,
                             size: 16,
                             color: scheme.primary,
                           ),

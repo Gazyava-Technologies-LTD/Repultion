@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:path/path.dart' as p;
 
 import '../../../l10n/strings.dart';
@@ -615,7 +616,7 @@ List<MentionCandidate> _scanOpenedFileSymbols(String? uri, String content) {
           label: symName,
           subtitle: '$baseName:${li + 1}',
           insertText: '$mentionPath#L${li + 1} $symName',
-          icon: Icons.data_object_rounded,
+          icon: Symbols.data_object_rounded,
         ),
       );
     }
@@ -720,7 +721,7 @@ List<MentionCandidate> matchingMentions(
       insertText: termSnippet.isNotEmpty
           ? _formatTerminalFence(termSnippet)
           : '@terminal',
-      icon: Icons.terminal_rounded,
+      icon: Symbols.terminal_rounded,
     ),
   );
   final vcs = ctrl.vcsState;
@@ -735,7 +736,7 @@ List<MentionCandidate> matchingMentions(
       insertText: vcs.currentRef.isNotEmpty
           ? '@git (${vcs.currentRef}: ${[...vcs.stagedChanges, ...vcs.workingChanges].map((c) => c.path).take(15).join(', ')})'
           : '@git',
-      icon: Icons.account_tree_rounded,
+      icon: Symbols.account_tree_rounded,
     ),
   );
   items.add(
@@ -744,7 +745,7 @@ List<MentionCandidate> matchingMentions(
       label: 'symbol',
       subtitle: translate(ctrl.settings.uiLanguage, 'Symbols in open file'),
       insertText: '@symbol:',
-      icon: Icons.data_object_rounded,
+      icon: Symbols.data_object_rounded,
     ),
   );
   items.addAll(symbolItems.take(12));
@@ -761,8 +762,8 @@ List<MentionCandidate> matchingMentions(
         subtitle: fsPath,
         insertText: formatMentionPath(fsPath),
         icon: entry.isDirectory
-            ? Icons.folder_outlined
-            : Icons.description_outlined,
+            ? Symbols.folder_rounded
+            : Symbols.description_rounded,
         filePath: fsPath,
         isDirectory: entry.isDirectory,
       ),
@@ -778,7 +779,7 @@ List<MentionCandidate> matchingMentions(
         label: isPosixFileUri(raw) ? p.posix.basename(fsPath) : p.basename(fsPath),
         subtitle: fsPath,
         insertText: formatMentionPath(fsPath),
-        icon: Icons.description_outlined,
+        icon: Symbols.description_rounded,
         filePath: fsPath,
       ),
     );
@@ -793,7 +794,7 @@ List<MentionCandidate> matchingMentions(
           label: diff.displayName,
           subtitle: fsPath,
           insertText: formatMentionPath(fsPath),
-          icon: Icons.edit_note_rounded,
+          icon: Symbols.edit_note_rounded,
           filePath: fsPath,
         ),
       );
@@ -808,7 +809,7 @@ List<MentionCandidate> matchingMentions(
         label: conv.title,
         subtitle: conv.workspaceName,
         insertText: '@[${conv.title}](conversation://${conv.cascadeId})',
-        icon: Icons.chat_bubble_outline_rounded,
+        icon: Symbols.chat_bubble_rounded,
       ),
     );
   }
@@ -820,7 +821,7 @@ List<MentionCandidate> matchingMentions(
         label: r.name,
         subtitle: r.description,
         insertText: '@${r.name}',
-        icon: Icons.gavel_rounded,
+        icon: Symbols.gavel_rounded,
       ),
     );
   }
@@ -831,7 +832,7 @@ List<MentionCandidate> matchingMentions(
         label: s.name,
         subtitle: s.description,
         insertText: '@${s.name}',
-        icon: Icons.auto_awesome_outlined,
+        icon: Symbols.auto_awesome_rounded,
       ),
     );
   }
@@ -844,7 +845,7 @@ List<MentionCandidate> matchingMentions(
         label: srv.name,
         subtitle: translate(ctrl.settings.uiLanguage, '{0} tools', [srv.tools.length]),
         insertText: '@mcp:${srv.name}',
-        icon: Icons.extension_outlined,
+        icon: Symbols.extension_rounded,
       ),
     );
   }

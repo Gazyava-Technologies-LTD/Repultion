@@ -206,13 +206,13 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                   child: Center(
                     child: locked
                         ? Icon(
-                            Icons.lock_outline_rounded,
+                            Symbols.lock_rounded,
                             size: 15,
                             color: scheme.onSurfaceVariant,
                           )
                         : (sel == null
                               ? Icon(
-                                  Icons.auto_awesome_rounded,
+                                  Symbols.auto_awesome_rounded,
                                   size: 16,
                                   color: scheme.primary,
                                 )
@@ -234,7 +234,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                   children: [
                     if (bestOfNActive) ...[
                       Icon(
-                        Icons.compare_arrows_rounded,
+                        Symbols.compare_arrows_rounded,
                         size: 16,
                         color: scheme.primary,
                       ),
@@ -248,7 +248,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                       const SizedBox(width: 7),
                     ] else ...[
                       Icon(
-                        Icons.auto_awesome_rounded,
+                        Symbols.auto_awesome_rounded,
                         size: 15,
                         color: scheme.primary,
                       ),
@@ -290,10 +290,10 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                     const SizedBox(width: 2),
                     Icon(
                       locked
-                          ? Icons.lock_outline_rounded
+                          ? Symbols.lock_rounded
                           : (_portalCtrl.isShowing
-                                ? Icons.keyboard_arrow_up_rounded
-                                : Icons.keyboard_arrow_down_rounded),
+                                ? Symbols.keyboard_arrow_up_rounded
+                                : Symbols.keyboard_arrow_down_rounded),
                       size: locked ? 14 : 16,
                       color: scheme.onSurfaceVariant,
                     ),
@@ -508,7 +508,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                       tooltip: context.tr('Refresh models & quota'),
                       onPressed: widget.onRefreshQuota,
                       iconSize: 16,
-                      icon: const Icon(Icons.refresh_rounded),
+                      icon: const Icon(Symbols.refresh_rounded),
                     ),
                 ],
               ),
@@ -627,7 +627,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
             child: Row(
               children: [
                 Icon(
-                  Icons.compare_arrows_rounded,
+                  Symbols.compare_arrows_rounded,
                   size: 15,
                   color: enabled
                       ? scheme.onSecondaryContainer
@@ -656,8 +656,8 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                 ),
                 Icon(
                   enabled
-                      ? Icons.check_circle_rounded
-                      : Icons.radio_button_unchecked_rounded,
+                      ? Symbols.check_circle_rounded
+                      : Symbols.radio_button_unchecked_rounded,
                   size: 16,
                   color: enabled ? scheme.primary : scheme.onSurfaceVariant,
                 ),
@@ -901,7 +901,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                           ),
                           if (isSelectedFamily) ...[
                             Icon(
-                              Icons.check_rounded,
+                              Symbols.check_rounded,
                               size: 16,
                               color: scheme.onSecondaryContainer,
                             ),
@@ -915,7 +915,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                                   : ExpressiveMotion.durationFast,
                               curve: ExpressiveMotion.emphasizedDecelerate,
                               child: Icon(
-                                Icons.chevron_right_rounded,
+                                Symbols.chevron_right_rounded,
                                 size: 15,
                                 color: isSelectedFamily
                                     ? scheme.onSecondaryContainer
@@ -1034,7 +1034,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                   if (onBack != null)
                     IconButton(
                       onPressed: onBack,
-                      icon: const Icon(Icons.arrow_back_rounded),
+                      icon: const Icon(Symbols.arrow_back_rounded),
                       tooltip: context.tr('Back to models'),
                     ),
                   Expanded(
@@ -1270,7 +1270,7 @@ class _ModelUsageTrigger extends StatelessWidget {
               child: Row(
                 children: [
                   Icon(
-                    Icons.speed_rounded,
+                    Symbols.speed_rounded,
                     size: 15,
                     color: open
                         ? scheme.onSecondaryContainer
@@ -1290,8 +1290,8 @@ class _ModelUsageTrigger extends StatelessWidget {
                   ),
                   Icon(
                     opensLeft
-                        ? Icons.chevron_left_rounded
-                        : Icons.chevron_right_rounded,
+                        ? Symbols.chevron_left_rounded
+                        : Symbols.chevron_right_rounded,
                     size: 16,
                     color: open
                         ? scheme.onSecondaryContainer
@@ -1358,7 +1358,7 @@ class _ModelFamilyLabel extends StatelessWidget {
           Tooltip(
             message: group.description,
             child: Icon(
-              Icons.info_outline_rounded,
+              Symbols.info_rounded,
               size: 12.5,
               color: secondary,
             ),
@@ -1401,13 +1401,13 @@ class ModelProviderGlyph extends StatelessWidget {
     }
     if (lower.contains('orchestrator')) {
       return Icon(
-        Icons.hub_outlined,
+        Symbols.hub_rounded,
         size: size * 0.96,
         color: Theme.of(context).colorScheme.onSurfaceVariant,
       );
     }
     return Icon(
-      Icons.auto_awesome_rounded,
+      Symbols.auto_awesome_rounded,
       size: size,
       color: Theme.of(context).colorScheme.primary,
     );

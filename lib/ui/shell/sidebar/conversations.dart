@@ -46,7 +46,7 @@ class SidebarConversations extends StatelessWidget {
                 shell.updateShell(() => shell.section = ShellSection.chat);
                 ctrl.startNewDraft(preserveDraft: true);
               },
-              icon: const Icon(Icons.add_rounded),
+              icon: const Icon(Symbols.add_rounded),
             ),
           ],
         ),

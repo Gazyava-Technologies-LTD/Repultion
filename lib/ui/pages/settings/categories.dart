@@ -240,7 +240,7 @@ Widget buildModelsPage(BuildContext context, AgyController ctrl) {
                       ),
                     ),
                     if (selected?.familyName == g.familyName)
-                      Icon(Icons.check_rounded, size: 17, color: scheme.primary),
+                      Icon(Symbols.check_rounded, size: 17, color: scheme.primary),
                   ],
                 ),
               ),
@@ -251,7 +251,7 @@ Widget buildModelsPage(BuildContext context, AgyController ctrl) {
         trailing: FilledButton.tonalIcon(
           key: const ValueKey('add_custom_model_button'),
           onPressed: () => _showCustomModelDialog(context, ctrl),
-          icon: const Icon(Icons.add_rounded, size: 16),
+          icon: const Icon(Symbols.add_rounded, size: 16),
           label: Text(context.tr('Add custom model')),
         ),
       ),
@@ -264,7 +264,7 @@ Widget buildModelsPage(BuildContext context, AgyController ctrl) {
           child: Row(
             children: [
               Icon(
-                Icons.warning_amber_rounded,
+                Symbols.warning_rounded,
                 size: 18,
                 color: scheme.error,
               ),
@@ -338,14 +338,14 @@ Widget buildModelsPage(BuildContext context, AgyController ctrl) {
                         ctrl,
                         existing: cm,
                       ),
-                      icon: const Icon(Icons.edit_outlined, size: 16),
+                      icon: const Icon(Symbols.edit_rounded, size: 16),
                     ),
                     IconButton(
                       tooltip: context.tr('Remove custom model'),
                       visualDensity: VisualDensity.compact,
                       onPressed: () => ctrl.removeCustomModel(cm.label),
                       icon: Icon(
-                        Icons.delete_outline_rounded,
+                        Symbols.delete_rounded,
                         size: 16,
                         color: scheme.error,
                       ),
@@ -546,7 +546,7 @@ Widget buildEnvironmentPage(BuildContext context, AgyController ctrl) {
         context.tr('Language Server Logs ({0})', [ctrl.logs.length]),
         action: FilledButton.tonalIcon(
           onPressed: () => exportSupportLogs(context, ctrl),
-          icon: const Icon(Icons.download_rounded, size: 16),
+          icon: const Icon(Symbols.download_rounded, size: 16),
           label: Text(context.tr('Download Logs for Support'), textAlign: TextAlign.center),
         ),
       ),

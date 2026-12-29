@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart'
     show GestureBinding, PointerScrollEvent, PointerSignalEvent;
 import 'package:flutter/rendering.dart' show ScrollDirection, SelectedContent;
 import 'package:flutter/services.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/strings.dart';
@@ -869,19 +870,19 @@ class _TerminalSearchBar extends StatelessWidget {
               tooltip: context.tr('Previous match'),
               visualDensity: VisualDensity.compact,
               onPressed: matchCount == 0 ? null : onPrevious,
-              icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 18),
+              icon: const Icon(Symbols.keyboard_arrow_up_rounded, size: 18),
             ),
             IconButton(
               tooltip: context.tr('Next match'),
               visualDensity: VisualDensity.compact,
               onPressed: matchCount == 0 ? null : onNext,
-              icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+              icon: const Icon(Symbols.keyboard_arrow_down_rounded, size: 18),
             ),
             IconButton(
               tooltip: context.tr('Close'),
               visualDensity: VisualDensity.compact,
               onPressed: onClose,
-              icon: const Icon(Icons.close_rounded, size: 16),
+              icon: const Icon(Symbols.close_rounded, size: 16),
             ),
           ],
         ),

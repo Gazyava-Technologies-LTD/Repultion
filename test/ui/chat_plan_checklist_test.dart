@@ -1,4 +1,5 @@
 import 'package:agy_client/core/models.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/ui/pages/chat/timeline_index.dart';
 import 'package:agy_client/ui/pages/chat_page.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
@@ -537,7 +538,7 @@ void main() {
       );
       await tester.pump();
       expect(find.textContaining('Analyzing code'), findsOneWidget);
-      expect(find.byIcon(Icons.keyboard_arrow_right_rounded), findsNothing);
+      expect(find.byIcon(Symbols.keyboard_arrow_right_rounded), findsNothing);
 
       final withTool = [
         ...focusOnly,
@@ -561,7 +562,7 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.byIcon(Icons.keyboard_arrow_right_rounded), findsOneWidget);
+      expect(find.byIcon(Symbols.keyboard_arrow_right_rounded), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );

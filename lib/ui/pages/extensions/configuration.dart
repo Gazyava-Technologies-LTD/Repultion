@@ -88,8 +88,8 @@ Widget buildMcpVariablesSection(
                                         }),
                                   icon: Icon(
                                     revealed
-                                        ? Icons.visibility_off_outlined
-                                        : Icons.visibility_outlined,
+                                        ? Symbols.visibility_off_rounded
+                                        : Symbols.visibility_rounded,
                                     size: 18,
                                   ),
                                 ),
@@ -116,7 +116,7 @@ Widget buildMcpVariablesSection(
                   onPressed: controlsDisabled
                       ? null
                       : () => saveVariables(plugin, srv),
-                  icon: const Icon(Icons.save_rounded, size: 15),
+                  icon: const Icon(Symbols.save_rounded, size: 15),
                   label: Text(context.tr('Save & Restart MCP')),
                 ),
               ),

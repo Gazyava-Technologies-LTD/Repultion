@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:material_symbols_icons/symbols.dart';
 
 import '../../../l10n/strings.dart';
 import '../code/metrics.dart';
@@ -316,7 +317,7 @@ class _DiffLineRowState extends State<DiffLineRow> {
                                       borderRadius: BorderRadius.circular(4),
                                     ),
                                     child: Icon(
-                                      Icons.add_rounded,
+                                      Symbols.add_rounded,
                                       size: 12,
                                       color: onPrimaryColor,
                                     ),
@@ -426,7 +427,7 @@ class DiffLineComment extends StatelessWidget {
             visualDensity: VisualDensity.compact,
             iconSize: 15,
             onPressed: onCancel,
-            icon: const Icon(Icons.close_rounded),
+            icon: const Icon(Symbols.close_rounded),
           ),
         ],
       ),

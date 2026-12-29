@@ -55,7 +55,7 @@ Widget _buildMcpRow(
         Row(
           children: [
             Icon(
-              Icons.hub_outlined,
+              Symbols.hub_rounded,
               size: 18,
               color: srv.error.isEmpty ? scheme.onSurfaceVariant : scheme.error,
             ),
@@ -189,7 +189,7 @@ Widget _buildMcpRow(
                 IconButton(
                   tooltip: context.tr('Open {0}', [owner.effectiveDisplayName]),
                   onPressed: () => openPlugin(owner.pluginKey.encode()),
-                  icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                  icon: const Icon(Symbols.open_in_new_rounded, size: 16),
                 ),
               ],
             ] else
@@ -252,7 +252,7 @@ Widget buildMcpList(
     return Center(
       child: MediaQuery.disableAnimationsOf(context)
           ? Icon(
-              Icons.hourglass_top_rounded,
+              Symbols.hourglass_top_rounded,
               size: 24,
               color: scheme.primary,
               semanticLabel: context.tr('Loading MCP servers'),
@@ -281,7 +281,7 @@ Widget buildMcpList(
     onPressed: !ctrl.serverStatus.isRunning || ctrl.isReloadingAllMcpServers
         ? null
         : () => unawaited(ctrl.reloadMcpServers()),
-    icon: const Icon(Icons.restart_alt_rounded, size: 16),
+    icon: const Icon(Symbols.restart_alt_rounded, size: 16),
     label: Text(context.tr('Restart all MCP')),
   );
 
@@ -291,7 +291,7 @@ Widget buildMcpList(
       if (showSplitSections) ...[
         ExtensionsSectionHeader(
           context.tr('User MCP Servers'),
-          icon: Icons.hub_outlined,
+          icon: Symbols.hub_rounded,
           trailing: restartAllButton,
         ),
         ExpressiveGroup(
@@ -310,7 +310,7 @@ Widget buildMcpList(
         ),
         ExtensionsSectionHeader(
           context.tr('Plugin MCP Servers'),
-          icon: Icons.extension_outlined,
+          icon: Symbols.extension_rounded,
         ),
         ExpressiveGroup(
           outerCorner: 8,
@@ -329,7 +329,7 @@ Widget buildMcpList(
       ] else ...[
         ExtensionsSectionHeader(
           context.tr('MCP Servers'),
-          icon: Icons.hub_outlined,
+          icon: Symbols.hub_rounded,
           trailing: restartAllButton,
         ),
         ExpressiveGroup(

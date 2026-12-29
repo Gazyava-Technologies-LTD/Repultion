@@ -476,7 +476,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
           value: 'copy_path',
           child: Row(
             children: [
-              Icon(Icons.copy_rounded, size: 15),
+              Icon(Symbols.content_copy_rounded, size: 15),
               SizedBox(width: 8),
               Text(context.tr('Copy Path')),
             ],
@@ -486,7 +486,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
           value: 'reveal',
           child: Row(
             children: [
-              Icon(Icons.open_in_new_rounded, size: 15),
+              Icon(Symbols.open_in_new_rounded, size: 15),
               SizedBox(width: 8),
               Text(context.tr('Reveal in Explorer')),
             ],
@@ -706,8 +706,8 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
           child: Row(
             spacing: 4,
             children: [
-              subPill(0, Icons.memory_rounded, context.tr('Account Cluster')),
-              subPill(1, Icons.hub_outlined, context.tr('Swarm Board')),
+              subPill(0, Symbols.memory_rounded, context.tr('Account Cluster')),
+              subPill(1, Symbols.hub_rounded, context.tr('Swarm Board')),
             ],
           ),
         ),
@@ -723,17 +723,17 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   Widget _buildHeader(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
     final (tabIcon, tabLabel) = switch (widget.activeTab) {
-      InspectorTab.overview => (Icons.dashboard_outlined, context.tr('Overview')),
-      InspectorTab.swarm => (Icons.hub_outlined, context.tr('Cluster & Swarm')),
-      InspectorTab.files => (Icons.folder_outlined, context.tr('Files')),
-      InspectorTab.diffs => (Icons.difference_outlined, context.tr('Review')),
-      InspectorTab.git => (Icons.commit_rounded, 'Git'),
-      InspectorTab.terminal => (Icons.terminal_rounded, context.tr('Terminal')),
+      InspectorTab.overview => (Symbols.dashboard_rounded, context.tr('Overview')),
+      InspectorTab.swarm => (Symbols.hub_rounded, context.tr('Cluster & Swarm')),
+      InspectorTab.files => (Symbols.folder_rounded, context.tr('Files')),
+      InspectorTab.diffs => (Symbols.difference_rounded, context.tr('Review')),
+      InspectorTab.git => (Symbols.commit_rounded, 'Git'),
+      InspectorTab.terminal => (Symbols.terminal_rounded, context.tr('Terminal')),
       InspectorTab.backgroundTasks => (
-        Icons.terminal_rounded,
+        Symbols.terminal_rounded,
         context.tr('Background Task Output'),
       ),
-      InspectorTab.sidecars => (Icons.devices_other_rounded, context.tr('Sidecars')),
+      InspectorTab.sidecars => (Symbols.devices_other_rounded, context.tr('Sidecars')),
     };
 
     final isFileOrReview =
@@ -755,7 +755,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
                           listenable: ctrl.workspaceChanges,
                           builder: (context, _) => _headerTabPill(
                             context,
-                            icon: Icons.folder_outlined,
+                            icon: Symbols.folder_rounded,
                             filePath: ctrl.openedFileUri,
                             label: ctrl.openedFileUri != null
                                 ? p.basename(fileUriToPath(ctrl.openedFileUri!))
@@ -770,7 +770,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
                       Flexible(
                         child: _headerTabPill(
                           context,
-                          icon: Icons.difference_outlined,
+                          icon: Symbols.difference_rounded,
                           label: context.tr('Review'),
                           selected: widget.activeTab == InspectorTab.diffs,
                           onTap: () {
@@ -806,8 +806,8 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
               onPressed: widget.onToggleExpandWidth,
               icon: Icon(
                 widget.isExpandedWidth
-                    ? Icons.close_fullscreen_rounded
-                    : Icons.open_in_full_rounded,
+                    ? Symbols.close_fullscreen_rounded
+                    : Symbols.open_in_full_rounded,
                 size: 18,
                 color: scheme.onSurfaceVariant,
               ),
@@ -817,7 +817,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
             visualDensity: VisualDensity.compact,
             onPressed: _closeInspector,
             icon: Icon(
-              Icons.close_rounded,
+              Symbols.close_rounded,
               size: 18,
               color: scheme.onSurfaceVariant,
             ),

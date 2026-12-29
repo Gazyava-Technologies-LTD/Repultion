@@ -40,8 +40,8 @@ Widget buildQueuedMessage(
             children: [
               Icon(
                 error != null
-                    ? Icons.error_outline
-                    : Icons.schedule_send_rounded,
+                    ? Symbols.error_rounded
+                    : Symbols.schedule_send_rounded,
                 size: 14,
                 color: error != null ? scheme.onErrorContainer : scheme.primary,
               ),
@@ -85,7 +85,7 @@ Widget buildQueuedMessage(
                           visualDensity: VisualDensity.compact,
                           color: detailColor,
                           tooltip: context.tr('Retry sending'),
-                          icon: const Icon(Icons.refresh_rounded, size: 16),
+                          icon: const Icon(Symbols.refresh_rounded, size: 16),
                           onPressed: () => ctrl.retryQueuedMessage(message),
                         ),
                       if (!message.sending && !message.editing) ...[
@@ -94,14 +94,14 @@ Widget buildQueuedMessage(
                             visualDensity: VisualDensity.compact,
                             color: scheme.primary,
                             tooltip: context.tr('Send now'),
-                            icon: const Icon(Icons.send_rounded, size: 16),
+                            icon: const Icon(Symbols.send_rounded, size: 16),
                             onPressed: () => ctrl.sendQueuedMessageNow(message),
                           ),
                         IconButton(
                           visualDensity: VisualDensity.compact,
                           color: detailColor,
                           tooltip: context.tr('Edit queued message'),
-                          icon: const Icon(Icons.edit_outlined, size: 16),
+                          icon: const Icon(Symbols.edit_rounded, size: 16),
                           onPressed: () =>
                               editQueuedMessageDialog(context, ctrl, message),
                         ),
@@ -109,7 +109,7 @@ Widget buildQueuedMessage(
                           visualDensity: VisualDensity.compact,
                           color: detailColor,
                           tooltip: context.tr('Cancel queued message'),
-                          icon: const Icon(Icons.close_rounded, size: 16),
+                          icon: const Icon(Symbols.close_rounded, size: 16),
                           onPressed: () => ctrl.dismissQueuedMessage(message),
                         ),
                       ],

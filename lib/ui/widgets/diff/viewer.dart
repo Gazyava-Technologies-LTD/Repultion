@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:material_symbols_icons/symbols.dart';
 
 import '../../../l10n/strings.dart';
 import '../../theme.dart' show kCodeFontFamily;
@@ -147,8 +148,8 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
               if (widget.onToggleCollapse != null) ...[
                 Icon(
                   widget.collapsed
-                      ? Icons.keyboard_arrow_right_rounded
-                      : Icons.keyboard_arrow_down_rounded,
+                      ? Symbols.keyboard_arrow_right_rounded
+                      : Symbols.keyboard_arrow_down_rounded,
                   size: 16,
                   color: scheme.onSurfaceVariant,
                 ),
@@ -221,7 +222,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                     child: Padding(
                       padding: const EdgeInsets.all(4),
                       child: Icon(
-                        Icons.content_copy_rounded,
+                        Symbols.content_copy_rounded,
                         size: 13,
                         color: scheme.onSurfaceVariant,
                       ),
@@ -239,7 +240,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                     child: Padding(
                       padding: const EdgeInsets.all(4),
                       child: Icon(
-                        Icons.open_in_new_rounded,
+                        Symbols.open_in_new_rounded,
                         size: 13,
                         color: scheme.onSurfaceVariant,
                       ),
@@ -276,7 +277,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      Icons.unfold_more_rounded,
+                      Symbols.unfold_more_rounded,
                       size: 13,
                       color: scheme.onSurfaceVariant,
                     ),
@@ -476,7 +477,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                   visualDensity: VisualDensity.compact,
                   iconSize: 15,
                   onPressed: () => setState(() => commentTarget = null),
-                  icon: const Icon(Icons.close_rounded),
+                  icon: const Icon(Symbols.close_rounded),
                 ),
               ],
             ),

@@ -193,7 +193,7 @@ void main() {
 
       expect(find.byType(AgyFourDotSpinner), findsOneWidget);
       expect(find.byTooltip('Generating response'), findsOneWidget);
-      expect(find.byIcon(Icons.terminal_rounded), findsNothing);
+      expect(find.byIcon(Symbols.terminal_rounded), findsNothing);
     });
 
     testWidgets('renders terminal icon for backgroundTask when idle', (
@@ -221,7 +221,7 @@ void main() {
       await tester.pumpWidget(_wrap(_tile(ctrl, item)));
       await tester.pump();
 
-      expect(find.byIcon(Icons.terminal_rounded), findsOneWidget);
+      expect(find.byIcon(Symbols.terminal_rounded), findsOneWidget);
       expect(find.byTooltip('Background task running'), findsOneWidget);
       expect(find.byType(AgyFourDotSpinner), findsNothing);
     });
@@ -255,14 +255,14 @@ void main() {
 
       // Idle without draft shows shortAgeLabel.
       expect(find.text('5m'), findsOneWidget);
-      expect(find.byIcon(Icons.drive_file_rename_outline_outlined), findsNothing);
+      expect(find.byIcon(Symbols.drive_file_rename_outline_rounded), findsNothing);
 
       // Typing draft text shows pencil icon and triggers a single presence notify.
       ctrl.setDraftText('draft-1', 'hello');
       await tester.pump();
       expect(presenceNotifies, 1);
       expect(
-        find.byIcon(Icons.drive_file_rename_outline_outlined),
+        find.byIcon(Symbols.drive_file_rename_outline_rounded),
         findsOneWidget,
       );
       expect(find.byTooltip('Has unsent draft'), findsOneWidget);
@@ -277,7 +277,7 @@ void main() {
       ctrl.clearDraft('draft-1');
       await tester.pump();
       expect(presenceNotifies, 2);
-      expect(find.byIcon(Icons.drive_file_rename_outline_outlined), findsNothing);
+      expect(find.byIcon(Symbols.drive_file_rename_outline_rounded), findsNothing);
       expect(find.text('5m'), findsOneWidget);
     });
 
@@ -306,7 +306,7 @@ void main() {
       await tester.pump();
 
       expect(find.byTooltip('Waiting for input'), findsOneWidget);
-      expect(find.byIcon(Icons.more_vert_rounded), findsNothing);
+      expect(find.byIcon(Symbols.more_vert_rounded), findsNothing);
 
       // Hovering replaces the indicator with the more_vert menu button.
       final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
@@ -316,7 +316,7 @@ void main() {
       await gesture.moveTo(tester.getCenter(find.text('Waiting chat')));
       await tester.pump();
 
-      expect(find.byIcon(Icons.more_vert_rounded), findsOneWidget);
+      expect(find.byIcon(Symbols.more_vert_rounded), findsOneWidget);
       expect(find.byTooltip('Waiting for input'), findsNothing);
     });
 

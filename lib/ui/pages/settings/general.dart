@@ -88,7 +88,7 @@ class GeneralSettings extends StatelessWidget {
           final cards = [
             _layoutOptionCard(
               context,
-              icon: Icons.work_outline_rounded,
+              icon: Symbols.work_outline_rounded,
               title: context.tr('Knowledge Work'),
               description: context.tr('Simplified interface for research, writing, and everyday tasks.'),
               selected: settings.interfaceLayout == 'knowledge',
@@ -98,7 +98,7 @@ class GeneralSettings extends StatelessWidget {
             ),
             _layoutOptionCard(
               context,
-              icon: Icons.construction_outlined,
+              icon: Symbols.construction_rounded,
               title: context.tr('Software Engineering'),
               description: context.tr('Full interface for coding, developer tools, and managing agents.'),
               selected: settings.interfaceLayout != 'knowledge',
@@ -319,8 +319,8 @@ class GeneralSettings extends StatelessWidget {
                           ScaleTransition(scale: animation, child: child),
                       child: Icon(
                         selected
-                            ? Icons.check_circle_rounded
-                            : Icons.circle_outlined,
+                            ? Symbols.check_circle_rounded
+                            : Symbols.circle_rounded,
                         key: ValueKey(selected),
                         color: selected ? scheme.primary : scheme.outline,
                         size: 20,
@@ -404,7 +404,7 @@ class GeneralSettings extends StatelessWidget {
               ),
               const SizedBox(width: 6),
               Icon(
-                Icons.keyboard_arrow_down_rounded,
+                Symbols.keyboard_arrow_down_rounded,
                 size: 16,
                 color: foreground,
               ),
@@ -473,7 +473,7 @@ class GeneralSettings extends StatelessWidget {
             label: settingLabel(context, title, subtitle),
             action: TextButton.icon(
               onPressed: promptAdd,
-              icon: const Icon(Icons.add_rounded, size: 16),
+              icon: const Icon(Symbols.add_rounded, size: 16),
               label: Text(context.tr('Add')),
             ),
           ),
@@ -597,7 +597,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Icon(Icons.error_outline_rounded, size: 16, color: scheme.error),
+          Icon(Symbols.error_rounded, size: 16, color: scheme.error),
           const SizedBox(width: 8),
           Expanded(
             child: Tooltip(
@@ -616,7 +616,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
             visualDensity: VisualDensity.compact,
             onPressed: ctrl.dismissVoiceError,
             icon: Icon(
-              Icons.close_rounded,
+              Symbols.close_rounded,
               size: 16,
               color: scheme.onSurfaceVariant,
             ),
@@ -681,7 +681,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
             tooltip: context.tr('Refresh microphones'),
             visualDensity: VisualDensity.compact,
             onPressed: () => unawaited(ctrl.refreshVoiceStatus()),
-            icon: const Icon(Icons.refresh_rounded, size: 18),
+            icon: const Icon(Symbols.refresh_rounded, size: 18),
           ),
         ],
       ),
@@ -807,7 +807,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
                 visualDensity: VisualDensity.compact,
                 onPressed: () => ctrl.previewVoicePreset(current),
                 icon: Icon(
-                  Icons.volume_up_outlined,
+                  Symbols.volume_up_rounded,
                   size: 18,
                   color: scheme.primary,
                 ),
@@ -881,7 +881,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
               ),
               const SizedBox(width: 6),
               Icon(
-                Icons.keyboard_arrow_down_rounded,
+                Symbols.keyboard_arrow_down_rounded,
                 size: 16,
                 color: scheme.onSurface,
               ),

@@ -307,7 +307,7 @@ Widget choiceGroup(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             if (active) ...[
-              const Icon(Icons.check_rounded, size: 16),
+              const Icon(Symbols.check_rounded, size: 16),
               const SizedBox(width: 4),
             ],
             Flexible(child: Text(label, textAlign: TextAlign.center)),

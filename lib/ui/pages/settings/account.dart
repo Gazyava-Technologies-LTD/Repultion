@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:material_symbols_icons/symbols.dart';
 
 import '../../../l10n/strings.dart';
 import '../../../core/agy_controller.dart';
@@ -41,7 +42,7 @@ class AccountSettings extends StatelessWidget {
               child: Row(
                 children: [
                   Icon(
-                    Icons.person_add_outlined,
+                    Symbols.person_add_rounded,
                     size: 19,
                     color: scheme.primary,
                   ),
@@ -56,7 +57,7 @@ class AccountSettings extends StatelessWidget {
                     ),
                   ),
                   Icon(
-                    Icons.chevron_right_rounded,
+                    Symbols.chevron_right_rounded,
                     size: 18,
                     color: scheme.onSurfaceVariant,
                   ),
@@ -160,7 +161,7 @@ class AccountSettings extends StatelessWidget {
                         ctrl.refreshModels();
                       }
                     : null,
-                icon: const Icon(Icons.refresh_rounded, size: 18),
+                icon: const Icon(Symbols.refresh_rounded, size: 18),
               ),
               FilledButton.tonal(
                 onPressed: ctrl.serverStatus.isRunning && !ctrl.isLoggingOut
@@ -374,7 +375,7 @@ class AccountSettings extends StatelessWidget {
                   },
                 ),
                 icon: Icon(
-                  Icons.delete_outline_rounded,
+                  Symbols.delete_rounded,
                   size: 17,
                   color: scheme.onSurfaceVariant,
                 ),
@@ -401,7 +402,7 @@ class AccountSettings extends StatelessWidget {
             radius: 15,
             backgroundColor: scheme.surfaceContainerHighest,
             child: Icon(
-              Icons.person_off_outlined,
+              Symbols.person_off_rounded,
               size: 16,
               color: scheme.onSurfaceVariant,
             ),
@@ -449,7 +450,7 @@ class AccountSettings extends StatelessWidget {
               },
             ),
             icon: Icon(
-              Icons.delete_outline_rounded,
+              Symbols.delete_rounded,
               size: 17,
               color: scheme.onSurfaceVariant,
             ),

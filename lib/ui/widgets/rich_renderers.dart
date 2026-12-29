@@ -752,7 +752,7 @@ class _NativeLatexMathViewState extends State<NativeLatexMathView> {
                   ),
                   color: _copied ? scheme.primary : scheme.onSurfaceVariant,
                   icon: Icon(
-                    _copied ? Icons.check_rounded : Icons.copy_rounded,
+                    _copied ? Symbols.check_rounded : Symbols.content_copy_rounded,
                   ),
                 ),
               ],

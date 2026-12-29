@@ -347,7 +347,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                   visualDensity: VisualDensity.compact,
                   iconSize: 18,
                   icon: Icon(
-                    Icons.close_rounded,
+                    Symbols.close_rounded,
                     color: scheme.onSurfaceVariant,
                   ),
                 ),
@@ -384,7 +384,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Icon(
-                      Icons.error_outline_rounded,
+                      Symbols.error_rounded,
                       size: 16,
                       color: scheme.onErrorContainer,
                     ),
@@ -519,7 +519,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
           children: [
             segment(
               selected: _target == _CreateProjectTarget.local,
-              icon: Icons.desktop_windows_outlined,
+              icon: Symbols.desktop_windows_rounded,
               label: context.tr('This Computer'),
               onTap: () => setState(() {
                 _target = _CreateProjectTarget.local;
@@ -528,7 +528,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
             ),
             segment(
               selected: _target == _CreateProjectTarget.ssh,
-              icon: Icons.terminal_rounded,
+              icon: Symbols.terminal_rounded,
               label: 'SSH',
               onTap: () => setState(() {
                 _target = _CreateProjectTarget.ssh;
@@ -537,7 +537,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
             ),
             segment(
               selected: _target == _CreateProjectTarget.remote,
-              icon: Icons.cloud_outlined,
+              icon: Symbols.cloud_rounded,
               label: context.tr('Remote'),
               onTap: () => setState(() {
                 _target = _CreateProjectTarget.remote;
@@ -588,7 +588,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                   child: Row(
                     children: [
                       Icon(
-                        Icons.folder_outlined,
+                        Symbols.folder_rounded,
                         size: 16,
                         color: scheme.primary,
                       ),
@@ -624,7 +624,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                         visualDensity: VisualDensity.compact,
                         iconSize: 16,
                         icon: Icon(
-                          Icons.close_rounded,
+                          Symbols.close_rounded,
                           color: scheme.onSurfaceVariant,
                         ),
                       ),
@@ -660,7 +660,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                       )
                     else
                       Icon(
-                        Icons.add_rounded,
+                        Symbols.add_rounded,
                         size: 18,
                         color: scheme.onSurface,
                       ),
@@ -722,7 +722,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
           child: Row(
             children: [
               Icon(
-                Icons.terminal_rounded,
+                Symbols.terminal_rounded,
                 size: 16,
                 color: activeRemote != null
                     ? scheme.primary
@@ -798,7 +798,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
           decoration: agyFieldDecoration(
             context,
             hintText: '/home/user/my-project',
-          ).copyWith(prefixIcon: const Icon(Icons.folder_outlined, size: 16)),
+          ).copyWith(prefixIcon: const Icon(Symbols.folder_rounded, size: 16)),
         ),
         const SizedBox(height: 12),
         Text(
@@ -871,8 +871,8 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
           children: [
             Icon(
               isUnavailable
-                  ? Icons.cloud_off_outlined
-                  : Icons.cloud_done_outlined,
+                  ? Symbols.cloud_off_rounded
+                  : Symbols.cloud_done_rounded,
               size: 15,
               color: isUnavailable ? scheme.error : scheme.onSurfaceVariant,
             ),

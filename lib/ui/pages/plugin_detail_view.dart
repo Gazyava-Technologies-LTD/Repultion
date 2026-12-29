@@ -740,7 +740,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
                     const CircularProgressIndicator()
                   else ...[
                     Icon(
-                      Icons.extension_off_outlined,
+                      Symbols.extension_off_rounded,
                       size: 40,
                       color: scheme.onSurfaceVariant,
                     ),
@@ -767,7 +767,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
                             widget.controller.refreshPlugins();
                             _loadExtras(force: true);
                           },
-                          icon: const Icon(Icons.refresh_rounded, size: 16),
+                          icon: const Icon(Symbols.refresh_rounded, size: 16),
                           label: Text(context.tr('Refresh')),
                         ),
                         OutlinedButton(
@@ -793,7 +793,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
         children: [
           TextButton.icon(
             onPressed: widget.onBack,
-            icon: const Icon(Icons.arrow_back_rounded, size: 17),
+            icon: const Icon(Symbols.arrow_back_rounded, size: 17),
             label: Text(context.tr('Plugins')),
           ),
           const SizedBox(width: 8),
@@ -812,7 +812,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
               widget.controller.refreshPlugins();
               _loadExtras(force: true);
             },
-            icon: const Icon(Icons.refresh_rounded, size: 18),
+            icon: const Icon(Symbols.refresh_rounded, size: 18),
           ),
         ],
       ),
@@ -853,7 +853,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
                 const SizedBox(height: 16),
                 SectionTitle(
                   context.tr('Suggested Prompts'),
-                  icon: Icons.auto_awesome_outlined,
+                  icon: Symbols.auto_awesome_rounded,
                 ),
                 const SizedBox(height: 6),
                 buildSuggestedPrompts(
@@ -868,7 +868,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
                 const SizedBox(height: 16),
                 SectionTitle(
                   context.tr('Connected Accounts'),
-                  icon: Icons.account_circle_outlined,
+                  icon: Symbols.account_circle_rounded,
                 ),
                 const SizedBox(height: 6),
                 buildAuthSection(
@@ -885,7 +885,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
                 const SizedBox(height: 16),
                 SectionTitle(
                   context.tr('MCP Configuration'),
-                  icon: Icons.settings_input_component_outlined,
+                  icon: Symbols.settings_input_component_rounded,
                 ),
                 const SizedBox(height: 6),
                 buildMcpVariablesSection(
@@ -905,7 +905,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
                 const SizedBox(height: 16),
                 SectionTitle(
                   context.tr('Skills ({0})', [plugin.skills.length]),
-                  icon: Icons.auto_fix_high_rounded,
+                  icon: Symbols.auto_fix_high_rounded,
                 ),
                 const SizedBox(height: 6),
                 buildSkillsSection(
@@ -918,7 +918,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
                 const SizedBox(height: 16),
                 SectionTitle(
                   context.tr('MCP Servers ({0})', [plugin.mcpServers.length]),
-                  icon: Icons.hub_outlined,
+                  icon: Symbols.hub_rounded,
                 ),
                 const SizedBox(height: 6),
                 buildMcpServersSection(context, ctrl, plugin),
@@ -927,7 +927,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
                 const SizedBox(height: 16),
                 SectionTitle(
                   context.tr('Agents ({0})', [plugin.agents.length]),
-                  icon: Icons.groups_outlined,
+                  icon: Symbols.groups_rounded,
                 ),
                 const SizedBox(height: 6),
                 buildAgentsSection(context, plugin),
@@ -936,7 +936,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
                 const SizedBox(height: 16),
                 SectionTitle(
                   context.tr('Rules ({0})', [plugin.rules.length]),
-                  icon: Icons.rule_rounded,
+                  icon: Symbols.rule_rounded,
                 ),
                 const SizedBox(height: 6),
                 buildRulesSection(
@@ -947,7 +947,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
               ],
               if (plugin.hasHooks) ...[
                 const SizedBox(height: 16),
-                SectionTitle(context.tr('Hooks'), icon: Icons.webhook_rounded),
+                SectionTitle(context.tr('Hooks'), icon: Symbols.webhook_rounded),
                 const SizedBox(height: 6),
                 buildHooksSection(
                   context,
@@ -961,7 +961,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
                 const SizedBox(height: 16),
                 SectionTitle(
                   context.tr('UI Panels & Sidecars'),
-                  icon: Icons.space_dashboard_outlined,
+                  icon: Symbols.space_dashboard_rounded,
                 ),
                 const SizedBox(height: 6),
                 buildSidecarsSection(
@@ -977,7 +977,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
                 const SizedBox(height: 16),
                 SectionTitle(
                   context.tr('Themes ({0})', [plugin.themes.length]),
-                  icon: Icons.palette_outlined,
+                  icon: Symbols.palette_rounded,
                 ),
                 const SizedBox(height: 6),
                 buildThemesSection(context, ctrl, plugin),
@@ -986,7 +986,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
                 const SizedBox(height: 16),
                 SectionTitle(
                   context.tr('Permissions ({0})', [permissionGrants.length]),
-                  icon: Icons.shield_outlined,
+                  icon: Symbols.shield_rounded,
                 ),
                 const SizedBox(height: 6),
                 buildPermissionsSection(
@@ -998,7 +998,7 @@ class _PluginDetailViewState extends State<PluginDetailView> {
               ],
               if (plugin.readme.trim().isNotEmpty) ...[
                 const SizedBox(height: 16),
-                SectionTitle('README', icon: Icons.menu_book_outlined),
+                SectionTitle('README', icon: Symbols.menu_book_rounded),
                 const SizedBox(height: 6),
                 ExpressiveCard(
                   corner: 10,

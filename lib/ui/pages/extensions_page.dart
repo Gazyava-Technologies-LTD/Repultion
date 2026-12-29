@@ -245,7 +245,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
               IconButton(
                 tooltip: context.tr('Expand sidebar (Ctrl+B)'),
                 onPressed: widget.onToggleSidebar,
-                icon: const Icon(Icons.view_sidebar_outlined, size: 19),
+                icon: const Icon(Symbols.view_sidebar_rounded, size: 19),
               ),
               const SizedBox(width: 4),
             ],
@@ -253,12 +253,12 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
               IconButton(
                 tooltip: context.tr('Chat'),
                 onPressed: widget.onBackToChat,
-                icon: const Icon(Icons.arrow_back_rounded),
+                icon: const Icon(Symbols.arrow_back_rounded),
               )
             else
               TextButton.icon(
                 onPressed: widget.onBackToChat,
-                icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                icon: const Icon(Symbols.arrow_back_rounded, size: 18),
                 label: Text(context.tr('Chat')),
               ),
             const SizedBox(width: 12),
@@ -299,12 +299,12 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                   return IconButton(
                     tooltip: context.tr('Refresh'),
                     onPressed: refresh,
-                    icon: const Icon(Icons.refresh_rounded),
+                    icon: const Icon(Symbols.refresh_rounded),
                   );
                 }
                 return TextButton.icon(
                   onPressed: refresh,
-                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  icon: const Icon(Symbols.refresh_rounded, size: 18),
                   label: Text(context.tr('Refresh')),
                 );
               },

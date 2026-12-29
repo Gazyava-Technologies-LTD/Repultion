@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:agy_client/core/models.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/account_switcher_popover.dart';
 import 'package:agy_client/ui/widgets/popover_motion.dart';
@@ -177,7 +178,7 @@ Finder _textIn(Finder parent, String text) =>
 
 Finder _check(AccountProfile account) => find.descendant(
   of: _row(account),
-  matching: find.byIcon(Icons.check_rounded),
+  matching: find.byIcon(Symbols.check_rounded),
 );
 
 Finder _quotaTooltip(AccountProfile account, String period) => find.descendant(
@@ -636,7 +637,7 @@ void main() {
         expect(
           find.descendant(
             of: refreshBtn,
-            matching: find.byIcon(Icons.refresh_rounded),
+            matching: find.byIcon(Symbols.refresh_rounded),
           ),
           findsOneWidget,
         );

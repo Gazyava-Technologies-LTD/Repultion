@@ -26,7 +26,7 @@ Widget buildPluginsList(
     return Center(
       child: MediaQuery.disableAnimationsOf(context)
           ? Icon(
-              Icons.hourglass_top_rounded,
+              Symbols.hourglass_top_rounded,
               size: 24,
               color: scheme.primary,
               semanticLabel: context.tr('Loading plugins'),
@@ -50,7 +50,7 @@ Widget buildPluginsList(
             const SizedBox(height: 10),
             FilledButton.tonalIcon(
               onPressed: browseMarketplace,
-              icon: const Icon(Icons.storefront_outlined, size: 16),
+              icon: const Icon(Symbols.storefront_rounded, size: 16),
               label: Text(context.tr('Browse Marketplace')),
             ),
           ],
@@ -82,7 +82,7 @@ Widget buildPluginsList(
           if (ctrl.pluginUpdates.isNotEmpty) ...[
             ExpressiveNotice(
               color: scheme.primary,
-              icon: Icons.system_update_alt_rounded,
+              icon: Symbols.system_update_alt_rounded,
               text:
                   context.tr(ctrl.pluginUpdates.length == 1 ? '{0} plugin update available' : '{0} plugin updates available', [ctrl.pluginUpdates.length]),
               action: Wrap(
@@ -136,7 +136,7 @@ Widget buildPluginsList(
           const SizedBox(height: 6),
           ExtensionsSectionHeader(
             context.tr('Installed Plugins'),
-            icon: Icons.extension_rounded,
+            icon: Symbols.extension_rounded,
           ),
           if (filtered.isEmpty)
             ExpressiveCard(

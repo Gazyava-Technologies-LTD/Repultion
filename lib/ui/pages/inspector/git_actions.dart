@@ -4,6 +4,7 @@ import 'dart:io' show FileSystemException;
 
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:path/path.dart' as p;
 
 import '../../../l10n/strings.dart';
@@ -206,7 +207,7 @@ class InspectorGitActions {
                               dimension: 14,
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
-                          : const Icon(Icons.auto_awesome_outlined, size: 16),
+                          : const Icon(Symbols.auto_awesome_rounded, size: 16),
                       label: Text(dialogCtx.tr('Generate message')),
                     ),
                   ),

@@ -61,7 +61,7 @@ class ScrollToLatestButton extends StatelessWidget {
             minimumSize: const Size(36, 36),
             maximumSize: const Size(36, 36),
           ),
-          child: const Icon(Icons.arrow_downward_rounded, size: 18),
+          child: const Icon(Symbols.arrow_downward_rounded, size: 18),
         ),
       ),
     );

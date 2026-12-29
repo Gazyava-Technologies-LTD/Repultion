@@ -94,7 +94,7 @@ class ComposerVoiceButton extends StatelessWidget {
           tooltip = context.tr('Stop recording and transcribe (Esc to cancel)');
           backgroundColor = scheme.errorContainer;
           foregroundColor = scheme.onErrorContainer;
-          icon = const Icon(Icons.stop_rounded, size: 18);
+          icon = const Icon(Symbols.stop_rounded, size: 18);
         } else if (isTranscribingHere) {
           onPressed = () => controller.cancelVoiceInput();
           tooltip = context.tr('Transcribing… (click or Esc to cancel)');
@@ -105,7 +105,7 @@ class ComposerVoiceButton extends StatelessWidget {
             height: 15,
             child: reduceMotion
                 ? Icon(
-                    Icons.hourglass_top_rounded,
+                    Symbols.hourglass_top_rounded,
                     size: 15,
                     color: scheme.onSecondaryContainer,
                   )
@@ -124,7 +124,7 @@ class ComposerVoiceButton extends StatelessWidget {
             height: 15,
             child: reduceMotion
                 ? Icon(
-                    Icons.hourglass_top_rounded,
+                    Symbols.hourglass_top_rounded,
                     size: 15,
                     color: scheme.onSurfaceVariant,
                   )
@@ -138,7 +138,7 @@ class ComposerVoiceButton extends StatelessWidget {
           tooltip = context.tr('Voice input is active in another pane');
           backgroundColor = Colors.transparent;
           foregroundColor = scheme.onSurface.withValues(alpha: 0.38);
-          icon = const Icon(Icons.mic_off_outlined, size: 18);
+          icon = const Icon(Symbols.mic_off_rounded, size: 18);
         } else {
           onPressed = enabled
               ? () => controller.toggleVoiceInput(
@@ -151,7 +151,7 @@ class ComposerVoiceButton extends StatelessWidget {
           foregroundColor = enabled
               ? scheme.onSurfaceVariant
               : scheme.onSurface.withValues(alpha: 0.38);
-          icon = const Icon(Icons.mic_none_rounded, size: 18);
+          icon = const Icon(Symbols.mic_none_rounded, size: 18);
         }
 
         return MergeSemantics(
@@ -384,7 +384,7 @@ class ComposerVoiceStrip extends StatelessWidget {
                 height: 14,
                 child: reduceMotion
                     ? Icon(
-                        Icons.graphic_eq_rounded,
+                        Symbols.graphic_eq_rounded,
                         size: 14,
                         color: scheme.primary,
                       )
@@ -432,7 +432,7 @@ class ComposerVoiceStrip extends StatelessWidget {
             height: 14,
             child: reduceMotion
                 ? Icon(
-                    Icons.hourglass_top_rounded,
+                    Symbols.hourglass_top_rounded,
                     size: 14,
                     color: scheme.onSurfaceVariant,
                   )
@@ -465,7 +465,7 @@ class ComposerVoiceStrip extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Icon(Icons.error_outline_rounded, size: 16, color: scheme.error),
+          Icon(Symbols.error_rounded, size: 16, color: scheme.error),
           const SizedBox(width: 8),
           Expanded(
             child: Tooltip(
@@ -486,7 +486,7 @@ class ComposerVoiceStrip extends StatelessWidget {
             constraints: const BoxConstraints(),
             onPressed: controller.dismissVoiceError,
             icon: Icon(
-              Icons.close_rounded,
+              Symbols.close_rounded,
               size: 14,
               color: scheme.onSurfaceVariant,
             ),
@@ -731,7 +731,7 @@ class ComposerVoiceModeBar extends StatelessWidget {
                               height: 14,
                               child: reduceMotion
                                   ? Icon(
-                                      Icons.graphic_eq_rounded,
+                                      Symbols.graphic_eq_rounded,
                                       size: 14,
                                       color: accentColor,
                                     )
@@ -843,8 +843,8 @@ class ComposerVoiceModeBar extends StatelessWidget {
                         ),
                         icon: Icon(
                           state.muted
-                              ? Icons.mic_off_rounded
-                              : Icons.mic_none_rounded,
+                              ? Symbols.mic_off_rounded
+                              : Symbols.mic_none_rounded,
                           size: 16,
                         ),
                       ),
@@ -870,7 +870,7 @@ class ComposerVoiceModeBar extends StatelessWidget {
                             fontWeight: FontWeight.w600,
                           ),
                         ),
-                        icon: const Icon(Icons.close_rounded, size: 15),
+                        icon: const Icon(Symbols.close_rounded, size: 15),
                         label: Text(context.tr('End')),
                       ),
                     ),
@@ -916,7 +916,7 @@ class ComposerVoiceModeBar extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            Icon(Icons.error_outline_rounded, size: 16, color: scheme.error),
+            Icon(Symbols.error_rounded, size: 16, color: scheme.error),
             const SizedBox(width: 8),
             Expanded(
               child: Tooltip(
@@ -937,7 +937,7 @@ class ComposerVoiceModeBar extends StatelessWidget {
               constraints: const BoxConstraints(),
               onPressed: controller.dismissVoiceModeError,
               icon: Icon(
-                Icons.close_rounded,
+                Symbols.close_rounded,
                 size: 14,
                 color: scheme.onSurfaceVariant,
               ),

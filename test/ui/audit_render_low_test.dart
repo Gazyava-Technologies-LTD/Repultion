@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:ui' show CheckedState, Tristate;
 
 import 'package:agy_client/core/diag_reporter.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/ansi_terminal_view.dart';
@@ -308,7 +309,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        final copyCmdBtn = find.widgetWithIcon(IconButton, Icons.copy_rounded);
+        final copyCmdBtn = find.widgetWithIcon(IconButton, Symbols.content_copy_rounded);
         expect(copyCmdBtn, findsNWidgets(2)); // LaTeX + command
         expect(find.byTooltip('Copy LaTeX'), findsOneWidget);
         expect(find.byTooltip('Copy command'), findsOneWidget);
@@ -517,7 +518,10 @@ void main() {
       );
       await tester.pump();
 
-      expect(find.byIcon(Icons.thumb_up_rounded), findsOneWidget);
+      final thumbUpIcon = tester.widget<Icon>(
+        find.byIcon(Symbols.thumb_up_rounded),
+      );
+      expect(thumbUpIcon.fill, 1.0);
       await tester.tap(find.byTooltip('Good response'));
       await tester.pump();
       expect(backend.feedbackCalls, hasLength(1));
@@ -795,14 +799,14 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
+    expect(find.byIcon(Symbols.broken_image_rounded), findsOneWidget);
     await tester.tap(find.byType(ChatImagePreview));
     await tester.pumpAndSettle();
     expect(find.byType(Dialog), findsOneWidget);
     expect(
       find.descendant(
         of: find.byType(Dialog),
-        matching: find.byIcon(Icons.broken_image_outlined),
+        matching: find.byIcon(Symbols.broken_image_rounded),
       ),
       findsOneWidget,
     );

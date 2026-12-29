@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:agy_client/core/agy_controller.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/main.dart';
 import 'package:agy_client/ui/pages/chat_page.dart';
@@ -1054,7 +1055,7 @@ void main() {
         await tester.tap(
           find.descendant(
             of: find.byType(SplitChatPane),
-            matching: find.byIcon(Icons.arrow_forward_rounded),
+            matching: find.byIcon(Symbols.arrow_forward_rounded),
           ),
         );
         await pump(tester);

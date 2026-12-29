@@ -300,7 +300,7 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
                         : ExpressiveMotion.durationFast,
                     curve: ExpressiveMotion.emphasizedDecelerate,
                     child: Icon(
-                      Icons.keyboard_arrow_right_rounded,
+                      Symbols.keyboard_arrow_right_rounded,
                       size: 16,
                       color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
                     ),
@@ -309,7 +309,7 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
                 if (taskStepCount > 0) ...[
                   const SizedBox(width: 10),
                   Icon(
-                    Icons.check_circle_outline_rounded,
+                    Symbols.check_circle_rounded,
                     size: 13,
                     color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
                   ),
@@ -575,7 +575,7 @@ class _CopyCommandIconButtonState extends State<_CopyCommandIconButton> {
         padding: const EdgeInsets.all(4),
       ),
       color: _copied ? scheme.primary : scheme.onSurfaceVariant,
-      icon: Icon(_copied ? Icons.check_rounded : Icons.copy_rounded),
+      icon: Icon(_copied ? Symbols.check_rounded : Symbols.content_copy_rounded),
     );
   }
 }
@@ -1003,15 +1003,15 @@ class _CompactStepHeader extends StatelessWidget {
     final icon = switch (step.kind) {
       ChatStepKind.plannerResponse =>
         isProgressUpdate
-            ? Icons.chat_bubble_outline_rounded
-            : Icons.psychology_outlined,
-      ChatStepKind.viewFile => Icons.description_outlined,
-      ChatStepKind.codeAction => Icons.edit_note_rounded,
-      ChatStepKind.runCommand => Icons.terminal_rounded,
-      ChatStepKind.search => Icons.search_rounded,
-      ChatStepKind.mcpTool => Icons.extension_outlined,
-      ChatStepKind.taskBoundary => Icons.checklist_rounded,
-      _ => Icons.handyman_outlined,
+            ? Symbols.chat_bubble_rounded
+            : Symbols.psychology_rounded,
+      ChatStepKind.viewFile => Symbols.description_rounded,
+      ChatStepKind.codeAction => Symbols.edit_note_rounded,
+      ChatStepKind.runCommand => Symbols.terminal_rounded,
+      ChatStepKind.search => Symbols.search_rounded,
+      ChatStepKind.mcpTool => Symbols.extension_rounded,
+      ChatStepKind.taskBoundary => Symbols.checklist_rounded,
+      _ => Symbols.handyman_rounded,
     };
 
     final hasCommandSummary =
@@ -1119,7 +1119,7 @@ class _CompactStepHeader extends StatelessWidget {
               child: Padding(
                 padding: const EdgeInsets.all(3),
                 child: Icon(
-                  Icons.open_in_new_rounded,
+                  Symbols.open_in_new_rounded,
                   size: 12.5,
                   color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
                 ),
@@ -1136,7 +1136,7 @@ class _CompactStepHeader extends StatelessWidget {
                 : ExpressiveMotion.durationFast,
             curve: ExpressiveMotion.emphasizedDecelerate,
             child: Icon(
-              Icons.keyboard_arrow_right_rounded,
+              Symbols.keyboard_arrow_right_rounded,
               size: 14,
               color: scheme.onSurfaceVariant.withValues(alpha: 0.65),
             ),

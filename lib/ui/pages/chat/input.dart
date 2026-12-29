@@ -1319,7 +1319,7 @@ class ChatComposerState extends State<ChatComposer> {
                 child: Row(
                   children: [
                     Icon(
-                      Icons.warning_amber_rounded,
+                      Symbols.warning_rounded,
                       size: 16,
                       color: scheme.tertiary,
                     ),
@@ -1357,7 +1357,7 @@ class ChatComposerState extends State<ChatComposer> {
                       child: Padding(
                         padding: const EdgeInsets.all(2),
                         child: Icon(
-                          Icons.close_rounded,
+                          Symbols.close_rounded,
                           size: 14,
                           color: scheme.onSurfaceVariant,
                         ),
@@ -1646,8 +1646,8 @@ class ChatComposerState extends State<ChatComposer> {
                                   children: [
                                     Icon(
                                       isFast
-                                          ? Icons.bolt_rounded
-                                          : Icons.architecture_rounded,
+                                          ? Symbols.bolt_rounded
+                                          : Symbols.architecture_rounded,
                                       size: 16,
                                       color: isFast
                                           ? scheme.primary
@@ -1837,7 +1837,7 @@ class ChatComposerState extends State<ChatComposer> {
                   child: Row(
                     children: [
                       Icon(
-                        Icons.image_outlined,
+                        Symbols.image_rounded,
                         size: 16,
                         color: scheme.primary,
                       ),
@@ -1855,7 +1855,7 @@ class ChatComposerState extends State<ChatComposer> {
                         tooltip: dialogCtx.tr('Close'),
                         visualDensity: VisualDensity.compact,
                         onPressed: () => Navigator.of(dialogCtx).pop(),
-                        icon: const Icon(Icons.close_rounded, size: 18),
+                        icon: const Icon(Symbols.close_rounded, size: 18),
                       ),
                     ],
                   ),
@@ -1881,7 +1881,7 @@ class ChatComposerState extends State<ChatComposer> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(
-                                Icons.broken_image_outlined,
+                                Symbols.broken_image_rounded,
                                 size: 32,
                                 color: scheme.onSurfaceVariant,
                               ),
@@ -2016,7 +2016,7 @@ class _DraftBranchPickerState extends State<DraftBranchPicker> {
           for (final b in _branches)
             MenuItemButton(
               leadingIcon: Icon(
-                b.isCurrent ? Icons.check_rounded : Icons.account_tree_outlined,
+                b.isCurrent ? Symbols.check_rounded : Symbols.account_tree_rounded,
                 size: 15,
               ),
               onPressed: b.isCurrent ? null : () => unawaited(_checkout(b.name)),
@@ -2037,7 +2037,7 @@ class _DraftBranchPickerState extends State<DraftBranchPicker> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(
-                  Icons.account_tree_outlined,
+                  Symbols.account_tree_rounded,
                   size: 13.5,
                   color: scheme.onSurfaceVariant,
                 ),
@@ -2054,7 +2054,7 @@ class _DraftBranchPickerState extends State<DraftBranchPicker> {
                   ),
                 ),
                 Icon(
-                  Icons.arrow_drop_down_rounded,
+                  Symbols.arrow_drop_down_rounded,
                   size: 16,
                   color: scheme.onSurfaceVariant,
                 ),

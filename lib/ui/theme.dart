@@ -203,6 +203,13 @@ ThemeData buildAgyTheme({
     colorScheme: scheme,
     fontFamily: 'Google Sans',
     textTheme: textTheme,
+    iconTheme: IconThemeData(
+      color: scheme.onSurface,
+      weight: 400,
+      grade: 0,
+      opticalSize: 20,
+      fill: 0,
+    ),
     scaffoldBackgroundColor: scheme.surfaceContainerLowest,
     dividerColor: scheme.outlineVariant.withValues(alpha: 0.45),
     appBarTheme: AppBarThemeData(
@@ -216,10 +223,18 @@ ThemeData buildAgyTheme({
       iconTheme: IconThemeData(
         color: scheme.onSurface,
         size: ExpressiveIconSize.large,
+        weight: 400,
+        grade: 0,
+        opticalSize: 24,
+        fill: 0,
       ),
       actionsIconTheme: IconThemeData(
         color: scheme.onSurfaceVariant,
         size: ExpressiveIconSize.large,
+        weight: 400,
+        grade: 0,
+        opticalSize: 24,
+        fill: 0,
       ),
     ),
     cardTheme: CardThemeData(

@@ -119,7 +119,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
           value: 'open',
           child: Row(
             children: [
-              Icon(Icons.chat_bubble_outline_rounded, size: 15),
+              Icon(Symbols.chat_bubble_rounded, size: 15),
               SizedBox(width: 8),
               Flexible(child: Text(context.tr('Open'))),
             ],
@@ -130,7 +130,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
             value: 'split',
             child: Row(
               children: [
-                Icon(Icons.vertical_split_rounded, size: 15),
+                Icon(Symbols.vertical_split_rounded, size: 15),
                 SizedBox(width: 8),
                 Flexible(child: Text(context.tr('Open in Split View'))),
               ],
@@ -141,10 +141,9 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
           child: Row(
             children: [
               Icon(
-                target.item.pinned
-                    ? Icons.push_pin_outlined
-                    : Icons.push_pin_rounded,
+                Symbols.push_pin_rounded,
                 size: 15,
+                fill: target.item.pinned ? 0 : 1,
               ),
               const SizedBox(width: 8),
               Flexible(child: Text(target.item.pinned ? context.tr('Unpin') : context.tr('Pin'))),
@@ -155,7 +154,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
           value: 'rename',
           child: Row(
             children: [
-              Icon(Icons.edit_outlined, size: 15),
+              Icon(Symbols.edit_rounded, size: 15),
               SizedBox(width: 8),
               Flexible(child: Text(context.tr('Rename'))),
             ],
@@ -165,7 +164,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
           value: 'fork',
           child: Row(
             children: [
-              Icon(Icons.fork_right_rounded, size: 15),
+              Icon(Symbols.fork_right_rounded, size: 15),
               SizedBox(width: 8),
               Flexible(child: Text(context.tr('Fork'))),
             ],
@@ -175,7 +174,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
           value: 'markdown',
           child: Row(
             children: [
-              Icon(Icons.copy_rounded, size: 15),
+              Icon(Symbols.content_copy_rounded, size: 15),
               SizedBox(width: 8),
               Flexible(child: Text(context.tr('Copy as Markdown'))),
             ],
@@ -185,7 +184,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
           value: 'delete',
           child: Row(
             children: [
-              Icon(Icons.delete_outline_rounded, size: 15),
+              Icon(Symbols.delete_rounded, size: 15),
               SizedBox(width: 8),
               Flexible(child: Text(context.tr('Delete'))),
             ],
@@ -272,8 +271,9 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
                   children: [
                     if (widget.item.pinned) ...[
                       Icon(
-                        Icons.push_pin_rounded,
+                        Symbols.push_pin_rounded,
                         size: 12,
+                        fill: 1,
                         color: widget.selected ? secondary : scheme.primary,
                       ),
                       const SizedBox(width: 6),
@@ -300,7 +300,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
                           if (widget.item.isCloud) ...[
                             const SizedBox(width: 5),
                             Icon(
-                              Icons.cloud_outlined,
+                              Symbols.cloud_rounded,
                               size: 13,
                               color: secondary,
                             ),
@@ -329,7 +329,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
                               width: 26,
                               height: 26,
                               child: Icon(
-                                Icons.more_vert_rounded,
+                                Symbols.more_vert_rounded,
                                 size: 15,
                                 color: secondary,
                               ),
@@ -392,7 +392,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
           child: Semantics(
             label: label,
             child: Icon(
-              Icons.terminal_rounded,
+              Symbols.terminal_rounded,
               size: 15,
               color: secondary,
             ),
@@ -405,7 +405,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
           child: Semantics(
             label: label,
             child: Icon(
-              Icons.drive_file_rename_outline_outlined,
+              Symbols.drive_file_rename_outline_rounded,
               size: 15,
               color: secondary,
             ),

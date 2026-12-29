@@ -420,7 +420,7 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
                     ? () => _revealPath(backendsPath, isDirectory: true)
                     : null,
                 icon: Icon(
-                  Icons.open_in_new_rounded,
+                  Symbols.open_in_new_rounded,
                   size: 18,
                   color: backendsPath.isNotEmpty
                       ? scheme.onSurfaceVariant
@@ -431,7 +431,7 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
                 tooltip: context.tr('Select folder'),
                 onPressed: _pickBackendsDir,
                 icon: Icon(
-                  Icons.folder_open_rounded,
+                  Symbols.folder_open_rounded,
                   size: 20,
                   color: scheme.primary,
                 ),
@@ -485,7 +485,7 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
                     ? () => _revealPath(effectiveBinaryPath, isDirectory: false)
                     : null,
                 icon: Icon(
-                  Icons.open_in_new_rounded,
+                  Symbols.open_in_new_rounded,
                   size: 18,
                   color: effectiveBinaryPath.isNotEmpty
                       ? scheme.onSurfaceVariant
@@ -496,7 +496,7 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
                 tooltip: context.tr('Select binary'),
                 onPressed: _pickLsBinary,
                 icon: Icon(
-                  Icons.folder_open_rounded,
+                  Symbols.folder_open_rounded,
                   size: 20,
                   color: scheme.primary,
                 ),
@@ -550,8 +550,8 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
               setState(() => draft.showAdvancedLogs = !draft.showAdvancedLogs),
           icon: Icon(
             draft.showAdvancedLogs
-                ? Icons.keyboard_arrow_down_rounded
-                : Icons.chevron_right_rounded,
+                ? Symbols.keyboard_arrow_down_rounded
+                : Symbols.chevron_right_rounded,
             size: 18,
           ),
           label: Text(context.tr('Advanced Settings ({0} logs)', [ctrl.logs.length])),
@@ -719,7 +719,7 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
                   await _launchSshSession(context, target);
                 }
               },
-              icon: const Icon(Icons.terminal_rounded, size: 15),
+              icon: const Icon(Symbols.terminal_rounded, size: 15),
               label: Text(context.tr('Connect host…')),
             ),
           ),
@@ -729,7 +729,7 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
             child: settingsActionRow(
               label: Row(
                 children: [
-                  Icon(Icons.dns_outlined, size: 16, color: scheme.primary),
+                  Icon(Symbols.dns_rounded, size: 16, color: scheme.primary),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
@@ -827,12 +827,12 @@ class _AppUpdateVersionGroup extends StatelessWidget {
                       : () => unawaited(updater.checkForUpdates(force: true)),
                   icon: state.isChecking
                       ? (reduceMotion
-                            ? const Icon(Icons.hourglass_top_rounded, size: 16)
+                            ? const Icon(Symbols.hourglass_top_rounded, size: 16)
                             : const SizedBox.square(
                                 dimension: 14,
                                 child: CircularProgressIndicator(strokeWidth: 2),
                               ))
-                      : const Icon(Icons.refresh_rounded, size: 16),
+                      : const Icon(Symbols.refresh_rounded, size: 16),
                   label: Text(
                     state.isChecking ? context.tr('Checking…') : context.tr('Check for updates'),
                     textAlign: TextAlign.center,
@@ -884,8 +884,8 @@ class _AppUpdateVersionGroup extends StatelessWidget {
                           onPressed: () => showAppUpdateDialog(context, updater),
                           icon: Icon(
                             result.openInBrowser
-                                ? Icons.open_in_new_rounded
-                                : Icons.download_rounded,
+                                ? Symbols.open_in_new_rounded
+                                : Symbols.download_rounded,
                             size: 16,
                           ),
                           label: Text(
@@ -1186,7 +1186,7 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
                   ? null
                   : () => _confirmDeleteBackend(context, selectedInstalled),
               icon: Icon(
-                Icons.delete_outline_rounded,
+                Symbols.delete_rounded,
                 size: 18,
                 color: busy ? null : scheme.error,
               ),
@@ -1237,7 +1237,7 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
             foregroundColor: scheme.error,
             visualDensity: VisualDensity.compact,
           ),
-          icon: const Icon(Icons.delete_sweep_outlined, size: 17),
+          icon: const Icon(Symbols.delete_sweep_rounded, size: 17),
           label: Text(
             ctrl.isDeletingBackend
                 ? context.tr('Deleting…')
@@ -1363,8 +1363,8 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
                   children: [
                     Icon(
                       draft.showBackendChangelog
-                          ? Icons.expand_more_rounded
-                          : Icons.chevron_right_rounded,
+                          ? Symbols.expand_more_rounded
+                          : Symbols.chevron_right_rounded,
                       size: 18,
                       color: scheme.onSurfaceVariant,
                     ),

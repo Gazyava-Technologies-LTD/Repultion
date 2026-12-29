@@ -78,7 +78,7 @@ class _AddContextButtonState extends State<AddContextButton> {
                 dimension: 32,
                 child: Center(
                   child: Icon(
-                    Icons.add_rounded,
+                    Symbols.add_rounded,
                     size: 18,
                     color: scheme.onSurfaceVariant,
                   ),
@@ -131,7 +131,7 @@ class _AddContextButtonState extends State<AddContextButton> {
                       ),
                       _row(
                         context,
-                        icon: Icons.attach_file_rounded,
+                        icon: Symbols.attach_file_rounded,
                         label: context.tr('Files'),
                         onTap: () {
                           _close();
@@ -140,7 +140,7 @@ class _AddContextButtonState extends State<AddContextButton> {
                       ),
                       _row(
                         context,
-                        icon: Icons.folder_outlined,
+                        icon: Symbols.folder_rounded,
                         label: context.tr('Folder'),
                         onTap: () {
                           _close();
@@ -149,7 +149,7 @@ class _AddContextButtonState extends State<AddContextButton> {
                       ),
                       _row(
                         context,
-                        icon: Icons.alternate_email_rounded,
+                        icon: Symbols.alternate_email_rounded,
                         label: context.tr('Mentions'),
                         onTap: () {
                           _close();
@@ -158,7 +158,7 @@ class _AddContextButtonState extends State<AddContextButton> {
                       ),
                       _row(
                         context,
-                        icon: Icons.edit_note_rounded,
+                        icon: Symbols.edit_note_rounded,
                         label: context.tr('Actions'),
                         onTap: () {
                           _close();
@@ -167,7 +167,7 @@ class _AddContextButtonState extends State<AddContextButton> {
                       ),
                       _row(
                         context,
-                        icon: Icons.language_rounded,
+                        icon: Symbols.language_rounded,
                         label: context.tr('Browser'),
                         onTap: () {
                           _close();
@@ -176,7 +176,7 @@ class _AddContextButtonState extends State<AddContextButton> {
                       ),
                       _row(
                         context,
-                        icon: Icons.add_to_drive_rounded,
+                        icon: Symbols.add_to_drive_rounded,
                         label: 'Drive',
                         trailing: Text(
                           context.tr('Set up'),
@@ -313,8 +313,8 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
         ? activeSsh.displayName
         : (isCloud ? context.tr('Remote') : context.tr('This Computer'));
     final icon = isSsh
-        ? Icons.terminal_rounded
-        : (isCloud ? Icons.cloud_outlined : Icons.desktop_windows_outlined);
+        ? Symbols.terminal_rounded
+        : (isCloud ? Symbols.cloud_rounded : Symbols.desktop_windows_rounded);
 
     return OverlayPortal.overlayChildLayoutBuilder(
       controller: _portalCtrl,
@@ -379,7 +379,7 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
                 ),
                 const SizedBox(width: 2),
                 Icon(
-                  Icons.keyboard_arrow_down_rounded,
+                  Symbols.keyboard_arrow_down_rounded,
                   size: 14,
                   color: scheme.onSurfaceVariant,
                 ),
@@ -442,7 +442,7 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
                     children: [
                       _envOption(
                         context,
-                        icon: Icons.desktop_windows_outlined,
+                        icon: Symbols.desktop_windows_rounded,
                         title: context.tr('This Computer'),
                         subtitle: context.tr('Run locally with your files and tools.'),
                         selected: !isSsh && !widget.isCloud,
@@ -462,7 +462,7 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
                               (reason == null || reason.isEmpty);
                           return _envOption(
                             context,
-                            icon: Icons.cloud_outlined,
+                            icon: Symbols.cloud_rounded,
                             title: context.tr('Remote'),
                             subtitle: cloudEnabled
                                 ? context.tr('Run in a remote sandbox environment.')
@@ -555,7 +555,7 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
                                 child: Row(
                                   children: [
                                     Icon(
-                                      Icons.add_rounded,
+                                      Symbols.add_rounded,
                                       size: 16,
                                       color: scheme.onSurfaceVariant,
                                     ),
@@ -610,7 +610,7 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
           child: Row(
             children: [
               Icon(
-                Icons.terminal_rounded,
+                Symbols.terminal_rounded,
                 size: 15,
                 color: selected
                     ? scheme.onSecondaryContainer
@@ -666,7 +666,7 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
                     child: Padding(
                       padding: const EdgeInsets.all(2),
                       child: Icon(
-                        Icons.link_off_rounded,
+                        Symbols.link_off_rounded,
                         size: 14,
                         color: selected
                             ? scheme.onSecondaryContainer
@@ -677,7 +677,7 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
                 )
               else if (selected)
                 Icon(
-                  Icons.check_rounded,
+                  Symbols.check_rounded,
                   size: 15,
                   color: scheme.onSecondaryContainer,
                 ),
@@ -744,7 +744,7 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
               if (selected && enabled) ...[
                 const SizedBox(width: 8),
                 Icon(
-                  Icons.check_rounded,
+                  Symbols.check_rounded,
                   size: 16,
                   color: scheme.onSecondaryContainer,
                 ),
@@ -840,9 +840,9 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
                 Icon(
                   sel != null
                       ? (sel.isCloud
-                            ? Icons.cloud_outlined
-                            : Icons.folder_outlined)
-                      : Icons.folder_off_outlined,
+                            ? Symbols.cloud_rounded
+                            : Symbols.folder_rounded)
+                      : Symbols.folder_off_rounded,
                   size: 14,
                   color: sel != null ? scheme.onSurface : scheme.onSurfaceVariant,
                 ),
@@ -865,7 +865,7 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
                 ),
                 const SizedBox(width: 2),
                 Icon(
-                  Icons.keyboard_arrow_down_rounded,
+                  Symbols.keyboard_arrow_down_rounded,
                   size: 14,
                   color: scheme.onSurfaceVariant,
                 ),
@@ -939,8 +939,8 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
                             _projectRow(
                               context,
                               icon: proj.isCloud
-                                  ? Icons.cloud_outlined
-                                  : Icons.folder_outlined,
+                                  ? Symbols.cloud_rounded
+                                  : Symbols.folder_rounded,
                               label: proj.name,
                               selected: widget.selected?.id == proj.id,
                               onTap: () {
@@ -971,7 +971,7 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
                         children: [
                           _projectRow(
                             context,
-                            icon: Icons.create_new_folder_outlined,
+                            icon: Symbols.create_new_folder_rounded,
                             label: context.tr('New Project'),
                             selected: false,
                             onTap: () {
@@ -981,7 +981,7 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
                           ),
                           _projectRow(
                             context,
-                            icon: Icons.folder_off_outlined,
+                            icon: Symbols.folder_off_rounded,
                             label: context.tr('No Project'),
                             selected: widget.selected == null,
                             onTap: () {
@@ -1074,7 +1074,7 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
               if (selected) ...[
                 const SizedBox(width: 8),
                 Icon(
-                  Icons.check_rounded,
+                  Symbols.check_rounded,
                   size: 16,
                   color: scheme.onSecondaryContainer,
                 ),

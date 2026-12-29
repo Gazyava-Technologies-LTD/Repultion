@@ -327,42 +327,42 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
         category: context.tr('Command'),
         title: context.tr('New Conversation'),
         subtitle: context.tr('Start a fresh chat'),
-        icon: Icons.add_rounded,
+        icon: Symbols.add_rounded,
         onSelect: widget.onNewConversation,
       ),
       _PaletteAction(
         category: context.tr('Command'),
         title: context.tr('Open Overview'),
         subtitle: context.tr('Files changed, artifacts, tools & context summary'),
-        icon: Icons.dashboard_outlined,
+        icon: Symbols.dashboard_rounded,
         onSelect: widget.onOpenOverview,
       ),
       _PaletteAction(
         category: context.tr('Command'),
         title: context.tr('Toggle Sidebar'),
         subtitle: 'Ctrl+B',
-        icon: Icons.view_sidebar_outlined,
+        icon: Symbols.view_sidebar_rounded,
         onSelect: widget.onToggleSidebar,
       ),
       _PaletteAction(
         category: context.tr('Command'),
         title: context.tr('Plugins & Tools'),
         subtitle: context.tr('Manage MCP servers, skills, rules & automations'),
-        icon: Icons.extension_outlined,
+        icon: Symbols.extension_rounded,
         onSelect: widget.onOpenPlugins,
       ),
       _PaletteAction(
         category: context.tr('Command'),
         title: context.tr('Settings'),
         subtitle: context.tr('Models, updates, appearance & accounts'),
-        icon: Icons.settings_outlined,
+        icon: Symbols.settings_rounded,
         onSelect: widget.onOpenSettings,
       ),
       _PaletteAction(
         category: context.tr('Command'),
         title: context.tr('Check Backend Updates'),
         subtitle: context.tr('Check antigravity.google releases & changelog'),
-        icon: Icons.system_update_alt_rounded,
+        icon: Symbols.system_update_alt_rounded,
         onSelect: () => ctrl.checkBackendUpdates(),
       ),
     ].where(matches).toList();
@@ -391,8 +391,8 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
           if (conv.shortAgeLabel.isNotEmpty) conv.shortAgeLabel,
         ].join(' · '),
         icon: conv.isCloud
-            ? Icons.cloud_outlined
-            : Icons.chat_bubble_outline_rounded,
+            ? Symbols.cloud_rounded
+            : Symbols.chat_bubble_rounded,
         onSelect: () => widget.onSelectConversation(conv.cascadeId),
       );
       if (matches(action)) chats.add(action);
@@ -417,8 +417,8 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
             ? context.tr('1 conversation')
             : context.tr('{0} conversations', [visibleCount]),
         icon: proj.isCloud
-            ? Icons.cloud_queue_rounded
-            : Icons.folder_outlined,
+            ? Symbols.cloud_queue_rounded
+            : Symbols.folder_rounded,
         onSelect: () => widget.onSelectProject(proj),
       );
       if (matches(action)) projects.add(action);
@@ -434,7 +434,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
         category: context.tr('File'),
         title: entry.name,
         subtitle: path,
-        icon: Icons.description_outlined,
+        icon: Symbols.description_rounded,
         onSelect: () => widget.onOpenFile(entry.uri),
       );
       if (matches(action)) files.add(action);
@@ -455,7 +455,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
           category: context.tr('File'),
           title: name.isNotEmpty ? name : path,
           subtitle: path,
-          icon: Icons.description_outlined,
+          icon: Symbols.description_rounded,
           onSelect: () => widget.onOpenFile(uri),
         );
         if (matches(action)) files.add(action);

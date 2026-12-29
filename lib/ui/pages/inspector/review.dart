@@ -403,7 +403,7 @@ class InspectorReviewTab extends StatelessWidget {
                     () => state.wrapReviewLines = !state.wrapReviewLines,
                   ),
                   icon: Icon(
-                    Icons.wrap_text_rounded,
+                    Symbols.wrap_text_rounded,
                     color: state.wrapReviewLines
                         ? scheme.primary
                         : scheme.onSurfaceVariant,
@@ -421,8 +421,8 @@ class InspectorReviewTab extends StatelessWidget {
                   ),
                   icon: Icon(
                     state.expandAllDiffHunks
-                        ? Icons.unfold_less_rounded
-                        : Icons.unfold_more_rounded,
+                        ? Symbols.unfold_less_rounded
+                        : Symbols.unfold_more_rounded,
                     color: state.expandAllDiffHunks
                         ? scheme.primary
                         : scheme.onSurfaceVariant,
@@ -443,8 +443,8 @@ class InspectorReviewTab extends StatelessWidget {
                   }),
                   icon: Icon(
                     allCollapsed
-                        ? Icons.expand_more_rounded
-                        : Icons.expand_less_rounded,
+                        ? Symbols.expand_more_rounded
+                        : Symbols.expand_less_rounded,
                     color: scheme.onSurfaceVariant,
                   ),
                 ),
@@ -458,7 +458,7 @@ class InspectorReviewTab extends StatelessWidget {
                     () => state.showReviewSidebar = !state.showReviewSidebar,
                   ),
                   icon: Icon(
-                    Icons.view_sidebar_outlined,
+                    Symbols.view_sidebar_rounded,
                     color: state.showReviewSidebar
                         ? scheme.primary
                         : scheme.onSurfaceVariant,
@@ -540,7 +540,7 @@ class InspectorReviewTab extends StatelessWidget {
                 ),
                 const SizedBox(width: 4),
                 Icon(
-                  Icons.keyboard_arrow_down_rounded,
+                  Symbols.keyboard_arrow_down_rounded,
                   size: 15,
                   color: scheme.onSurfaceVariant,
                 ),
@@ -617,7 +617,7 @@ class InspectorReviewTab extends StatelessWidget {
               child: SizedBox(
                 width: 28,
                 child: Icon(
-                  Icons.keyboard_arrow_down_rounded,
+                  Symbols.keyboard_arrow_down_rounded,
                   size: 16,
                   color: scheme.onSurfaceVariant,
                 ),

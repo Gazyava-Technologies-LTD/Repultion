@@ -1,6 +1,7 @@
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:agy_client/core/models.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/ui/widgets/account_switcher_popover.dart';
 import 'package:agy_client/ui/widgets/composer_popovers.dart';
 import 'package:agy_client/ui/widgets/model_picker_popover.dart';
@@ -514,7 +515,7 @@ void main() {
     );
 
     final menu = find.byType(PopoverFocus);
-    expect(find.byIcon(Icons.keyboard_arrow_up_rounded), findsOneWidget);
+    expect(find.byIcon(Symbols.keyboard_arrow_up_rounded), findsOneWidget);
     final usageTrigger = find.descendant(
       of: menu,
       matching: find.text('View Usage'),
@@ -532,7 +533,7 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(find.byType(PopoverFocus), findsNothing);
-    expect(find.byIcon(Icons.keyboard_arrow_down_rounded), findsOneWidget);
+    expect(find.byIcon(Symbols.keyboard_arrow_down_rounded), findsOneWidget);
   });
 
   testWidgets(

@@ -1,4 +1,5 @@
 import 'package:agy_client/ui/widgets/markdown_view.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -126,8 +127,8 @@ void main() {
 
     // 6g. Task list items - [ ] and - [x]
     await pumpMd('- [ ] Todo item\n- [x] Done item');
-    expect(find.byIcon(Icons.check_box_outline_blank_rounded), findsOneWidget);
-    expect(find.byIcon(Icons.check_box_rounded), findsOneWidget);
+    expect(find.byIcon(Symbols.check_box_outline_blank_rounded), findsOneWidget);
+    expect(find.byIcon(Symbols.check_box_rounded), findsOneWidget);
     expect(find.text('Todo item', findRichText: true), findsOneWidget);
     expect(find.text('Done item', findRichText: true), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());

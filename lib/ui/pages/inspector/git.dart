@@ -73,7 +73,7 @@ class InspectorGitTab extends StatelessWidget {
       spacing: 8,
       children: [
         Icon(
-          Icons.account_tree_rounded,
+          Symbols.account_tree_rounded,
           size: 16,
           color: scheme.onSurfaceVariant,
         ),
@@ -83,7 +83,7 @@ class InspectorGitTab extends StatelessWidget {
                 unawaited(state.refreshGitMeta(scope, clearBranches: true)),
             menuChildren: [
               MenuItemButton(
-                leadingIcon: const Icon(Icons.add_rounded, size: 16),
+                leadingIcon: const Icon(Symbols.add_rounded, size: 16),
                 onPressed: () => state.showCreateBranchDialog(context, scope),
                 child: Text(context.tr('New branch…')),
               ),
@@ -92,8 +92,8 @@ class InspectorGitTab extends StatelessWidget {
                 MenuItemButton(
                   leadingIcon: Icon(
                     branch.isCurrent
-                        ? Icons.check_rounded
-                        : Icons.account_tree_outlined,
+                        ? Symbols.check_rounded
+                        : Symbols.account_tree_rounded,
                     size: 15,
                   ),
                   onPressed: () => state.runGitAction(
@@ -140,7 +140,7 @@ class InspectorGitTab extends StatelessWidget {
                   if (vcs.currentRef.isNotEmpty) ...[
                     const SizedBox(width: 4),
                     Icon(
-                      Icons.keyboard_arrow_down_rounded,
+                      Symbols.keyboard_arrow_down_rounded,
                       size: 16,
                       color: scheme.onSurfaceVariant,
                     ),
@@ -205,12 +205,12 @@ class InspectorGitTab extends StatelessWidget {
         spacing: 6,
         runSpacing: 6,
         children: [
-          action(Icons.sync_rounded, context.tr('Fetch'), ctrl.gitFetch),
-          action(Icons.download_rounded, context.tr('Pull'), ctrl.gitPull),
-          action(Icons.upload_rounded, context.tr('Push'), ctrl.gitPush),
-          action(Icons.inventory_2_outlined, context.tr('Stash'), ctrl.gitStashPush),
+          action(Symbols.sync_rounded, context.tr('Fetch'), ctrl.gitFetch),
+          action(Symbols.download_rounded, context.tr('Pull'), ctrl.gitPull),
+          action(Symbols.upload_rounded, context.tr('Push'), ctrl.gitPush),
+          action(Symbols.inventory_2_rounded, context.tr('Stash'), ctrl.gitStashPush),
           action(
-            Icons.unarchive_outlined,
+            Symbols.unarchive_rounded,
             context.tr('Pop'),
             ctrl.gitStashPop,
             resultLabel: context.tr('Stash pop'),
@@ -249,7 +249,7 @@ class InspectorGitTab extends StatelessWidget {
           IconButton(
             tooltip: context.tr('Generate commit message'),
             onPressed: canSubmit ? () => _generateCommitMessage(scope) : null,
-            icon: const Icon(Icons.auto_awesome_rounded, size: 18),
+            icon: const Icon(Symbols.auto_awesome_rounded, size: 18),
           ),
         ],
       ),
@@ -318,7 +318,7 @@ class InspectorGitTab extends StatelessWidget {
                 tooltip: context.tr('Close inline diff'),
                 iconSize: 16,
                 onPressed: () => state.updatePanel(state.invalidateGitInlineDiff),
-                icon: const Icon(Icons.close_rounded),
+                icon: const Icon(Symbols.close_rounded),
               ),
             ],
           ),
@@ -372,7 +372,7 @@ class InspectorGitTab extends StatelessWidget {
                     style: IconButton.styleFrom(
                       foregroundColor: Theme.of(context).colorScheme.error,
                     ),
-                    icon: const Icon(Icons.undo_rounded),
+                    icon: const Icon(Symbols.undo_rounded),
                   ),
                   IconButton(
                     iconSize: 16,
@@ -386,7 +386,7 @@ class InspectorGitTab extends StatelessWidget {
                             scope,
                             stage: true,
                           ),
-                    icon: const Icon(Icons.add_rounded),
+                    icon: const Icon(Symbols.add_rounded),
                   ),
                 ],
               ),
@@ -476,7 +476,7 @@ class InspectorGitTab extends StatelessWidget {
                         scope,
                         stage: false,
                       ),
-                icon: const Icon(Icons.remove_rounded),
+                icon: const Icon(Symbols.remove_rounded),
               ),
             ],
           ),
@@ -655,7 +655,7 @@ class InspectorGitTab extends StatelessWidget {
                             );
                           }
                         },
-                  icon: const Icon(Icons.add_rounded, size: 15),
+                  icon: const Icon(Symbols.add_rounded, size: 15),
                   label: Text(context.tr('New')),
                 ),
               ),
@@ -671,7 +671,7 @@ class InspectorGitTab extends StatelessWidget {
                       child: Row(
                         children: [
                           Icon(
-                            Icons.account_tree_outlined,
+                            Symbols.account_tree_rounded,
                             size: 15,
                             color: scheme.primary,
                           ),

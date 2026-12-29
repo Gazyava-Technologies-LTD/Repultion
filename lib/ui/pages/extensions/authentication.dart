@@ -203,10 +203,10 @@ Widget buildAuthSection(
                                   ),
                             icon: Icon(
                               isHealthy
-                                  ? Icons.person_add_alt_1_rounded
+                                  ? Symbols.person_add_rounded
                                   : (needsReauth
-                                        ? Icons.refresh_rounded
-                                        : Icons.login_rounded),
+                                        ? Symbols.refresh_rounded
+                                        : Symbols.login_rounded),
                               size: 15,
                             ),
                             label: Text(

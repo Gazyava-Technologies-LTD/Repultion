@@ -145,7 +145,7 @@ class FilePreviews {
               const Spacer(),
               TextButton.icon(
                 onPressed: () => _revealInFileManager(fsPath),
-                icon: const Icon(Icons.folder_open_outlined, size: 15),
+                icon: const Icon(Symbols.folder_open_rounded, size: 15),
                 label: Text(context.tr('Reveal')),
                 style: TextButton.styleFrom(
                   visualDensity: VisualDensity.compact,
@@ -154,7 +154,7 @@ class FilePreviews {
               const SizedBox(width: 4),
               FilledButton.tonalIcon(
                 onPressed: () => _openExternally(context, fsPath),
-                icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                icon: const Icon(Symbols.open_in_new_rounded, size: 15),
                 label: Text(context.tr('Open')),
                 style: FilledButton.styleFrom(
                   visualDensity: VisualDensity.compact,
@@ -176,15 +176,15 @@ class FilePreviews {
     final textTheme = Theme.of(context).textTheme;
     final ext = p.extension(fsPath).toLowerCase();
     final icon = switch (ext) {
-      '.pdf' => Icons.picture_as_pdf_outlined,
-      '.zip' || '.7z' || '.rar' || '.tar' || '.gz' => Icons.folder_zip_outlined,
+      '.pdf' => Symbols.picture_as_pdf_rounded,
+      '.zip' || '.7z' || '.rar' || '.tar' || '.gz' => Symbols.folder_zip_rounded,
       '.mp4' ||
       '.mkv' ||
       '.avi' ||
       '.mov' ||
-      '.webm' => Icons.video_file_outlined,
-      '.mp3' || '.wav' || '.flac' || '.ogg' => Icons.audio_file_outlined,
-      _ => Icons.insert_drive_file_outlined,
+      '.webm' => Symbols.video_file_rounded,
+      '.mp3' || '.wav' || '.flac' || '.ogg' => Symbols.audio_file_rounded,
+      _ => Symbols.insert_drive_file_rounded,
     };
     final sizeLabel = _formatBytes(sizeBytes);
 
@@ -230,12 +230,12 @@ class FilePreviews {
                 children: [
                   OutlinedButton.icon(
                     onPressed: () => _revealInFileManager(fsPath),
-                    icon: const Icon(Icons.folder_open_outlined, size: 16),
+                    icon: const Icon(Symbols.folder_open_rounded, size: 16),
                     label: Text(context.tr('Reveal in File Manager')),
                   ),
                   FilledButton.tonalIcon(
                     onPressed: () => _openExternally(context, fsPath),
-                    icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                    icon: const Icon(Symbols.open_in_new_rounded, size: 16),
                     label: Text(context.tr('Open Externally')),
                   ),
                 ],
@@ -317,7 +317,7 @@ class FilePreviews {
           child: Row(
             children: [
               Icon(
-                Icons.auto_awesome_outlined,
+                Symbols.auto_awesome_rounded,
                 size: 15,
                 color: scheme.primary,
               ),
@@ -866,7 +866,7 @@ class _NotebookCellState extends State<_NotebookCell> {
                       child: Row(
                         children: [
                           Icon(
-                            Icons.broken_image_outlined,
+                            Symbols.broken_image_rounded,
                             size: 16,
                             color: scheme.onSurfaceVariant,
                           ),

@@ -44,7 +44,7 @@ Widget sectionHeaderRow(
                       duration: motionDuration(context),
                       curve: ExpressiveMotion.emphasizedDecelerate,
                       child: Icon(
-                        Icons.keyboard_arrow_down_rounded,
+                        Symbols.keyboard_arrow_down_rounded,
                         size: 14,
                         color: scheme.onSurfaceVariant,
                       ),

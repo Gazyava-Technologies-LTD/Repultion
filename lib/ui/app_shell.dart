@@ -1000,7 +1000,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     Icon(
-                                      Icons.search_rounded,
+                                      Symbols.search_rounded,
                                       size: ExpressiveIconSize.inline,
                                       color: scheme.onSurfaceVariant,
                                     ),
@@ -1030,19 +1030,19 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
           ),
           _windowCaptionBtn(
             context,
-            icon: Icons.minimize_rounded,
+            icon: Symbols.minimize_rounded,
             tooltip: context.tr('Minimize'),
             onTap: minimize,
           ),
           _windowCaptionBtn(
             context,
-            icon: Icons.crop_square_rounded,
+            icon: Symbols.crop_square_rounded,
             tooltip: context.tr('Maximize / Restore'),
             onTap: toggleMaximize,
           ),
           _windowCaptionBtn(
             context,
-            icon: Icons.close_rounded,
+            icon: Symbols.close_rounded,
             tooltip: context.tr('Close'),
             isClose: true,
             onTap: closeWindow,

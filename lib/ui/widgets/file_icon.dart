@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:path/path.dart' as p;
 
 /// A file or folder icon for workspace lists and references in agent output,
@@ -64,7 +65,7 @@ class AgyFileIcon extends StatelessWidget {
 
     if (isDirectory) {
       return (
-        expanded ? Icons.folder_open_outlined : Icons.folder_outlined,
+        expanded ? Symbols.folder_open_rounded : Symbols.folder_rounded,
         switch (name) {
           '.git' || '.github' => orange,
           'lib' || 'src' || 'app' => blue,
@@ -84,7 +85,7 @@ class AgyFileIcon extends StatelessWidget {
         name == '.gitattributes' ||
         name == '.gitmodules' ||
         name == '.gitconfig') {
-      return (Icons.account_tree_outlined, orange);
+      return (Symbols.account_tree_rounded, orange);
     }
     if (name == 'dockerfile' ||
         name.startsWith('dockerfile.') ||
@@ -92,7 +93,7 @@ class AgyFileIcon extends StatelessWidget {
         name == 'compose.yml' ||
         name == 'compose.yaml' ||
         name.startsWith('docker-compose')) {
-      return (Icons.view_in_ar_outlined, blue);
+      return (Symbols.view_in_ar_rounded, blue);
     }
     if (name == 'makefile' ||
         name == 'cmakelists.txt' ||
@@ -101,16 +102,16 @@ class AgyFileIcon extends StatelessWidget {
         name == 'build' ||
         name == 'build.bazel' ||
         name == 'workspace') {
-      return (Icons.build_outlined, orange);
+      return (Symbols.build_rounded, orange);
     }
     if (name == 'license' ||
         name.startsWith('license.') ||
         name == 'copying' ||
         name == 'notice') {
-      return (Icons.gavel_outlined, amber);
+      return (Symbols.gavel_rounded, amber);
     }
     if (name == '.env' || name.startsWith('.env.')) {
-      return (Icons.tune_rounded, amber);
+      return (Symbols.tune_rounded, amber);
     }
     if (name == 'package-lock.json' ||
         name == 'yarn.lock' ||
@@ -122,106 +123,106 @@ class AgyFileIcon extends StatelessWidget {
         name == 'poetry.lock' ||
         name == 'uv.lock' ||
         name == 'gemfile.lock') {
-      return (Icons.lock_outline_rounded, scheme.onSurfaceVariant);
+      return (Symbols.lock_rounded, scheme.onSurfaceVariant);
     }
-    if (name == 'pubspec.yaml') return (Icons.flutter_dash_rounded, blue);
-    if (name == 'cargo.toml') return (Icons.settings_suggest_outlined, orange);
+    if (name == 'pubspec.yaml') return (Symbols.flutter_dash_rounded, blue);
+    if (name == 'cargo.toml') return (Symbols.settings_suggest_rounded, orange);
     if (name == 'package.json' || name == 'tsconfig.json') {
-      return (Icons.data_object_rounded, amber);
+      return (Symbols.data_object_rounded, amber);
     }
     if (name == '.editorconfig' ||
         name.startsWith('.eslintrc') ||
         name.startsWith('.prettierrc') ||
         name == 'analysis_options.yaml') {
-      return (Icons.tune_rounded, purple);
+      return (Symbols.tune_rounded, purple);
     }
 
     final ext = p.posix.extension(name);
     return switch (ext) {
       // Flutter / Dart
-      '.dart' => (Icons.flutter_dash_rounded, blue),
+      '.dart' => (Symbols.flutter_dash_rounded, blue),
       // Rust
-      '.rs' => (Icons.settings_suggest_outlined, orange),
+      '.rs' => (Symbols.settings_suggest_rounded, orange),
       // TypeScript / JavaScript / Web
-      '.ts' || '.tsx' || '.mts' || '.cts' => (Icons.code_rounded, blue),
-      '.js' || '.jsx' || '.mjs' || '.cjs' => (Icons.javascript_rounded, amber),
-      '.html' || '.htm' || '.xhtml' => (Icons.html_rounded, orange),
-      '.css' => (Icons.css_rounded, blue),
-      '.scss' || '.sass' || '.less' || '.styl' => (Icons.style_outlined, purple),
-      '.vue' || '.svelte' || '.astro' => (Icons.code_rounded, green),
+      '.ts' || '.tsx' || '.mts' || '.cts' => (Symbols.code_rounded, blue),
+      '.js' || '.jsx' || '.mjs' || '.cjs' => (Symbols.javascript_rounded, amber),
+      '.html' || '.htm' || '.xhtml' => (Symbols.html_rounded, orange),
+      '.css' => (Symbols.css_rounded, blue),
+      '.scss' || '.sass' || '.less' || '.styl' => (Symbols.style_rounded, purple),
+      '.vue' || '.svelte' || '.astro' => (Symbols.code_rounded, green),
       // Python & Notebooks
-      '.py' || '.pyw' || '.pyi' || '.pyx' => (Icons.data_object_rounded, blue),
-      '.ipynb' => (Icons.science_outlined, orange),
+      '.py' || '.pyw' || '.pyi' || '.pyx' => (Symbols.data_object_rounded, blue),
+      '.ipynb' => (Symbols.science_rounded, orange),
       // Go, Java, Kotlin, Swift, C#, JVM, Functional
-      '.go' => (Icons.code_rounded, cyan),
-      '.java' => (Icons.coffee_outlined, orange),
-      '.kt' || '.kts' => (Icons.code_rounded, purple),
-      '.swift' || '.m' || '.mm' => (Icons.code_rounded, orange),
-      '.cs' || '.fs' || '.fsx' || '.vb' => (Icons.code_rounded, purple),
-      '.rb' || '.erb' => (Icons.diamond_outlined, red),
-      '.php' => (Icons.php_rounded, purple),
-      '.lua' || '.pl' || '.pm' || '.r' || '.jl' => (Icons.code_rounded, blue),
+      '.go' => (Symbols.code_rounded, cyan),
+      '.java' => (Symbols.coffee_rounded, orange),
+      '.kt' || '.kts' => (Symbols.code_rounded, purple),
+      '.swift' || '.m' || '.mm' => (Symbols.code_rounded, orange),
+      '.cs' || '.fs' || '.fsx' || '.vb' => (Symbols.code_rounded, purple),
+      '.rb' || '.erb' => (Symbols.diamond_rounded, red),
+      '.php' => (Symbols.php_rounded, purple),
+      '.lua' || '.pl' || '.pm' || '.r' || '.jl' => (Symbols.code_rounded, blue),
       '.ex' || '.exs' || '.erl' || '.hrl' || '.hs' || '.scala' || '.clj' =>
-        (Icons.code_rounded, purple),
+        (Symbols.code_rounded, purple),
       '.zig' || '.nim' || '.v' || '.asm' || '.s' =>
-        (Icons.developer_board_rounded, amber),
+        (Symbols.developer_board_rounded, amber),
       // C / C++ / Shaders
       '.c' || '.cc' || '.cpp' || '.cxx' || '.h' || '.hh' || '.hpp' || '.hxx' =>
-        (Icons.developer_board_rounded, blue),
+        (Symbols.developer_board_rounded, blue),
       '.glsl' || '.wgsl' || '.hlsl' || '.vert' || '.frag' || '.metal' =>
-        (Icons.gradient_rounded, purple),
+        (Symbols.gradient_rounded, purple),
       // Data, Config, Markup, Build
       '.json' || '.jsonc' || '.json5' || '.arb' || '.geojson' =>
-        (Icons.data_object_rounded, amber),
+        (Symbols.data_object_rounded, amber),
       '.yaml' || '.yml' || '.toml' || '.ini' || '.cfg' || '.conf' ||
-      '.properties' || '.env' => (Icons.tune_rounded, purple),
+      '.properties' || '.env' => (Symbols.tune_rounded, purple),
       '.xml' || '.plist' || '.xaml' || '.csproj' || '.vcxproj' || '.sln' ||
       '.gradle' || '.groovy' || '.rc' || '.iss' || '.cmake' =>
-        (Icons.build_outlined, orange),
-      '.nix' => (Icons.ac_unit_rounded, cyan),
-      '.proto' || '.thrift' || '.avsc' => (Icons.hub_outlined, blue),
-      '.graphql' || '.gql' || '.prisma' => (Icons.schema_outlined, purple),
+        (Symbols.build_rounded, orange),
+      '.nix' => (Symbols.ac_unit_rounded, cyan),
+      '.proto' || '.thrift' || '.avsc' => (Symbols.hub_rounded, blue),
+      '.graphql' || '.gql' || '.prisma' => (Symbols.schema_rounded, purple),
       '.sql' || '.sqlite' || '.sqlite3' || '.db' =>
-        (Icons.storage_rounded, blue),
+        (Symbols.storage_rounded, blue),
       '.csv' || '.tsv' || '.xls' || '.xlsx' || '.ods' =>
-        (Icons.table_chart_outlined, green),
+        (Symbols.table_chart_rounded, green),
       // Documentation & Text
       '.md' || '.markdown' || '.mdx' || '.rst' || '.adoc' || '.tex' =>
-        (Icons.article_outlined, purple),
-      '.pdf' => (Icons.picture_as_pdf_outlined, red),
+        (Symbols.article_rounded, purple),
+      '.pdf' => (Symbols.picture_as_pdf_rounded, red),
       '.txt' || '.log' || '.rtf' || '.doc' || '.docx' =>
-        (Icons.description_outlined, scheme.onSurfaceVariant),
-      '.lock' => (Icons.lock_outline_rounded, scheme.onSurfaceVariant),
-      '.diff' || '.patch' => (Icons.difference_outlined, green),
+        (Symbols.description_rounded, scheme.onSurfaceVariant),
+      '.lock' => (Symbols.lock_rounded, scheme.onSurfaceVariant),
+      '.diff' || '.patch' => (Symbols.difference_rounded, green),
       // Shell & Scripts
       '.sh' || '.bash' || '.zsh' || '.fish' || '.ps1' || '.psm1' || '.psd1' ||
-      '.bat' || '.cmd' => (Icons.terminal_rounded, green),
+      '.bat' || '.cmd' => (Symbols.terminal_rounded, green),
       // Executables, Installers & Native Libraries (Antigravity window-gear style)
       '.exe' || '.msi' || '.app' || '.appimage' || '.dmg' || '.pkg' ||
       '.deb' || '.rpm' || '.apk' || '.aab' || '.ipa' || '.msix' =>
-        (Icons.settings_applications_outlined, slate),
+        (Symbols.settings_applications_rounded, slate),
       '.dll' || '.so' || '.dylib' || '.lib' || '.a' || '.o' || '.obj' ||
-      '.pdb' || '.wasm' => (Icons.extension_outlined, slate),
+      '.pdb' || '.wasm' => (Symbols.extension_rounded, slate),
       // Images & Vector
       '.png' || '.jpg' || '.jpeg' || '.gif' || '.svg' || '.webp' || '.ico' ||
       '.bmp' || '.tif' || '.tiff' || '.avif' || '.heic' || '.psd' || '.fig' =>
-        (Icons.image_outlined, green),
+        (Symbols.image_rounded, green),
       // Audio & Video
       '.mp4' || '.mov' || '.webm' || '.mkv' || '.avi' || '.m4v' =>
-        (Icons.movie_outlined, purple),
+        (Symbols.movie_rounded, purple),
       '.mp3' || '.wav' || '.ogg' || '.flac' || '.m4a' || '.aac' =>
-        (Icons.audio_file_outlined, purple),
+        (Symbols.audio_file_rounded, purple),
       // Fonts
       '.ttf' || '.otf' || '.woff' || '.woff2' || '.eot' =>
-        (Icons.font_download_outlined, amber),
+        (Symbols.font_download_rounded, amber),
       // Archives & Packages
       '.zip' || '.tar' || '.gz' || '.tgz' || '.bz2' || '.xz' || '.7z' ||
       '.rar' || '.zst' || '.jar' || '.war' || '.whl' || '.nupkg' || '.vsix' =>
-        (Icons.folder_zip_outlined, amber),
+        (Symbols.folder_zip_rounded, amber),
       // Keys & Certificates
       '.pem' || '.crt' || '.cer' || '.key' || '.p12' || '.pfx' || '.pub' ||
-      '.jks' || '.keystore' => (Icons.vpn_key_outlined, amber),
-      _ => (Icons.description_outlined, scheme.onSurfaceVariant),
+      '.jks' || '.keystore' => (Symbols.vpn_key_rounded, amber),
+      _ => (Symbols.description_rounded, scheme.onSurfaceVariant),
     };
   }
 

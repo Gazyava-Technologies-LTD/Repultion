@@ -471,8 +471,8 @@ class _ChatStepCardState extends State<ChatStepCard> {
                       _miniAction(
                         context,
                         icon: _copied
-                            ? Icons.check_rounded
-                            : Icons.copy_rounded,
+                            ? Symbols.check_rounded
+                            : Symbols.content_copy_rounded,
                         tooltip: context.tr('Copy message'),
                         onTap: () => _copyText(displayText),
                       ),
@@ -480,7 +480,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                         const SizedBox(width: 2),
                         _miniAction(
                           context,
-                          icon: Icons.edit_outlined,
+                          icon: Symbols.edit_rounded,
                           tooltip: context.tr('Edit & resend message'),
                           onTap: widget.onEditMessage!,
                         ),
@@ -489,7 +489,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                         const SizedBox(width: 2),
                         _miniAction(
                           context,
-                          icon: Icons.history_rounded,
+                          icon: Symbols.history_rounded,
                           tooltip: context.tr('Revert to here'),
                           onTap: widget.onRevertHere!,
                         ),
@@ -512,7 +512,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                     Padding(
                       padding: const EdgeInsets.only(top: 2),
                       child: Icon(
-                        Icons.graphic_eq_rounded,
+                        Symbols.graphic_eq_rounded,
                         size: 14,
                         color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
                       ),
@@ -584,7 +584,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                             )
                           else
                             Icon(
-                              Icons.psychology_alt_rounded,
+                              Symbols.psychology_alt_rounded,
                               size: 16,
                               color: scheme.primary,
                             ),
@@ -612,7 +612,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                                 : ExpressiveMotion.durationFast,
                             curve: ExpressiveMotion.emphasizedDecelerate,
                             child: Icon(
-                              Icons.expand_more_rounded,
+                              Symbols.expand_more_rounded,
                               size: 16,
                               color: scheme.onSurfaceVariant,
                             ),
@@ -770,7 +770,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
               if (step.text.trim().isNotEmpty)
                 _miniAction(
                   context,
-                  icon: _copied ? Icons.check_rounded : Icons.copy_rounded,
+                  icon: _copied ? Symbols.check_rounded : Symbols.content_copy_rounded,
                   tooltip: context.tr('Copy response'),
                   onTap: () => _copyText(step.text),
                 ),
@@ -778,25 +778,21 @@ class _ChatStepCardState extends State<ChatStepCard> {
                 _miniAction(
                   context,
                   key: const ValueKey('step_insert_to_main'),
-                  icon: Icons.subdirectory_arrow_left_rounded,
+                  icon: Symbols.subdirectory_arrow_left_rounded,
                   tooltip: context.tr('Insert to main conversation'),
                   onTap: widget.onInsertToMain!,
                 ),
               if (widget.onFeedback != null && step.messageId.isNotEmpty) ...[
                 _miniAction(
                   context,
-                  icon: feedback == true
-                      ? Icons.thumb_up_rounded
-                      : Icons.thumb_up_outlined,
+                  icon: Symbols.thumb_up_rounded,
                   tooltip: context.tr('Good response'),
                   active: feedback == true,
                   onTap: () => submitFeedback(true),
                 ),
                 _miniAction(
                   context,
-                  icon: feedback == false
-                      ? Icons.thumb_down_rounded
-                      : Icons.thumb_down_outlined,
+                  icon: Symbols.thumb_down_rounded,
                   tooltip: context.tr('Bad response'),
                   active: feedback == false,
                   onTap: () => submitFeedback(false),
@@ -805,7 +801,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
               if (widget.onRevertHere != null)
                 _miniAction(
                   context,
-                  icon: Icons.history_rounded,
+                  icon: Symbols.history_rounded,
                   tooltip: context.tr('Revert to this step'),
                   onTap: widget.onRevertHere!,
                 ),
@@ -822,7 +818,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
-                    Icons.timer_outlined,
+                    Symbols.timer_rounded,
                     size: 12,
                     color: captionStyle?.color,
                   ),
@@ -879,6 +875,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
           child: Icon(
             icon,
             size: 15,
+            fill: active ? 1 : 0,
             color: active ? scheme.primary : scheme.onSurfaceVariant,
           ),
         ),
@@ -927,7 +924,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                     padding: const EdgeInsets.fromLTRB(16, 10, 10, 8),
                     child: Row(
                       children: [
-                        Icon(Icons.image_outlined, size: 16, color: scheme.primary),
+                        Icon(Symbols.image_rounded, size: 16, color: scheme.primary),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
@@ -943,7 +940,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                           tooltip: dialogCtx.tr('Close'),
                           visualDensity: VisualDensity.compact,
                           onPressed: () => Navigator.of(dialogCtx).pop(),
-                          icon: const Icon(Icons.close_rounded, size: 18),
+                          icon: const Icon(Symbols.close_rounded, size: 18),
                         ),
                       ],
                     ),
@@ -963,7 +960,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                                   filterQuality: FilterQuality.medium,
                                   cacheWidth: cacheWidth,
                                   errorBuilder: (_, _, _) => const Icon(
-                                    Icons.broken_image_outlined,
+                                    Symbols.broken_image_rounded,
                                     size: 32,
                                   ),
                                 )
@@ -973,7 +970,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                                   filterQuality: FilterQuality.medium,
                                   cacheWidth: cacheWidth,
                                   errorBuilder: (_, _, _) => const Icon(
-                                    Icons.broken_image_outlined,
+                                    Symbols.broken_image_rounded,
                                     size: 32,
                                   ),
                                 ),
@@ -1007,7 +1004,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
       maxPx: 512,
     );
     final cache = bytes != null ? thumbnailCacheExtent(bytes, size, dpr) : null;
-    const placeholder = Icon(Icons.broken_image_outlined);
+    const placeholder = Icon(Symbols.broken_image_rounded);
     Widget? img;
     if (bytes != null) {
       img = Image.memory(
@@ -1150,7 +1147,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
     switch (status) {
       case 'done':
         return Icon(
-          Icons.check_circle_outline_rounded,
+          Symbols.check_circle_rounded,
           size: 16,
           color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
         );
@@ -1160,19 +1157,19 @@ class _ChatStepCardState extends State<ChatStepCard> {
         );
       case 'failed':
         return Icon(
-          Icons.error_outline_rounded,
+          Symbols.error_rounded,
           size: 16,
           color: scheme.error,
         );
       case 'skipped':
         return Icon(
-          Icons.remove_circle_outline_rounded,
+          Symbols.remove_circle_outline_rounded,
           size: 16,
           color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
         );
       default:
         return Icon(
-          Icons.radio_button_unchecked_rounded,
+          Symbols.radio_button_unchecked_rounded,
           size: 16,
           color: scheme.onSurfaceVariant.withValues(alpha: 0.65),
         );
@@ -1191,7 +1188,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
           Row(
             children: [
               const ExpressiveIconBadge(
-                icon: Icons.campaign_rounded,
+                icon: Symbols.campaign_rounded,
                 size: 28,
                 iconSize: 16,
                 accent: ExpressiveAccent.primary,
@@ -1224,7 +1221,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
           if (step.fileUri != null && widget.onOpenFile != null) ...[
             const SizedBox(height: 10),
             ActionChip(
-              avatar: const Icon(Icons.description_outlined, size: 16),
+              avatar: const Icon(Symbols.description_rounded, size: 16),
               label: Text(
                 step.subtitle,
                 maxLines: 1,
@@ -1248,7 +1245,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
       child: Row(
         children: [
           const ExpressiveIconBadge(
-            icon: Icons.checklist_rounded,
+            icon: Symbols.checklist_rounded,
             size: 32,
             iconSize: 18,
             accent: ExpressiveAccent.secondary,
@@ -1287,7 +1284,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
       children: [
         ExpressiveNotice(
           color: scheme.error,
-          icon: Icons.error_outline_rounded,
+          icon: Symbols.error_rounded,
           text: step.text,
           action: hasDetails
               ? TextButton(
@@ -1655,7 +1652,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
         padding: const EdgeInsets.only(top: 10),
         child: Row(
           children: [
-            Icon(Icons.help_outline_rounded, size: 16, color: scheme.primary),
+            Icon(Symbols.help_outline_rounded, size: 16, color: scheme.primary),
             const SizedBox(width: 8),
             Expanded(
               child: Text(
@@ -1682,7 +1679,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
         child: Row(
           children: [
             Icon(
-              Icons.info_outline_rounded,
+              Symbols.info_rounded,
               size: 16,
               color: scheme.onSurfaceVariant,
             ),
@@ -1719,8 +1716,8 @@ class _ChatStepCardState extends State<ChatStepCard> {
             children: [
               Icon(
                 widget.interactionAnswered
-                    ? Icons.check_circle_outline_rounded
-                    : Icons.verified_user_outlined,
+                    ? Symbols.check_circle_rounded
+                    : Symbols.verified_user_rounded,
                 size: 16,
                 color: scheme.primary,
               ),
@@ -2105,11 +2102,11 @@ class _AskQuestionCardState extends State<AskQuestionCard> {
                           );
                       final icon = multi
                           ? (isSel
-                                ? Icons.check_box_rounded
-                                : Icons.check_box_outline_blank_rounded)
+                                ? Symbols.check_box_rounded
+                                : Symbols.check_box_outline_blank_rounded)
                           : (isSel
-                                ? Icons.radio_button_checked_rounded
-                                : Icons.radio_button_unchecked_rounded);
+                                ? Symbols.radio_button_checked_rounded
+                                : Symbols.radio_button_unchecked_rounded);
                       return Semantics(
                         inMutuallyExclusiveGroup: !multi,
                         checked: isSel,
@@ -2231,8 +2228,8 @@ class _AskQuestionCardState extends State<AskQuestionCard> {
                   children: [
                     Icon(
                       widget.answered
-                          ? Icons.check_circle_outline_rounded
-                          : Icons.verified_user_outlined,
+                          ? Symbols.check_circle_rounded
+                          : Symbols.verified_user_rounded,
                       size: 16,
                       color: scheme.primary,
                     ),
@@ -2377,14 +2374,14 @@ class _ToolPillHeader extends StatelessWidget {
         step.rawType.toUpperCase().contains('ASK_QUESTION') ||
         resolveAskQuestionSpec(step) != null;
     final icon = isAskQuestion
-        ? Icons.help_outline_rounded
+        ? Symbols.help_outline_rounded
         : switch (step.kind) {
-            ChatStepKind.runCommand => Icons.terminal_rounded,
-            ChatStepKind.viewFile => Icons.visibility_outlined,
-            ChatStepKind.codeAction => Icons.edit_note_rounded,
-            ChatStepKind.mcpTool => Icons.extension_rounded,
-            ChatStepKind.search => Icons.search_rounded,
-            _ => Icons.handyman_outlined,
+            ChatStepKind.runCommand => Symbols.terminal_rounded,
+            ChatStepKind.viewFile => Symbols.visibility_rounded,
+            ChatStepKind.codeAction => Symbols.edit_note_rounded,
+            ChatStepKind.mcpTool => Symbols.extension_rounded,
+            ChatStepKind.search => Symbols.search_rounded,
+            _ => Symbols.handyman_rounded,
           };
 
     final stepDur = step.effectiveThinkingDuration;
@@ -2514,8 +2511,8 @@ class _ToolPillHeader extends StatelessWidget {
                 const SizedBox(width: 4),
                 Icon(
                   expanded
-                      ? Icons.expand_less_rounded
-                      : Icons.expand_more_rounded,
+                      ? Symbols.expand_less_rounded
+                      : Symbols.expand_more_rounded,
                   size: 18,
                   color: scheme.onSurfaceVariant,
                 ),

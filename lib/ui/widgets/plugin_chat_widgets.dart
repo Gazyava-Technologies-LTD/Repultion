@@ -189,7 +189,7 @@ class PluginLogoAvatar extends StatelessWidget {
         decoration: BoxDecoration(color: bg, borderRadius: radius),
         child: Center(
           child: trimmed.isEmpty
-              ? Icon(Icons.extension_rounded, size: size * 0.56, color: fg)
+              ? Icon(Symbols.extension_rounded, size: size * 0.56, color: fg)
               : Text(
                   trimmed.characters.first.toUpperCase(),
                   style: TextStyle(
@@ -374,7 +374,7 @@ Future<bool> confirmAndInstallMarketplaceItem(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Icon(
-                            Icons.warning_amber_rounded,
+                            Symbols.warning_rounded,
                             size: 18,
                             color: scheme.onErrorContainer,
                           ),
@@ -708,7 +708,7 @@ class _InlinePluginMarketplaceCardState
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       Icon(
-                                        Icons.download_outlined,
+                                        Symbols.download_rounded,
                                         size: 12,
                                         color: scheme.onSurfaceVariant,
                                       ),
@@ -846,7 +846,7 @@ class _InlinePluginMarketplaceCardState
                     color: scheme.onPrimary,
                     semanticLabel: context.tr('Adding plugin'),
                   )
-                : const Icon(Icons.add_rounded, size: 16),
+                : const Icon(Symbols.add_rounded, size: 16),
             label: Text(isInstalling ? context.tr('Adding…') : context.tr('Add')),
           ),
         ),
@@ -857,7 +857,7 @@ class _InlinePluginMarketplaceCardState
                 : () => unawaited(
                       ctrl.openExternalPluginUrl(_item!.effectiveDocsUrl),
                     ),
-            icon: const Icon(Icons.open_in_new_rounded, size: 15),
+            icon: const Icon(Symbols.open_in_new_rounded, size: 15),
             label: Text(context.tr('Docs')),
           ),
       ];
@@ -873,7 +873,7 @@ class _InlinePluginMarketplaceCardState
                   ctrl.isPluginToggling(installed)
               ? null
               : () => unawaited(ctrl.togglePluginEnabled(installed, true)),
-          icon: const Icon(Icons.power_settings_new_rounded, size: 16),
+          icon: const Icon(Symbols.power_settings_new_rounded, size: 16),
           label: Text(context.tr('Enable')),
         ),
       );
@@ -889,7 +889,7 @@ class _InlinePluginMarketplaceCardState
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(
-                Icons.check_circle_rounded,
+                Symbols.check_circle_rounded,
                 size: 14,
                 color: scheme.onPrimaryContainer,
               ),
@@ -913,7 +913,7 @@ class _InlinePluginMarketplaceCardState
           onPressed: widget.onOpenPlugin == null
               ? null
               : () => widget.onOpenPlugin!(installed.pluginKey.encode()),
-          icon: const Icon(Icons.login_rounded, size: 16),
+          icon: const Icon(Symbols.login_rounded, size: 16),
           label: Text(context.tr('Sign in')),
         ),
       );
@@ -944,7 +944,7 @@ class _InlinePluginMarketplaceCardState
                         isUpgrade: true,
                       ),
                     ),
-            icon: const Icon(Icons.system_update_alt_rounded, size: 16),
+            icon: const Icon(Symbols.system_update_alt_rounded, size: 16),
             label: Text(
               update.latestVersion.isNotEmpty
                   ? context.tr('Update to v{0}', [update.latestVersion])
@@ -959,7 +959,7 @@ class _InlinePluginMarketplaceCardState
       actions.add(
         OutlinedButton.icon(
           onPressed: () => widget.onOpenPlugin!(installed.pluginKey.encode()),
-          icon: const Icon(Icons.tune_rounded, size: 15),
+          icon: const Icon(Symbols.tune_rounded, size: 15),
           label: Text(context.tr('Manage')),
         ),
       );
@@ -1047,7 +1047,7 @@ class InlineCustomizationPill extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.extension_rounded, size: 13, color: fg),
+                  Icon(Symbols.extension_rounded, size: 13, color: fg),
                   const SizedBox(width: 4),
                   Flexible(
                     child: Text(
@@ -1062,7 +1062,7 @@ class InlineCustomizationPill extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 2),
-                  Icon(Icons.chevron_right_rounded, size: 13, color: fg),
+                  Icon(Symbols.chevron_right_rounded, size: 13, color: fg),
                 ],
               ),
             ),
@@ -1129,7 +1129,7 @@ class InlineSidecarPill extends StatelessWidget {
                     ),
                     const SizedBox(width: 4),
                   ] else ...[
-                    Icon(Icons.space_dashboard_outlined, size: 13, color: fg),
+                    Icon(Symbols.space_dashboard_rounded, size: 13, color: fg),
                     const SizedBox(width: 4),
                   ],
                   Flexible(
@@ -1145,7 +1145,7 @@ class InlineSidecarPill extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 3),
-                  Icon(Icons.open_in_new_rounded, size: 11.5, color: fg),
+                  Icon(Symbols.open_in_new_rounded, size: 11.5, color: fg),
                 ],
               ),
             ),
@@ -1191,7 +1191,7 @@ class InlineConversationPill extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
-                    Icons.chat_bubble_outline_rounded,
+                    Symbols.chat_bubble_rounded,
                     size: 12.5,
                     color: scheme.primary,
                   ),
@@ -1236,7 +1236,7 @@ class _ReducedMotionSpinner extends StatelessWidget {
       dimension: size,
       child: MediaQuery.disableAnimationsOf(context)
           ? Icon(
-              Icons.hourglass_top_rounded,
+              Symbols.hourglass_top_rounded,
               size: size,
               color: effectiveColor,
               semanticLabel: context.tr(semanticLabel),
@@ -1317,7 +1317,7 @@ class _McpAppInlineCardState extends State<McpAppInlineCard> {
         builder: (ctx) => AlertDialog(
           title: Row(
             children: [
-              const Icon(Icons.code_rounded, size: 18),
+              const Icon(Symbols.code_rounded, size: 18),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -1350,7 +1350,7 @@ class _McpAppInlineCardState extends State<McpAppInlineCard> {
                 onPressed: () {
                   Clipboard.setData(ClipboardData(text: html));
                 },
-                icon: const Icon(Icons.copy_rounded, size: 15),
+                icon: const Icon(Symbols.content_copy_rounded, size: 15),
                 label: Text(ctx.tr('Copy')),
               ),
             FilledButton(
@@ -1478,7 +1478,7 @@ class _McpAppInlineCardState extends State<McpAppInlineCard> {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.widgets_outlined, size: 15, color: scheme.primary),
+                    Icon(Symbols.widgets_rounded, size: 15, color: scheme.primary),
                     const SizedBox(width: 6),
                     Flexible(
                       child: Text(
@@ -1509,13 +1509,13 @@ class _McpAppInlineCardState extends State<McpAppInlineCard> {
                         widget.onOpenInSidePane != null)
                       TextButton.icon(
                         onPressed: widget.onOpenInSidePane,
-                        icon: const Icon(Icons.view_sidebar_outlined, size: 14),
+                        icon: const Icon(Symbols.view_sidebar_rounded, size: 14),
                         label: Text(context.tr('Open in Side Pane')),
                       ),
                     if (widget.controller != null)
                       TextButton.icon(
                         onPressed: _loadingHtml ? null : _inspectHtml,
-                        icon: const Icon(Icons.code_rounded, size: 14),
+                        icon: const Icon(Symbols.code_rounded, size: 14),
                         label: Text(context.tr('Inspect HTML')),
                       ),
                     if (widget.controller != null && widget.toolName.isNotEmpty)
@@ -1523,7 +1523,7 @@ class _McpAppInlineCardState extends State<McpAppInlineCard> {
                         onPressed: _rerunning ? null : _rerun,
                         icon: _rerunning
                             ? const _ReducedMotionSpinner(size: 12)
-                            : const Icon(Icons.refresh_rounded, size: 14),
+                            : const Icon(Symbols.refresh_rounded, size: 14),
                         label: Text(context.tr('Re-run')),
                       ),
                     if (structured != null)
@@ -1532,8 +1532,8 @@ class _McpAppInlineCardState extends State<McpAppInlineCard> {
                         onPressed: () => setState(() => _showRawJson = !_showRawJson),
                         icon: Icon(
                           _showRawJson
-                              ? Icons.table_rows_outlined
-                              : Icons.data_object_rounded,
+                              ? Symbols.table_rows_rounded
+                              : Symbols.data_object_rounded,
                           size: 15,
                         ),
                       ),
@@ -1560,7 +1560,7 @@ class _McpAppInlineCardState extends State<McpAppInlineCard> {
                 if (_rerunError != null) ...[
                   ExpressiveNotice(
                     color: scheme.error,
-                    icon: Icons.error_outline_rounded,
+                    icon: Symbols.error_rounded,
                     text: _rerunError!,
                   ),
                   const SizedBox(height: 8),

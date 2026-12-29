@@ -389,7 +389,7 @@ class _SplitHeader extends StatelessWidget {
         children: [
           if (!ctrl.splitIsSideQuestion) ...[
             Icon(
-              Icons.vertical_split_rounded,
+              Symbols.vertical_split_rounded,
               color: scheme.onSurfaceVariant,
               size: 16,
             ),
@@ -415,13 +415,13 @@ class _SplitHeader extends StatelessWidget {
               tooltip: context.tr('Insert to main conversation'),
               visualDensity: VisualDensity.compact,
               onPressed: () => _insertSideQuestionToMain(context, ctrl, cid),
-              icon: const Icon(Icons.reply_rounded, size: 16),
+              icon: const Icon(Symbols.reply_rounded, size: 16),
             ),
           IconButton(
             tooltip: context.tr('Close Split View'),
             visualDensity: VisualDensity.compact,
             onPressed: ctrl.closeSplitConversation,
-            icon: const Icon(Icons.close_rounded, size: 16),
+            icon: const Icon(Symbols.close_rounded, size: 16),
           ),
         ],
       ),
@@ -503,7 +503,7 @@ class _SplitHistoryState extends State<_SplitHistory> {
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(
-            Icons.subdirectory_arrow_left_rounded,
+            Symbols.subdirectory_arrow_left_rounded,
             size: 13,
             color: scheme.onSurfaceVariant,
           ),
@@ -904,7 +904,7 @@ class _SplitQueue extends StatelessWidget {
               visualDensity: VisualDensity.compact,
               color: detailColor,
               onPressed: () => ctrl.retryQueuedMessage(message),
-              icon: const Icon(Icons.refresh_rounded, size: 16),
+              icon: const Icon(Symbols.refresh_rounded, size: 16),
             ),
           if (!message.sending && !message.editing) ...[
             if (error == null)
@@ -913,21 +913,21 @@ class _SplitQueue extends StatelessWidget {
                 visualDensity: VisualDensity.compact,
                 color: scheme.primary,
                 onPressed: () => ctrl.sendQueuedMessageNow(message),
-                icon: const Icon(Icons.send_rounded, size: 16),
+                icon: const Icon(Symbols.send_rounded, size: 16),
               ),
             IconButton(
               tooltip: context.tr('Edit queued message'),
               visualDensity: VisualDensity.compact,
               color: detailColor,
               onPressed: () => editQueuedMessageDialog(context, ctrl, message),
-              icon: const Icon(Icons.edit_outlined, size: 16),
+              icon: const Icon(Symbols.edit_rounded, size: 16),
             ),
             IconButton(
               tooltip: context.tr('Dismiss message'),
               visualDensity: VisualDensity.compact,
               color: detailColor,
               onPressed: () => ctrl.dismissQueuedMessage(message),
-              icon: const Icon(Icons.close_rounded, size: 16),
+              icon: const Icon(Symbols.close_rounded, size: 16),
             ),
           ],
         ],
@@ -1290,8 +1290,8 @@ class _SplitComposerState extends State<_SplitComposer> {
                         ),
                         child: Icon(
                           stop
-                              ? Icons.stop_rounded
-                              : Icons.arrow_forward_rounded,
+                              ? Symbols.stop_rounded
+                              : Symbols.arrow_forward_rounded,
                           size: 18,
                         ),
                       ),

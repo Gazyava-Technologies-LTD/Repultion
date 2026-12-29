@@ -40,7 +40,7 @@ class AppSidebar extends StatelessWidget {
             children: [
               navRow(
                 context,
-                icon: Icons.add_rounded,
+                icon: Symbols.add_rounded,
                 label: context.tr('New Conversation'),
                 primary: true,
                 selected:
@@ -55,7 +55,7 @@ class AppSidebar extends StatelessWidget {
               const SizedBox(height: ExpressiveSpacing.small),
               navRow(
                 context,
-                icon: Icons.schedule_rounded,
+                icon: Symbols.schedule_rounded,
                 label: context.tr('Automations'),
                 selected:
                     shell.section == ShellSection.tools &&
@@ -68,7 +68,7 @@ class AppSidebar extends StatelessWidget {
               const SizedBox(height: ExpressiveSpacing.hairline),
               navRow(
                 context,
-                icon: Icons.extension_outlined,
+                icon: Symbols.extension_rounded,
                 label: context.tr('Plugins'),
                 selected:
                     shell.section == ShellSection.tools &&
@@ -90,7 +90,7 @@ class AppSidebar extends StatelessWidget {
         children: [
           navRow(
             context,
-            icon: Icons.settings_outlined,
+            icon: Symbols.settings_rounded,
             label: context.tr('Settings'),
             selected: shell.settingsOpen,
             onTap: shell.openSettings,
@@ -145,7 +145,7 @@ class SidebarToolbar extends StatelessWidget {
                 visualDensity: VisualDensity.compact,
                 onPressed: shell.toggleSidebar,
                 icon: Icon(
-                  Icons.view_sidebar_outlined,
+                  Symbols.view_sidebar_rounded,
                   size: ExpressiveIconSize.small,
                   color: scheme.onSurfaceVariant,
                 ),
@@ -158,7 +158,7 @@ class SidebarToolbar extends StatelessWidget {
                   workspaceUri: ctrl.settings.activeWorkspaceUri,
                 ),
                 icon: Icon(
-                  Icons.open_in_new_rounded,
+                  Symbols.open_in_new_rounded,
                   size: ExpressiveIconSize.small,
                   color: scheme.onSurfaceVariant,
                 ),
@@ -169,7 +169,7 @@ class SidebarToolbar extends StatelessWidget {
                   visualDensity: VisualDensity.compact,
                   onPressed: ctrl.refreshConversations,
                   icon: Icon(
-                    Icons.refresh_rounded,
+                    Symbols.refresh_rounded,
                     size: ExpressiveIconSize.small,
                     color: scheme.onSurfaceVariant,
                   ),
@@ -180,7 +180,7 @@ class SidebarToolbar extends StatelessWidget {
                     : null,
                 tooltip: context.tr('Filter conversations'),
                 icon: Icon(
-                  Icons.filter_list_rounded,
+                  Symbols.filter_list_rounded,
                   size: ExpressiveIconSize.small,
                   color: shell.sidebarFilter == 'all'
                       ? scheme.onSurfaceVariant
@@ -214,8 +214,8 @@ class SidebarToolbar extends StatelessWidget {
                 onPressed: shell.toggleSidebarSearch,
                 icon: Icon(
                   shell.searchOpen
-                      ? Icons.close_rounded
-                      : Icons.search_rounded,
+                      ? Symbols.close_rounded
+                      : Symbols.search_rounded,
                   size: ExpressiveIconSize.small,
                   color: shell.searchOpen
                       ? scheme.primary

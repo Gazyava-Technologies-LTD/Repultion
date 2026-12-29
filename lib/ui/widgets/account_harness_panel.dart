@@ -106,12 +106,12 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
   }
 
   IconData _toolIcon(ChatStepKind kind) => switch (kind) {
-        ChatStepKind.runCommand => Icons.terminal_rounded,
-        ChatStepKind.viewFile => Icons.visibility_outlined,
-        ChatStepKind.codeAction => Icons.edit_note_rounded,
-        ChatStepKind.mcpTool => Icons.extension_rounded,
-        ChatStepKind.search => Icons.search_rounded,
-        _ => Icons.handyman_outlined,
+        ChatStepKind.runCommand => Symbols.terminal_rounded,
+        ChatStepKind.viewFile => Symbols.visibility_rounded,
+        ChatStepKind.codeAction => Symbols.edit_note_rounded,
+        ChatStepKind.mcpTool => Symbols.extension_rounded,
+        ChatStepKind.search => Symbols.search_rounded,
+        _ => Symbols.handyman_rounded,
       };
 
   Future<void> _copyText(BuildContext context, String text, String label) async {
@@ -358,7 +358,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                         ? null
                         : _harness.powerOnSelectedNodes,
                     icon: const Icon(
-                      Icons.power_settings_new_rounded,
+                      Symbols.power_settings_new_rounded,
                       size: 15,
                     ),
                     label: Text(context.tr('Power On All')),
@@ -368,7 +368,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                       onPressed: controlsLocked
                           ? null
                           : _harness.powerOffAllPoolNodes,
-                      icon: const Icon(Icons.stop_circle_outlined, size: 15),
+                      icon: const Icon(Symbols.stop_circle_rounded, size: 15),
                       label: Text(context.tr('Stop Workers')),
                     ),
                   if (selectedCount < accounts.length)
@@ -409,7 +409,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Icon(
-                              Icons.bedtime_outlined,
+                              Symbols.bedtime_rounded,
                               size: 15,
                               color: scheme.onSurfaceVariant,
                             ),
@@ -510,7 +510,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                           backgroundColor: scheme.errorContainer,
                           foregroundColor: scheme.onErrorContainer,
                         ),
-                        icon: const Icon(Icons.stop_rounded, size: 16),
+                        icon: const Icon(Symbols.stop_rounded, size: 16),
                         label: Text(context.tr('Stop Swarm')),
                       ),
                     )
@@ -521,7 +521,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                         onPressed: runnableCount == 0
                             ? null
                             : _harness.approvePlanAndExecute,
-                        icon: const Icon(Icons.play_arrow_rounded, size: 16),
+                        icon: const Icon(Symbols.play_arrow_rounded, size: 16),
                         label: Text(
                           runnableCount == 1
                               ? context.tr('Launch 1 Node')
@@ -540,7 +540,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                         onPressed: selectedCount == 0
                             ? null
                             : () => _confirmStartRun(context),
-                        icon: const Icon(Icons.bolt_rounded, size: 16),
+                        icon: const Icon(Symbols.bolt_rounded, size: 16),
                         label: Text(
                           selectedCount > 1
                               ? context.tr('Run Swarm ({0}x)', [selectedCount])
@@ -556,7 +556,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                         onPressed: () => _confirmResetRun(context),
                         tooltip: context.tr('Clear run'),
                         icon: Icon(
-                          Icons.delete_sweep_outlined,
+                          Symbols.delete_sweep_rounded,
                           size: 18,
                           color: scheme.onSurfaceVariant,
                         ),
@@ -590,7 +590,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Icon(
-                                Icons.info_outline_rounded,
+                                Symbols.info_rounded,
                                 size: 14,
                                 color: scheme.onSecondaryContainer,
                               ),
@@ -626,7 +626,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Icon(
-                            Icons.warning_amber_rounded,
+                            Symbols.warning_rounded,
                             size: 16,
                             color: scheme.onTertiaryContainer,
                           ),
@@ -676,7 +676,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Icon(
-                        Icons.error_outline_rounded,
+                        Symbols.error_rounded,
                         size: 16,
                         color: scheme.onErrorContainer,
                       ),
@@ -723,7 +723,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                         onPressed: () =>
                             _cleanupWorktrees(context, force: true),
                         icon: Icon(
-                          Icons.delete_forever_outlined,
+                          Symbols.delete_forever_rounded,
                           size: 14,
                           color: scheme.error,
                         ),
@@ -857,7 +857,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
             TextButton.icon(
               onPressed: () => _cleanupWorktrees(context, force: true),
               icon: Icon(
-                Icons.delete_forever_outlined,
+                Symbols.delete_forever_rounded,
                 size: 14,
                 color: scheme.error,
               ),
@@ -875,7 +875,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
           child: Row(
             children: [
               Icon(
-                Icons.fork_right_rounded,
+                Symbols.fork_right_rounded,
                 size: 14,
                 color: scheme.primary,
               ),
@@ -957,7 +957,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
         children: [
           Row(
             children: [
-              Icon(Icons.forum_outlined, size: 15, color: scheme.primary),
+              Icon(Symbols.forum_rounded, size: 15, color: scheme.primary),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
@@ -1024,7 +1024,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                 IconButton.filledTonal(
                   onPressed: () => unawaited(_sendBoardMessage()),
                   tooltip: context.tr('Send to Swarm Board'),
-                  icon: const Icon(Icons.send_rounded, size: 16),
+                  icon: const Icon(Symbols.send_rounded, size: 16),
                 ),
               ],
             ),
@@ -1051,7 +1051,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Icon(
-              Icons.info_outline_rounded,
+              Symbols.info_rounded,
               size: 13,
               color: scheme.onSurfaceVariant,
             ),
@@ -1302,8 +1302,8 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                         )
                       : Icon(
                           status.isRunning
-                              ? Icons.power_off_outlined
-                              : Icons.play_arrow_rounded,
+                              ? Symbols.power_off_rounded
+                              : Symbols.play_arrow_rounded,
                           color: status.isRunning
                               ? scheme.onSurfaceVariant
                               : scheme.primary,
@@ -1377,57 +1377,57 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
     final (label, icon, showProgress) = switch (_harness.phase) {
       HarnessPhase.booting => (
         context.tr('Booting account workers in parallel…'),
-        Icons.power_settings_new_rounded,
+        Symbols.power_settings_new_rounded,
         true,
       ),
       HarnessPhase.preflight => (
         context.tr('Pre-flight checking auth & quota across nodes…'),
-        Icons.verified_user_outlined,
+        Symbols.verified_user_rounded,
         true,
       ),
       HarnessPhase.decomposing => (
         context.tr('Lead account splitting task with workspace context…'),
-        Icons.call_split_rounded,
+        Symbols.call_split_rounded,
         true,
       ),
       HarnessPhase.awaitingPlanApproval => (
         context.tr('Plan ready — edit slices if needed, then launch.'),
-        Icons.fact_check_outlined,
+        Symbols.fact_check_rounded,
         false,
       ),
       HarnessPhase.running => (
         context.tr('Running {0} / {1} accounts in parallel…', [_harness.slices.where((s) => s.status == HarnessNodeRunStatus.running || s.status == HarnessNodeRunStatus.waiting).length, _harness.slices.where((s) => s.status != HarnessNodeRunStatus.skipped).length]),
-        Icons.bolt_rounded,
+        Symbols.bolt_rounded,
         true,
       ),
       HarnessPhase.failover => (
         context.tr('Auto-failover: reassigning rate-limited slices to healthy nodes…'),
-        Icons.swap_horiz_rounded,
+        Symbols.swap_horiz_rounded,
         true,
       ),
       HarnessPhase.synthesizing => (
         context.tr('Synthesizing combined result on lead account…'),
-        Icons.merge_type_rounded,
+        Symbols.merge_type_rounded,
         true,
       ),
       HarnessPhase.completed => (
         completedDuration.isNotEmpty
             ? context.tr('Cluster run complete ({0})', [completedDuration])
             : context.tr('Cluster run complete'),
-        Icons.check_circle_outline_rounded,
+        Symbols.check_circle_rounded,
         false,
       ),
       HarnessPhase.cancelled => (
         context.tr('Cluster run cancelled'),
-        Icons.cancel_outlined,
+        Symbols.cancel_rounded,
         false,
       ),
       HarnessPhase.error => (
         context.tr('Cluster run finished with errors'),
-        Icons.error_outline_rounded,
+        Symbols.error_rounded,
         false,
       ),
-      HarnessPhase.idle => ('', Icons.circle, false),
+      HarnessPhase.idle => ('', Symbols.circle_rounded, false),
     };
 
     return Container(
@@ -1485,27 +1485,27 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
     final (statusColor, statusIcon) = switch (slice.status) {
       HarnessNodeRunStatus.completed => (
         scheme.tertiary,
-        Icons.check_circle_rounded,
+        Symbols.check_circle_rounded,
       ),
-      HarnessNodeRunStatus.failed => (scheme.error, Icons.error_rounded),
+      HarnessNodeRunStatus.failed => (scheme.error, Symbols.error_rounded),
       HarnessNodeRunStatus.timedOut => (
         scheme.error,
-        Icons.hourglass_disabled,
+        Symbols.hourglass_disabled_rounded,
       ),
       HarnessNodeRunStatus.cancelled => (
         scheme.onSurfaceVariant,
-        Icons.cancel_outlined,
+        Symbols.cancel_rounded,
       ),
       HarnessNodeRunStatus.waiting => (
         scheme.secondary,
-        Icons.pan_tool_alt_outlined,
+        Symbols.pan_tool_alt_rounded,
       ),
-      HarnessNodeRunStatus.running => (scheme.primary, Icons.bolt_rounded),
+      HarnessNodeRunStatus.running => (scheme.primary, Symbols.bolt_rounded),
       HarnessNodeRunStatus.skipped => (
         scheme.onSurfaceVariant,
-        Icons.skip_next_rounded,
+        Symbols.skip_next_rounded,
       ),
-      _ => (scheme.onSurfaceVariant, Icons.schedule_rounded),
+      _ => (scheme.onSurfaceVariant, Symbols.schedule_rounded),
     };
 
     final isPrimaryWorker =
@@ -1608,7 +1608,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                     tooltip: context.tr('Open worker in Split View'),
                     iconSize: 15,
                     icon: Icon(
-                      Icons.vertical_split_outlined,
+                      Symbols.vertical_split_rounded,
                       color: scheme.onSurfaceVariant,
                     ),
                   ),
@@ -1620,7 +1620,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                     onPressed: () => _harness.retryNode(slice.profileId),
                     tooltip: context.tr('Retry node'),
                     iconSize: 16,
-                    icon: Icon(Icons.refresh_rounded, color: scheme.primary),
+                    icon: Icon(Symbols.refresh_rounded, color: scheme.primary),
                   ),
                 if (slice.outputText.isNotEmpty)
                   IconButton(
@@ -1632,7 +1632,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                     tooltip: context.tr('Copy output'),
                     iconSize: 15,
                     icon: Icon(
-                      Icons.copy_rounded,
+                      Symbols.content_copy_rounded,
                       color: scheme.onSurfaceVariant,
                     ),
                   ),
@@ -1656,12 +1656,12 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                     children: [
                       Icon(
                         askSpec != null
-                            ? Icons.help_outline_rounded
+                            ? Symbols.help_outline_rounded
                             : readOnlyBlocked
-                            ? Icons.lock_outline_rounded
+                            ? Symbols.lock_rounded
                             : canBinaryApprove
-                            ? Icons.verified_user_outlined
-                            : Icons.info_outline_rounded,
+                            ? Symbols.verified_user_rounded
+                            : Symbols.info_rounded,
                         size: 15,
                         color: canBinaryApprove || askSpec != null
                             ? scheme.primary
@@ -1832,7 +1832,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   child: Row(
                     children: [
                       Icon(
-                        Icons.fork_right_rounded,
+                        Symbols.fork_right_rounded,
                         size: 14,
                         color: scheme.primary,
                       ),
@@ -2014,7 +2014,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
         const Divider(height: 9),
         Row(
           children: [
-            Icon(Icons.auto_awesome_rounded, size: 16, color: scheme.primary),
+            Icon(Symbols.auto_awesome_rounded, size: 16, color: scheme.primary),
             const SizedBox(width: 8),
             Expanded(
               child: Text(
@@ -2032,7 +2032,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
               ),
               tooltip: context.tr('Copy result'),
               iconSize: 16,
-              icon: Icon(Icons.copy_rounded, color: scheme.onSurfaceVariant),
+              icon: Icon(Symbols.content_copy_rounded, color: scheme.onSurfaceVariant),
             ),
           ],
         ),
@@ -2043,12 +2043,12 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
           children: [
             FilledButton.tonalIcon(
               onPressed: () => _continueInChat(context),
-              icon: const Icon(Icons.chat_bubble_outline_rounded, size: 14),
+              icon: const Icon(Symbols.chat_bubble_rounded, size: 14),
               label: Text(context.tr('Continue in Chat')),
             ),
             OutlinedButton.icon(
               onPressed: () => _addResultToChatContext(context),
-              icon: const Icon(Icons.add_comment_outlined, size: 14),
+              icon: const Icon(Symbols.add_comment_rounded, size: 14),
               label: Text(context.tr('Add to Context')),
             ),
           ],
@@ -2076,7 +2076,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
           child: Row(
             children: [
               Icon(
-                Icons.history_rounded,
+                Symbols.history_rounded,
                 size: 15,
                 color: scheme.onSurfaceVariant,
               ),
@@ -2099,8 +2099,8 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                 ),
               Icon(
                 _historyExpanded
-                    ? Icons.expand_less_rounded
-                    : Icons.expand_more_rounded,
+                    ? Symbols.expand_less_rounded
+                    : Symbols.expand_more_rounded,
                 size: 18,
                 color: scheme.onSurfaceVariant,
               ),
@@ -2153,7 +2153,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                           ),
                         ),
                         Icon(
-                          Icons.chevron_right_rounded,
+                          Symbols.chevron_right_rounded,
                           size: 16,
                           color: scheme.onSurfaceVariant,
                         ),

@@ -105,7 +105,7 @@ class _SidebarProjectsState extends State<SidebarProjects> {
               onPressed: ctrl.serverStatus.isRunning
                   ? () => shell.createNewProject(ctrl)
                   : null,
-              icon: const Icon(Icons.create_new_folder_outlined),
+              icon: const Icon(Symbols.create_new_folder_rounded),
             ),
             PopupMenuButton<String>(
               popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
@@ -144,7 +144,7 @@ class _SidebarProjectsState extends State<SidebarProjects> {
                 width: 32,
                 height: 32,
                 child: Icon(
-                  Icons.tune_rounded,
+                  Symbols.tune_rounded,
                   size: ExpressiveIconSize.inline,
                   color: scheme.onSurfaceVariant,
                 ),

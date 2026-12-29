@@ -1,4 +1,5 @@
 import 'package:agy_client/core/models.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/ui/pages/chat_page.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/theme.dart';
@@ -345,7 +346,7 @@ void main() {
       expect(
         find.descendant(
           of: find.byType(EditableText),
-          matching: find.byIcon(Icons.timer_outlined),
+          matching: find.byIcon(Symbols.timer_rounded),
         ),
         findsOneWidget,
       );
@@ -356,7 +357,7 @@ void main() {
       expect(
         find.descendant(
           of: find.byType(EditableText),
-          matching: find.byIcon(Icons.timer_outlined),
+          matching: find.byIcon(Symbols.timer_rounded),
         ),
         findsNothing,
       );
@@ -469,28 +470,28 @@ void main() {
       scheme: scheme,
     ).$1;
 
-    expect(iconFor('repultion.exe'), Icons.settings_applications_outlined);
-    expect(iconFor('file:///d:/build/repultion.exe'), Icons.settings_applications_outlined);
-    expect(iconFor('verify_svg_fit.py'), Icons.data_object_rounded);
-    expect(iconFor('file:///d:/repo/main.dart#L10-L20'), Icons.flutter_dash_rounded);
-    expect(iconFor('d:/repo/service.rs#L42'), Icons.settings_suggest_outlined);
-    expect(iconFor('Dockerfile'), Icons.view_in_ar_outlined);
-    expect(iconFor('CMakeLists.txt'), Icons.build_outlined);
-    expect(iconFor('flake.nix'), Icons.ac_unit_rounded);
-    expect(iconFor('pubspec.lock'), Icons.lock_outline_rounded);
-    expect(iconFor('README.md'), Icons.article_outlined);
-    expect(iconFor('spec.pdf'), Icons.picture_as_pdf_outlined);
-    expect(iconFor('archive.zip'), Icons.folder_zip_outlined);
-    expect(iconFor('font.ttf'), Icons.font_download_outlined);
-    expect(iconFor('index.html'), Icons.html_rounded);
-    expect(iconFor('theme.css'), Icons.css_rounded);
-    expect(iconFor('api.proto'), Icons.hub_outlined);
-    expect(iconFor('schema.sql'), Icons.storage_rounded);
-    expect(iconFor('cert.pem'), Icons.vpn_key_outlined);
-    expect(iconFor('demo.mp4'), Icons.movie_outlined);
-    expect(iconFor('clip.mp3'), Icons.audio_file_outlined);
-    expect(iconFor('libagy_core.so'), Icons.extension_outlined);
-    expect(iconFor('LICENSE'), Icons.gavel_outlined);
-    expect(iconFor('.env.local'), Icons.tune_rounded);
+    expect(iconFor('repultion.exe'), Symbols.settings_applications_rounded);
+    expect(iconFor('file:///d:/build/repultion.exe'), Symbols.settings_applications_rounded);
+    expect(iconFor('verify_svg_fit.py'), Symbols.data_object_rounded);
+    expect(iconFor('file:///d:/repo/main.dart#L10-L20'), Symbols.flutter_dash_rounded);
+    expect(iconFor('d:/repo/service.rs#L42'), Symbols.settings_suggest_rounded);
+    expect(iconFor('Dockerfile'), Symbols.view_in_ar_rounded);
+    expect(iconFor('CMakeLists.txt'), Symbols.build_rounded);
+    expect(iconFor('flake.nix'), Symbols.ac_unit_rounded);
+    expect(iconFor('pubspec.lock'), Symbols.lock_rounded);
+    expect(iconFor('README.md'), Symbols.article_rounded);
+    expect(iconFor('spec.pdf'), Symbols.picture_as_pdf_rounded);
+    expect(iconFor('archive.zip'), Symbols.folder_zip_rounded);
+    expect(iconFor('font.ttf'), Symbols.font_download_rounded);
+    expect(iconFor('index.html'), Symbols.html_rounded);
+    expect(iconFor('theme.css'), Symbols.css_rounded);
+    expect(iconFor('api.proto'), Symbols.hub_rounded);
+    expect(iconFor('schema.sql'), Symbols.storage_rounded);
+    expect(iconFor('cert.pem'), Symbols.vpn_key_rounded);
+    expect(iconFor('demo.mp4'), Symbols.movie_rounded);
+    expect(iconFor('clip.mp3'), Symbols.audio_file_rounded);
+    expect(iconFor('libagy_core.so'), Symbols.extension_rounded);
+    expect(iconFor('LICENSE'), Symbols.gavel_rounded);
+    expect(iconFor('.env.local'), Symbols.tune_rounded);
   });
 }
