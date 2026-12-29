@@ -167,7 +167,7 @@ ThemeData buildAgyTheme({
   final raw = ColorScheme.fromSeed(
     seedColor: effectiveSeed,
     brightness: brightness,
-    dynamicSchemeVariant: DynamicSchemeVariant.tonalSpot,
+    dynamicSchemeVariant: DynamicSchemeVariant.vibrant,
   );
   final refined = _refineSurfaceHierarchy(raw, brightness);
   final scheme = pluginTheme != null
@@ -349,18 +349,38 @@ ThemeData buildAgyTheme({
   );
 }
 
-/// Keep the editor at the quietest level and lift sidebars one step above it.
+/// Preserves a lively M3 tonal surface hierarchy while keeping the chat canvas
+/// calmly recessed below sidebars, cards, and popovers.
 ColorScheme _refineSurfaceHierarchy(ColorScheme s, Brightness brightness) {
   if (brightness == Brightness.dark) {
+    final surface = Color.alphaBlend(s.primary.withValues(alpha: 0.03), s.surface);
+    final lowest = Color.alphaBlend(
+      s.primary.withValues(alpha: 0.02),
+      s.surfaceContainerLowest,
+    );
+    final low = Color.alphaBlend(
+      s.primary.withValues(alpha: 0.045),
+      s.surfaceContainerLow,
+    );
+    final container = Color.alphaBlend(
+      s.primary.withValues(alpha: 0.06),
+      s.surfaceContainer,
+    );
+    final high = Color.alphaBlend(
+      s.primary.withValues(alpha: 0.075),
+      s.surfaceContainerHigh,
+    );
+    final highest = Color.alphaBlend(
+      s.primary.withValues(alpha: 0.09),
+      s.surfaceContainerHighest,
+    );
     return s.copyWith(
-      surface: s.surfaceContainerLowest,
-      surfaceContainerLow: s.surface,
-      surfaceContainer: s.surfaceContainerLow,
-      surfaceContainerLowest: Color.lerp(
-        s.surfaceContainerLowest,
-        Colors.black,
-        0.25,
-      )!,
+      surface: surface,
+      surfaceContainerLowest: lowest,
+      surfaceContainerLow: low,
+      surfaceContainer: container,
+      surfaceContainerHigh: high,
+      surfaceContainerHighest: highest,
     );
   }
   return s.copyWith(surface: const Color(0xFFFFFFFF));
