@@ -792,6 +792,9 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       _phase = HarnessPhase.decomposing;
       notifyListeners();
       final lead = _leadAccount(readyAccounts);
+      final leadModel = _resolveEffectiveRunModel(
+        snappedNodeOverrides[lead.id],
+      );
       String decomposedRaw = '';
       try {
         decomposedRaw = await _turns.run(
@@ -806,7 +809,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
             workspaceContext: wsContext,
             workspaceMode: _runWorkspaceMode,
           ),
-          modelId: _resolveEffectiveRunModel(snappedNodeOverrides[lead.id]).id,
+          modelId: leadModel.id,
+          modelOption: leadModel.option,
           workspaceUriOverride: null,
           includeWorkspace: false,
           isCoordinator: true,
@@ -1143,6 +1147,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         : wtUri;
 
     try {
+      final sliceModel = _resolveEffectiveRunModel(slice.modelOverride);
       final finalOutput = await _turns.run(
         workspaceMode: _runWorkspaceMode,
         workspaceUri: _runWorkspaceUri,
@@ -1152,7 +1157,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
             : 'node_$sliceProfileId',
         profileId: execProfileId,
         prompt: effectivePrompt,
-        modelId: _resolveEffectiveRunModel(slice.modelOverride).id,
+        modelId: sliceModel.id,
+        modelOption: sliceModel.option,
         workspaceUriOverride: effectiveWorkspaceUriOverride,
         includeWorkspace: includeWorkerWorkspace,
         onCascadeStarted: (cid) => _updateSliceByProfile(
@@ -1671,6 +1677,9 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       if (!leadReady) {
         throw StateError('Coordinator worker failed to start for synthesis.');
       }
+      final synthModel = _resolveEffectiveRunModel(
+        _nodeModelOverrides[leadProfileId],
+      );
       final merged = await _turns.run(
         workspaceMode: _runWorkspaceMode,
         workspaceUri: _runWorkspaceUri,
@@ -1678,17 +1687,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         streamTag: 'synthesize',
         profileId: leadProfileId,
         prompt: buildSynthesisPrompt(_currentPrompt, activeSlices),
-        modelId:
-            (_nodeModelOverrides[leadProfileId] != null &&
-                _nodeModelOverrides[leadProfileId]!.trim().isNotEmpty
-            ? _resolvePoolCompatibleModel(_nodeModelOverrides[leadProfileId]).id
-            : null) ??
-            _runDefaultModelId ??
-            _resolvePoolCompatibleModel(
-              _controller.selectedModelOption?.id ??
-                  _controller.settings.selectedModel,
-              preferredOption: _controller.selectedModelOption,
-            ).id,
+        modelId: synthModel.id,
+        modelOption: synthModel.option,
         workspaceUriOverride: null,
         includeWorkspace: false,
         isCoordinator: true,

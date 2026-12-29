@@ -63,6 +63,7 @@ class ClusterTurns {
     required String profileId,
     required String prompt,
     required String? modelId,
+    ModelOption? modelOption,
     required String? workspaceUriOverride,
     required bool includeWorkspace,
     bool isCoordinator = false,
@@ -88,10 +89,43 @@ class ClusterTurns {
           (includeWorkspace && workspaceMode != HarnessWorkspaceMode.readOnly
               ? workspaceUri
               : null);
+      ModelOption? resolvedModel = modelOption;
+      final trimmedModelId = modelId?.trim() ?? '';
+      if (resolvedModel == null && trimmedModelId.isNotEmpty) {
+        for (final m in _controller.models) {
+          if (m.id == trimmedModelId ||
+              m.modelEnum?.toString() == trimmedModelId ||
+              m.alias?.toString() == trimmedModelId) {
+            resolvedModel = m;
+            break;
+          }
+        }
+      }
+      final upperModelId = trimmedModelId.toUpperCase();
+      final isAliasFallback = upperModelId.startsWith('MODEL_ALIAS_');
+      final isValidFallbackEnum =
+          trimmedModelId.isNotEmpty &&
+          !trimmedModelId.startsWith('custom:') &&
+          !isAliasFallback &&
+          upperModelId != 'MODEL_UNSPECIFIED' &&
+          upperModelId != 'UNSPECIFIED' &&
+          trimmedModelId != '0';
+      final Object? startModelEnum = resolvedModel != null
+          ? resolvedModel.validPlanModelEnum
+          : (isValidFallbackEnum ? trimmedModelId : null);
+      final Map<String, dynamic>? plannerRequestedModel = resolvedModel != null
+          ? resolvedModel.toRequestedModelOrAliasJson()
+          : (trimmedModelId.isNotEmpty && !trimmedModelId.startsWith('custom:')
+                ? (isAliasFallback
+                      ? {'alias': trimmedModelId}
+                      : {'model': trimmedModelId})
+                : null);
+
       final startBody = <String, dynamic>{
+        'source': 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT',
+        'trajectoryType': 'CORTEX_TRAJECTORY_TYPE_CASCADE',
         if (wsUri != null && wsUri.isNotEmpty) 'workspaceUris': [wsUri],
-        if (modelId != null && modelId.isNotEmpty)
-          'requestedModel': {'model': modelId},
+        'requestedModel': ?startModelEnum,
       };
       final startResp = await _controller.poolRpc(
         profileId,
@@ -438,6 +472,14 @@ class ClusterTurns {
           ? 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW'
           : _controller.effectivePermissionPreset;
 
+      final autoExecPolicy = switch (effectivePreset) {
+        'AGENT_PERMISSION_PRESET_TURBO' =>
+          'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER',
+        'AGENT_PERMISSION_PRESET_REQUEST_REVIEW' =>
+          'CASCADE_COMMANDS_AUTO_EXECUTION_OFF',
+        _ => 'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO',
+      };
+
       final sendBody = <String, dynamic>{
         'cascadeId': cascadeId,
         'items': [
@@ -445,8 +487,8 @@ class ClusterTurns {
         ],
         'cascadeConfig': {
           'plannerConfig': {
-            if (modelId != null && modelId.isNotEmpty)
-              'requestedModel': {'model': modelId},
+            'planModel': ?startModelEnum,
+            'requestedModel': ?plannerRequestedModel,
             'conversational': {
               'plannerMode': plannerModeEnum,
               'agenticMode': !isCoordinator,
@@ -454,6 +496,11 @@ class ClusterTurns {
             'toolConfig': {
               'permissionConfig': {
                 'effectivePermissionPreset': effectivePreset,
+              },
+              'runCommand': {
+                'autoCommandConfig': {
+                  'autoExecutionPolicy': autoExecPolicy,
+                },
               },
             },
           },

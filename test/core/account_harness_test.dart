@@ -769,6 +769,71 @@ void main() {
       ctrl.dispose();
     }
   });
+
+  test('Cluster StartCascade sends enum requestedModel and SendUserCascadeMessage sends ModelOrAlias', () async {
+    final settings = _threeAccountSettings().copyWith(
+      selectedModel: 'MODEL_PLACEHOLDER_M37',
+    );
+    final backend = _ClusterBackend(settings: settings);
+    final ctrl = createHermeticController(backend: backend);
+    await ctrl.initialize();
+    try {
+      ctrl.harness.setMode(HarnessMode.broadcast);
+      ctrl.harness.setIncludeWorkspaceContext(false);
+      ctrl.harness.setAttachWorkspaceToWorkers(false);
+      ctrl.harness.setNodeModelOverride('acc_2', 'MODEL_ALIAS_FAST');
+      ctrl.harness.toggleProfileSelected('acc_3');
+
+      await ctrl.harness.startRun('Check requestedModel wire format');
+      expect(ctrl.harness.phase, HarnessPhase.completed);
+
+      final startCalls = backend.rpcLog
+          .where((e) => e.method == 'StartCascade')
+          .toList();
+      // 2 worker turns + 1 synthesis turn on the lead account.
+      expect(startCalls, hasLength(3));
+      for (final call in startCalls) {
+        expect(call.body['requestedModel'], isNot(isA<Map>()));
+      }
+
+      final enumStarts = startCalls
+          .where((e) => e.profileId == 'default')
+          .toList();
+      expect(enumStarts, hasLength(2));
+      for (final enumStart in enumStarts) {
+        expect(
+          enumStart.body['source'],
+          'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT',
+        );
+        expect(
+          enumStart.body['trajectoryType'],
+          'CORTEX_TRAJECTORY_TYPE_CASCADE',
+        );
+        expect(enumStart.body['requestedModel'], 'MODEL_PLACEHOLDER_M37');
+      }
+
+      // Alias-only models must not be sent in StartCascade's enum requestedModel.
+      final aliasStart = startCalls.firstWhere((e) => e.profileId == 'acc_2');
+      expect(aliasStart.body.containsKey('requestedModel'), isFalse);
+
+      final sendCalls = backend.rpcLog
+          .where((e) => e.method == 'SendUserCascadeMessage')
+          .toList();
+      final enumSend = sendCalls.firstWhere((e) => e.profileId == 'default');
+      final enumPlanner =
+          (enumSend.body['cascadeConfig'] as Map)['plannerConfig'] as Map;
+      expect(enumPlanner['planModel'], 'MODEL_PLACEHOLDER_M37');
+      expect(enumPlanner['requestedModel'], {'model': 'MODEL_PLACEHOLDER_M37'});
+
+      final aliasSend = sendCalls.firstWhere((e) => e.profileId == 'acc_2');
+      final aliasPlanner =
+          (aliasSend.body['cascadeConfig'] as Map)['plannerConfig'] as Map;
+      expect(aliasPlanner.containsKey('planModel'), isFalse);
+      expect(aliasPlanner['requestedModel'], {'alias': 'MODEL_ALIAS_FAST'});
+    } finally {
+      ctrl.dispose();
+    }
+  });
 }
 
 class _ProbeAwareClusterBackend extends _ClusterBackend {
