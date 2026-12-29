@@ -192,7 +192,7 @@ void main() {
     await _pump(tester, AgyAppShell(controller: ctrl), textScale: 1);
     await _tap(tester, find.text('New Conversation'));
     expect(ctrl.activeCascadeId, isNull);
-    expect(find.text("Good to see you. What's next?"), findsOneWidget);
+    expect(find.text('Welcome back. Where should we pick up?'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

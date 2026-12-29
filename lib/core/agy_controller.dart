@@ -58,6 +58,7 @@ export 'services/desktop.dart'
         buildExternalUrlFallbackCommand,
         buildExternalFileOpenCommand,
         buildRevealInFileManagerCommand,
+        revealPathInFileManager,
         isSafeWslDistroName,
         buildWslTerminalCommand,
         kExecutableFileExtensions,
@@ -261,6 +262,8 @@ class AgyController extends ControllerNotifications
       _backend.shutdown();
     } catch (e, st) {
       _reportCaught(scope, e, st);
+    } finally {
+      backendUpdates.dispose();
     }
   }
 
@@ -295,6 +298,7 @@ class AgyController extends ControllerNotifications
     voiceController.dispose();
     unregisterDiagLogSink(_diagSink);
     _shutdownBackendOnce('CORE_SHUTDOWN');
+    backendUpdates.dispose();
     super.dispose();
   }
 
@@ -365,18 +369,33 @@ class AgyController extends ControllerNotifications
     _events.scheduleNextPoll();
   }
 
+  bool _preserveBoundedRenderCaches = false;
+
+  /// True during a lightweight `cacheEvictionSignal` notification (such as
+  /// switching chats) so bounded global render caches (markdown blocks, syntax
+  /// highlighting) stay warm while conversation-scoped caches clear.
+  bool get preserveBoundedRenderCaches => _preserveBoundedRenderCaches;
+
   void releaseInactiveCaches({bool includeLiveImages = false}) {
     if (_session.disposed) return;
-    clearBase64DecodeCache();
-    pluginController.marketplace.clearCache();
-    try {
-      final imageCache = PaintingBinding.instance.imageCache;
-      imageCache.clear();
-      if (includeLiveImages) imageCache.clearLiveImages();
-    } catch (e) {
-      _reportCaught('IMAGE_CACHE', e, null, 'DEBUG');
+    if (includeLiveImages) {
+      clearBase64DecodeCache();
+      pluginController.marketplace.clearCache();
+      conversationState.conversationCache.clear();
+      try {
+        final imageCache = PaintingBinding.instance.imageCache;
+        imageCache.clear();
+        imageCache.clearLiveImages();
+      } catch (e) {
+        _reportCaught('IMAGE_CACHE', e, null, 'DEBUG');
+      }
     }
-    cacheEvictionSignal.notifyListeners();
+    _preserveBoundedRenderCaches = !includeLiveImages;
+    try {
+      cacheEvictionSignal.notifyListeners();
+    } finally {
+      _preserveBoundedRenderCaches = false;
+    }
   }
 
   void handleMemoryPressure() => releaseInactiveCaches(includeLiveImages: true);
@@ -399,6 +418,113 @@ class AgyController extends ControllerNotifications
   String get executionMode => _session.settings.executionMode;
 
   bool get isCloudMode => _session.settings.executionMode == 'cloud';
+
+  List<ModelOption> get customModelOptions => [
+    for (final c in customModels) c.toModelOption(baseModels: models),
+  ];
+
+  /// Models available for the active main composer (uses the account's
+  /// `remoteCascadeModelConfigOverride` when in Cloud mode or a Cloud chat,
+  /// otherwise server models plus user-defined custom models).
+  List<ModelOption> get activeModels => (activeIsCloud && remoteModels.isNotEmpty)
+      ? remoteModels
+      : [...models, ...customModelOptions];
+
+  /// Models available for the split / `/btw` composer.
+  List<ModelOption> get splitModels {
+    final cid = splitCascadeId;
+    final isRemote = cid != null && cid.isNotEmpty
+        ? conversationState.isCloudConversation(cid)
+        : activeIsCloud;
+    return (isRemote && remoteModels.isNotEmpty)
+        ? remoteModels
+        : [...models, ...customModelOptions];
+  }
+
+  bool get uiPreferencesReadFailed =>
+      settingsController.uiPreferencesReadFailed;
+
+  Future<bool> resetCorruptedUiPreferences() =>
+      settingsController.resetCorruptedUiPreferences();
+
+  bool saveCustomModel(CustomModelConfig config, {String? oldLabel}) {
+    final saved = settingsController.saveCustomModel(
+      config,
+      oldLabel: oldLabel,
+    );
+    if (!saved) return false;
+    conversationState.handleCustomModelUpdated(
+      config.toModelOption(baseModels: models),
+      oldLabel: oldLabel,
+    );
+    chatController.notifyConversationSlices(split: false);
+    return true;
+  }
+
+  void removeCustomModel(String label) {
+    settingsController.removeCustomModel(label);
+    conversationState.handleCustomModelRemoved(label);
+    if (settings.selectedModel == 'custom:${label.trim()}' &&
+        models.isNotEmpty) {
+      selectDefaultModel(models.first);
+    }
+    chatController.notifyConversationSlices(split: false);
+  }
+
+  bool get activeBestOfNEnabled =>
+      conversationState.isBestOfNEnabledFor(activeCascadeId);
+
+  List<ModelOption> get activeBestOfNModels =>
+      conversationState.bestOfNModelsFor(activeCascadeId);
+
+  void setBestOfNEnabled(bool enabled) {
+    conversationState.setBestOfNEnabled(activeCascadeId, enabled, activeModels);
+    chatController.notifyConversationSlices(
+      split: false,
+      cascadeId: activeCascadeId,
+    );
+  }
+
+  void toggleBestOfNModel(ModelOption model) {
+    conversationState.toggleBestOfNModel(activeCascadeId, model);
+    chatController.notifyConversationSlices(
+      split: false,
+      cascadeId: activeCascadeId,
+    );
+  }
+
+  String? get activeModelModeId =>
+      conversationState.activeModelModeIdFor(activeCascadeId, modelModes);
+
+  String? get splitModelModeId =>
+      conversationState.activeModelModeIdFor(splitCascadeId, modelModes);
+
+  void selectModelMode(ModelModeOption mode, {bool split = false}) {
+    final cid = split ? splitCascadeId : activeCascadeId;
+    final scoped = split ? splitModels : activeModels;
+    conversationState.conversationModelModes[(cid ?? '').trim()] = mode.id;
+    ModelOption? matched;
+    if (mode.defaultModelId.isNotEmpty) {
+      for (final m in scoped) {
+        if (!m.disabled &&
+            (m.id == mode.defaultModelId ||
+                m.modelEnum?.toString() == mode.defaultModelId ||
+                m.label == mode.defaultModelId)) {
+          matched = m;
+          break;
+        }
+      }
+    }
+    if (matched != null) {
+      if (split) {
+        selectSplitModel(matched);
+      } else {
+        selectModel(matched);
+      }
+    } else {
+      chatController.notifyConversationSlices(split: split, cascadeId: cid);
+    }
+  }
 
   bool get isKnowledgeLayout =>
       _session.settings.interfaceLayout == 'knowledge';
@@ -764,6 +890,7 @@ class AgyController extends ControllerNotifications
     rpc: rpc,
     readSplitSelectedModel: () => splitSelectedModel,
     callOpenSplitConversation: openSplitConversation,
+    loadSplitGeneratorMetadata: _trajectory.loadSplitGeneratorMetadata,
   );
 
   @override
@@ -821,6 +948,7 @@ class AgyController extends ControllerNotifications
     reportCaught: _reportCaught,
     desktop: desktopService,
     refreshConversations: refreshConversations,
+    refreshSlashCommands: refreshSlashCommands,
   );
 
   @override
@@ -833,6 +961,7 @@ class AgyController extends ControllerNotifications
     reportCaught: _reportCaught,
     readActiveConversationSummary: () => activeConversationSummary,
     notify: _notify,
+    desktop: desktopService,
   );
 
   @override
@@ -879,7 +1008,14 @@ class AgyController extends ControllerNotifications
   @protected
   late final ConversationState conversationState = ConversationState(
     readActiveAccount: () => activeAccount,
-    readSelectedModelOption: () => selectedModelOption,
+    readSelectedModelOption: () => accountController.selectedModelOption,
+    readModels: () => [...models, ...customModelOptions],
+    readScopedModels: ({required bool isRemote}) =>
+        isRemote && remoteModels.isNotEmpty
+            ? remoteModels
+            : [...models, ...customModelOptions],
+    readScopedDefaultModel: ({required bool isRemote}) =>
+        accountController.selectedModelOptionForScope(isRemote: isRemote),
     readSplitSteps: () => splitSteps,
     readActiveSteps: () => activeSteps,
     readSettings: () => settings,
@@ -903,6 +1039,8 @@ class AgyController extends ControllerNotifications
     refreshCloudEnvironments: refreshCloudEnvironments,
     refreshSlashCommands: refreshSlashCommands,
     readSelectedModelOption: () => selectedModelOption,
+    hasRemoteModelOverride: () => accountController.remoteModels.isNotEmpty,
+    selectRemoteDefaultModel: accountController.selectRemoteDefaultModel,
     clearDraftProject: () => setDraftProject(null),
   );
 
@@ -933,7 +1071,11 @@ class AgyController extends ControllerNotifications
     callFindPluginForMcpServer: findPluginForMcpServer,
     readSelectedModelOption: () => selectedModelOption,
     buildSlashCommandCascadeConfig: (model) => Map<String, dynamic>.from(
-      _buildMessageRequest(isCloud: activeIsCloud, model: model)['cascadeConfig']
+      _buildMessageRequest(
+            isCloud: activeIsCloud,
+            model: model,
+            cascadeId: activeCascadeId,
+          )['cascadeConfig']
           as Map,
     ),
   );
@@ -958,6 +1100,11 @@ class AgyController extends ControllerNotifications
     harness: harness,
     closeCustomStreamsForProfile: (profileId, reason) =>
         _streams.closeCustomStreamsForProfile(profileId, reason),
+    acquireBackendLease: (binaryPath) =>
+        backendUpdates.acquireLeaseForBinaryPath(
+          binaryPath,
+          pinUntilShutdown: true,
+        ),
   );
 
   @override
@@ -1024,6 +1171,7 @@ class AgyController extends ControllerNotifications
     hasCloudUnavailableReason: () => cloudUnavailableReason != null,
     isClusterRunActive: () =>
         harness.isRunning || harness.phase == HarnessPhase.awaitingPlanApproval,
+    readCustomModelOptions: () => customModelOptions,
   );
 
   @override
@@ -1262,5 +1410,14 @@ class AgyController extends ControllerNotifications
   Map<String, dynamic> _buildMessageRequest({
     required bool isCloud,
     required ModelOption? model,
-  }) => chatController.buildMessageRequest(isCloud: isCloud, model: model);
+    String? cascadeId,
+    ModelOption? orchestratorExecutor,
+    bool hasExplicitOrchestratorExecutor = false,
+  }) => chatController.buildMessageRequest(
+    isCloud: isCloud,
+    model: model,
+    cascadeId: cascadeId,
+    orchestratorExecutor: orchestratorExecutor,
+    hasExplicitOrchestratorExecutor: hasExplicitOrchestratorExecutor,
+  );
 }

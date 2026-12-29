@@ -324,11 +324,44 @@ class GitService {
   Future<({bool ok, String output})> gitPush() =>
       _runGitAction(['push'], network: true);
 
-  Future<List<({String name, bool isCurrent})>> gitListBranches() async {
-    final res = await _runGit([
-      'branch',
-      '--format=%(HEAD)|%(refname:lstrip=2)',
-    ]);
+  bool matchesActiveRepo(String? expectedRepoPath) {
+    final workspace = activeRepoFsPath;
+    if (_session.disposed || workspace == null) return false;
+    return _matchesExpectedRepo(workspace, expectedRepoPath);
+  }
+
+  bool _matchesExpectedRepo(String workspace, String? expectedRepoPath) {
+    final expected = expectedRepoPath?.trim() ?? '';
+    if (expected.isEmpty) return true;
+    final wsKey = WorkspaceController.fileKey(workspace);
+    final expKey = WorkspaceController.fileKey(expected);
+    if (wsKey == expKey) return true;
+    final resolvedWs = _workspace.resolvedWorkspaceKeys[wsKey];
+    final resolvedExp = _workspace.resolvedWorkspaceKeys[expKey];
+    if (resolvedWs != null &&
+        (resolvedWs == expKey || resolvedWs == resolvedExp)) {
+      return true;
+    }
+    return false;
+  }
+
+  Future<List<({String name, bool isCurrent})>> gitListBranches({
+    String? expectedRepoPath,
+  }) async {
+    final workspace = activeRepoFsPath;
+    if (_session.disposed || workspace == null) return const [];
+    if (!_matchesExpectedRepo(workspace, expectedRepoPath)) return const [];
+    final workspaceGeneration = _workspace.workspaceGeneration;
+    final res = await _runGit(
+      ['branch', '--format=%(HEAD)|%(refname:lstrip=2)'],
+      repo: workspace,
+    );
+    if (_session.disposed ||
+        workspaceGeneration != _workspace.workspaceGeneration ||
+        activeRepoFsPath != workspace ||
+        !_matchesExpectedRepo(workspace, expectedRepoPath)) {
+      return const [];
+    }
     if (!res.ok) return const [];
     final branches = <({String name, bool isCurrent})>[];
     for (final line in const LineSplitter().convert(res.stdout)) {
@@ -345,8 +378,13 @@ class GitService {
     return branches;
   }
 
-  Future<({bool ok, String output})> gitCheckoutBranch(String name) =>
-      _runWorkingTreeGit(['switch', '--no-guess', '--', name]);
+  Future<({bool ok, String output})> gitCheckoutBranch(
+    String name, {
+    String? expectedRepoPath,
+  }) => _runWorkingTreeGit(
+    ['switch', '--no-guess', '--', name],
+    expectedRepoPath: expectedRepoPath,
+  );
 
   Future<({bool ok, String output})> gitCreateBranch(String name) =>
       _runWorkingTreeGit(['switch', '-c', name.trim()]);
@@ -354,10 +392,17 @@ class GitService {
   Future<({bool ok, String output})> _runWorkingTreeGit(
     List<String> args, {
     bool network = false,
+    String? expectedRepoPath,
   }) async {
     final workspace = activeRepoFsPath;
     if (_session.disposed || workspace == null) {
       return (ok: false, output: 'No active Git repository');
+    }
+    if (!_matchesExpectedRepo(workspace, expectedRepoPath)) {
+      return (
+        ok: false,
+        output: 'Active workspace does not match selected project',
+      );
     }
     final wsKey = WorkspaceController.fileKey(workspace);
     final resolvedWsKey = _workspace.resolvedWorkspaceKeys[wsKey] ?? wsKey;

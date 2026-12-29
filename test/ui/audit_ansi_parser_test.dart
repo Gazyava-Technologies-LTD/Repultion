@@ -132,4 +132,24 @@ void main() {
     await update('$prefix${'я' * 2048}visible');
     expect(rendered(), 'avisible');
   });
+
+  test('ConPTY startup padding and resize repaint do not add blank lines or duplicates', () {
+    final conptyStartup =
+        '\x1b[?25l\x1b[2J\x1b[m\x1b[H${'\r\n' * 23}\x1b[H'
+        'PowerShell 7.7.1\r\nPS D:\\Repo> \x1b[?25h';
+    expect(_visibleText(conptyStartup), 'PowerShell 7.7.1\nPS D:\\Repo> ');
+
+    final withRepaint =
+        '$conptyStartup\x1b[?25l\x1b[1;1HPowerShell 7.7.1\x1b[K'
+        '\x1b[2;1HPS D:\\Repo> echo hi\x1b[K\x1b[?25h';
+    expect(
+      _visibleText(withRepaint),
+      'PowerShell 7.7.1\nPS D:\\Repo> echo hi',
+    );
+  });
+
+  test('main-screen vertical cursor movement and erase below cursor work', () {
+    const raw = 'line1\nline2\nline3\x1b[1A\rUPDATED\x1b[K\x1b[0J';
+    expect(_visibleText(raw), 'line1\nUPDATED');
+  });
 }

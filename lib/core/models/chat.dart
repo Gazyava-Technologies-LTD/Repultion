@@ -1,11 +1,12 @@
 import 'dart:convert';
 
+import '../../l10n/messages.dart';
 import '../diag_reporter.dart';
 
 import 'attachment.dart';
 import 'parsing.dart';
 import 'plugin.dart';
-import 'usage.dart' show StepTokenUsage, formatTokenCount;
+import 'usage.dart' show StepTokenUsage;
 
 class SlashCommandItem {
   const SlashCommandItem({
@@ -73,6 +74,9 @@ class AgentChecklistItem {
   int get hashCode => Object.hash(title, status);
 }
 
+final _kToolNameSepPattern = RegExp(r'[_-]');
+final _kCompactStepPattern = RegExp(r'[\s_-]+');
+
 String _normalizeToolName(String raw) {
   var name = raw.trim();
   final colon = name.lastIndexOf(':');
@@ -83,7 +87,7 @@ String _normalizeToolName(String raw) {
   if (dot >= 0 && dot + 1 < name.length) {
     name = name.substring(dot + 1);
   }
-  return name.toLowerCase().replaceAll(RegExp(r'[_-]'), '');
+  return name.toLowerCase().replaceAll(_kToolNameSepPattern, '');
 }
 
 bool _isStepsToolName(String normalized) => const {
@@ -143,7 +147,7 @@ String _normalizeChecklistStatus(Object? raw, {Map? item}) {
   }
   final text = raw?.toString().trim() ?? '';
   if (text.isNotEmpty) {
-    final compact = text.toLowerCase().replaceAll(RegExp(r'[\s_-]+'), '');
+    final compact = text.toLowerCase().replaceAll(_kCompactStepPattern, '');
     if (compact.contains('inprogress') ||
         compact.contains('running') ||
         compact.contains('active') ||
@@ -320,26 +324,48 @@ class ChatStep {
   /// True for the server-inserted ephemeral boundary separating inherited
   /// parent-conversation history from a `/btw` side question.
   bool get isSideQuestionBoundary {
+    if (isExplicitSideQuestionBoundary) return true;
     if (!rawType.toUpperCase().contains('EPHEMERAL')) return false;
-    final eph = raw['ephemeralMessage'];
+    final eph = raw['ephemeralMessage'] ?? raw['ephemeral_message'];
     if (eph is! Map) return false;
-    final ephMeta = eph['metadata'];
-    if (ephMeta is Map &&
-        (ephMeta.containsKey('side_question_boundary') ||
-            ephMeta.containsKey('sideQuestionBoundary'))) {
-      return true;
-    }
     final content = (eph['content']?.toString() ?? '').toLowerCase();
-    return content.contains('side question');
+    return content.contains('side question') ||
+        content.contains('parent conversation');
   }
 
   /// True for steps cloned from a parent conversation via `forkFrom`.
-  bool get isInheritedFromFork {
+  ///
+  /// When [cascadeId] or [trajectoryId] of the current conversation is provided,
+  /// self-referencing `sourceTrajectoryStepInfo` metadata (or an empty map) is
+  /// not treated as inherited from a parent conversation.
+  bool isInheritedFromForkFor({String? cascadeId, String? trajectoryId}) {
     final meta = raw['metadata'];
-    return meta is Map &&
-        (meta['sourceTrajectoryStepInfo'] != null ||
-            meta['source_trajectory_step_info'] != null);
+    if (meta is! Map) return false;
+    final info =
+        meta['sourceTrajectoryStepInfo'] ?? meta['source_trajectory_step_info'];
+    if (info is! Map || info.isEmpty) return false;
+    final srcCascade =
+        (info['cascadeId'] ?? info['cascade_id'])?.toString().trim() ?? '';
+    final srcTrajectory =
+        (info['trajectoryId'] ?? info['trajectory_id'])?.toString().trim() ??
+        '';
+    final curCascade = cascadeId?.trim() ?? '';
+    final curTrajectory = trajectoryId?.trim() ?? '';
+    if (curCascade.isNotEmpty &&
+        srcCascade.isNotEmpty &&
+        srcCascade == curCascade) {
+      return false;
+    }
+    if (curTrajectory.isNotEmpty &&
+        srcTrajectory.isNotEmpty &&
+        srcTrajectory == curTrajectory) {
+      return false;
+    }
+    return true;
   }
+
+  /// True for steps cloned from a parent conversation via `forkFrom`.
+  bool get isInheritedFromFork => isInheritedFromForkFor();
 
   /// Parent cascadeId recorded on a forked step, if available.
   String? get forkSourceCascadeId {
@@ -356,7 +382,7 @@ class ChatStep {
   /// `side_question_boundary` metadata flag (not heuristic content matching).
   bool get isExplicitSideQuestionBoundary {
     if (!rawType.toUpperCase().contains('EPHEMERAL')) return false;
-    final eph = raw['ephemeralMessage'];
+    final eph = raw['ephemeralMessage'] ?? raw['ephemeral_message'];
     if (eph is! Map) return false;
     final ephMeta = eph['metadata'];
     return ephMeta is Map &&
@@ -1255,20 +1281,25 @@ String formatWorkedDuration(Duration d) {
 }
 
 /// Formats a task stopwatch duration with second precision (`42s`, `14m 05s`, `1h 05m 12s`).
-String formatStopwatchDuration(Duration d) {
-  if (d.isNegative) return '0s';
+String formatStopwatchDuration(Duration d, {String language = 'en'}) {
+  final (hUnit, mUnit, sUnit) = switch (language) {
+    'ru' => ('ч', 'м', 'с'),
+    'lv' => ('h', 'min', 's'),
+    _ => ('h', 'm', 's'),
+  };
+  if (d.isNegative) return '0$sUnit';
   final totalSeconds = d.inSeconds;
-  if (totalSeconds < 60) return '${totalSeconds}s';
+  if (totalSeconds < 60) return '$totalSeconds$sUnit';
   if (totalSeconds < 3600) {
     final mins = totalSeconds ~/ 60;
     final secs = totalSeconds % 60;
-    return '${mins}m ${secs.toString().padLeft(2, '0')}s';
+    return '$mins$mUnit ${secs.toString().padLeft(2, '0')}$sUnit';
   }
   final hours = totalSeconds ~/ 3600;
   final mins = (totalSeconds % 3600) ~/ 60;
   final secs = totalSeconds % 60;
-  return '${hours}h ${mins.toString().padLeft(2, '0')}m '
-      '${secs.toString().padLeft(2, '0')}s';
+  return '$hours$hUnit ${mins.toString().padLeft(2, '0')}$mUnit '
+      '${secs.toString().padLeft(2, '0')}$sUnit';
 }
 
 /// Active worked-time stopwatch for a conversation: sums the input-to-output
@@ -1511,6 +1542,7 @@ class TaskElapsedTiming {
     DateTime now, {
     required bool isRunning,
     StepTokenUsage? conversationUsage,
+    String language = 'en',
   }) {
     final total = elapsed(now, isRunning: isRunning);
     final turn = latestTurnElapsed(now, isRunning: isRunning);
@@ -1526,19 +1558,32 @@ class TaskElapsedTiming {
     final lines = <String>[
       if (total != null)
         userTurnCount > 1
-            ? 'Total worked ($userTurnCount turns): ${formatStopwatchDuration(total)}'
-            : 'Worked time (input → ${isRunning ? 'now' : 'output'}): '
-                  '${formatStopwatchDuration(total)}',
+            ? translate(language, 'Total worked ({0} turns): {1}', [
+                userTurnCount,
+                formatStopwatchDuration(total, language: language),
+              ])
+            : translate(
+                language,
+                isRunning
+                    ? 'Worked time (input → now): {0}'
+                    : 'Worked time (input → output): {0}',
+                [formatStopwatchDuration(total, language: language)],
+              ),
       if (turn != null)
-        'Latest turn: ${formatStopwatchDuration(turn)}',
-      'Started: ${formatClock(firstInputAt, includeDate: crossDay)}',
+        translate(language, 'Latest turn: {0}', [
+          formatStopwatchDuration(turn, language: language),
+        ]),
+      translate(language, 'Started: {0}', [
+        formatClock(firstInputAt, includeDate: crossDay),
+      ]),
       if (!isRunning && lastOutputAt != null)
-        'Last output: ${formatClock(lastOutputAt!, includeDate: crossDay)}',
+        translate(language, 'Last output: {0}', [
+          formatClock(lastOutputAt!, includeDate: crossDay),
+        ]),
       if (conversationUsage != null && conversationUsage.hasData) ...[
-        'Conversation tokens: ${conversationUsage.compactLabel}',
-        'Output breakdown: ${formatTokenCount(conversationUsage.effectiveOutputTokens)} out'
-            '${conversationUsage.thinkingOutputTokens > 0 ? ' · ${formatTokenCount(conversationUsage.thinkingOutputTokens)} thinking' : ''}'
-            '${conversationUsage.toolCallOutputTokens > 0 ? ' · ${formatTokenCount(conversationUsage.toolCallOutputTokens)} tool calls' : ''}',
+        translate(language, 'Conversation tokens: {0}', [
+          conversationUsage.compactLabelFor(language),
+        ]),
       ],
     ];
     return lines.join('\n');
@@ -1561,18 +1606,23 @@ class TurnElapsedTiming {
     return diff.isNegative ? Duration.zero : diff;
   }
 
-  String get label => formatStopwatchDuration(duration);
+  String get label => labelFor('en');
 
-  String get tooltipText {
+  String labelFor(String language) =>
+      formatStopwatchDuration(duration, language: language);
+
+  String get tooltipText => tooltipTextFor('en');
+
+  String tooltipTextFor(String language) {
     final startLocal = startedAt.toLocal();
     final endLocal = completedAt.toLocal();
     final crossDay =
         startLocal.year != endLocal.year ||
         startLocal.month != endLocal.month ||
         startLocal.day != endLocal.day;
-    return 'Turn time (input → output): $label\n'
-        'Input: ${TaskElapsedTiming.formatClock(startedAt, includeDate: crossDay)}\n'
-        'Output: ${TaskElapsedTiming.formatClock(completedAt, includeDate: crossDay)}';
+    return '${translate(language, 'Turn time (input → output): {0}', [labelFor(language)])}\n'
+        '${translate(language, 'Input: {0}', [TaskElapsedTiming.formatClock(startedAt, includeDate: crossDay)])}\n'
+        '${translate(language, 'Output: {0}', [TaskElapsedTiming.formatClock(completedAt, includeDate: crossDay)])}';
   }
 
   static TurnElapsedTiming? forStep(Iterable<ChatStep> steps, int stepIndex) {

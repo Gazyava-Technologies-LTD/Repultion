@@ -968,6 +968,14 @@ void main() {
         ),
       );
       await tester.pump();
+      final imgWidget = tester.widget<Image>(
+        find.descendant(
+          of: find.byType(ComposerAttachments),
+          matching: find.byType(Image),
+        ),
+      );
+      expect(imgWidget.fit, BoxFit.contain);
+      expect(imgWidget.filterQuality, FilterQuality.medium);
       final removeFinder = find.byTooltip('Remove photo.png');
       expect(removeFinder, findsOneWidget);
       final removeSize = tester.getSize(removeFinder);

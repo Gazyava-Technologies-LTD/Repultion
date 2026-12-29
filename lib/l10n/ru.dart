@@ -118,6 +118,16 @@ String? translateRussianPlural(String message, List<Object?> values) {
       if (n == null) return null;
       final word = russianPlural(n, one: 'разговор', few: 'разговора', many: 'разговоров');
       return '$n $word';
+    case 'Total worked ({0} turns): {1}':
+      final n = countAt(0);
+      if (n == null || values.length < 2) return null;
+      final word = russianPlural(n, one: 'ход', few: 'хода', many: 'ходов');
+      return 'Всего в работе ($n $word): ${values[1]}';
+    case 'Full turn ({0} LLM calls):':
+      final n = countAt(0);
+      if (n == null) return null;
+      final word = russianPlural(n, one: 'вызов', few: 'вызова', many: 'вызовов');
+      return 'Полный ход ($n $word LLM):';
     case '{0} conversations in this project':
       final n = countAt(0);
       if (n == null) return null;
@@ -271,6 +281,13 @@ const russian = <String, String>{
   'Resets in {0}m': 'Сброс через {0} мин',
   '5h limit': 'Лимит 5 ч',
   'Default account': 'Аккаунт по умолчанию',
+  'Default (Fola)': 'По умолчанию (Fola)',
+  'Clear and friendly': 'Чистый и дружелюбный',
+  'Confident and clear': 'Уверенный и чёткий',
+  'Warm and engaging': 'Тёплый и живой',
+  'Warm and approachable': 'Тёплый и располагающий',
+  'Deep and velvety': 'Глубокий и бархатистый',
+  'Light and precise': 'Лёгкий и точный',
   'Open Repultion': 'Открыть Repultion',
   'Quit Repultion': 'Выйти из Repultion',
   'Repultion — Confirmation needed': 'Repultion — требуется подтверждение',
@@ -431,6 +448,9 @@ const russian = <String, String>{
   'Attach workspace': 'Подключить рабочую область',
   'Attachment exceeds 15 MB limit': 'Вложение превышает лимит 15 МБ',
   'Auto': 'Авто',
+  'Executor model': 'Модель-исполнитель',
+  'Executor model for plan & execute orchestration':
+      'Модель-исполнитель для оркестрации планирования и выполнения',
   'Auto-Split': 'Авторазбиение',
   'Auto-failover': 'Автопереключение',
   'Auto-failover: reassigning rate-limited slices to healthy nodes…':
@@ -466,6 +486,7 @@ const russian = <String, String>{
   'Background Tasks': 'Фоновые задачи',
   'Background task running': 'Выполняется фоновая задача',
   'Generating response': 'Генерирует ответ',
+  'Generating response…': 'Генерирует ответ…',
   'Has unsent draft': 'Есть неотправленный черновик',
   'Bad response': 'Плохой ответ',
   'Before': 'До',
@@ -673,6 +694,20 @@ const russian = <String, String>{
   'Ctrl+Shift+Tab moves focus out of the editor':
       'Ctrl+Shift+Tab выводит фокус из редактора',
   'Custom': 'Свой',
+  'Custom Models': 'Пользовательские модели',
+  'Add custom model': 'Добавить свою модель',
+  'Edit custom model': 'Изменить свою модель',
+  'Remove custom model': 'Удалить свою модель',
+  'Display name': 'Отображаемое имя',
+  'Model name': 'Имя модели',
+  'Base model (optional)': 'Базовая модель (необязательно)',
+  'A custom model with this name already exists.':
+      'Пользовательская модель с таким названием уже существует.',
+  'No custom models configured yet.': 'Пользовательские модели пока не добавлены.',
+  'Best of N': 'Best of N',
+  'Best of N ({0})': 'Best of N ({0})',
+  'Compare responses from multiple models':
+      'Сравнить ответы нескольких моделей',
   'Custom Subagents': 'Пользовательские субагенты',
   'Custom binary path': 'Свой путь к бинарнику',
   'Custom sherpa-onnx-offline path': 'Свой путь к sherpa-onnx-offline',
@@ -1178,6 +1213,7 @@ const russian = <String, String>{
       'Подготовлен следующий запрос в основном чате',
   'Prevent sleep': 'Не давать системе уснуть',
   'Preview': 'Предпросмотр',
+  'Preview voice': 'Прослушать голос',
   'Preview {0}': 'Предпросмотр {0}',
   'Previous file': 'Предыдущий файл',
   'Primary · offline': 'Основной · офлайн',
@@ -1339,6 +1375,8 @@ const russian = <String, String>{
       'Работать до полного достижения указанной цели.',
   'Running': 'Работает',
   'Running on 127.0.0.1:{0}': 'Работает на 127.0.0.1:{0}',
+  'Running on {0}': 'Выполняется на {0}',
+  'Running tool…': 'Выполняет инструмент…',
   'Running {0} / {1} accounts in parallel…':
       'Параллельно работают {0} из {1} аккаунтов…',
   'Running {0}…': 'Выполнение {0}…',
@@ -1850,7 +1888,113 @@ const russian = <String, String>{
   'Stop Voice mode': 'Остановить голосовой режим',
   'Tokens': 'Токены',
   'Unmute microphone': 'Включить микрофон',
+  'Voice mode': 'Голосовой режим',
+  'Find in terminal': 'Найти в терминале',
+  'No results': 'Нет совпадений',
+  'Previous match': 'Предыдущее совпадение',
+  'Next match': 'Следующее совпадение',
+  'Clear terminal': 'Очистить терминал',
+  'Switch branch': 'Сменить ветку',
+  'No branches': 'Нет веток',
+  'Could not switch branch': 'Не удалось сменить ветку',
+  'Delete all': 'Удалить все',
+  'Clean up': 'Очистить',
+  'Deleting…': 'Удаление…',
+  'Delete v{0}': 'Удалить v{0}',
+  'Delete language_server v{0}?': 'Удалить language_server v{0}?',
+  'Delete old backend versions': 'Удалить старые версии бэкенда',
+  '{0} old standalone version': '{0} старая автономная версия',
+  '{0} old standalone versions': 'Старых автономных версий: {0}',
+  '{0} old standalone version ({1})': '{0} старая автономная версия ({1})',
+  '{0} old standalone versions ({1})': 'Старых автономных версий: {0} ({1})',
+  'This removes the standalone files from disk and frees {0}.':
+      'Автономные файлы будут удалены с диска, освободится {0}.',
+  'This removes the standalone files from disk.':
+      'Автономные файлы будут удалены с диска.',
+  'This removes {0} unused standalone versions from disk and frees {1}:':
+      'Будут удалены неиспользуемые автономные версии ({0}), освободится {1}:',
+  'This removes {0} unused standalone versions from disk:':
+      'Будут удалены неиспользуемые автономные версии ({0}):',
+  'Agent finished': 'Агент завершил работу',
+  'Hey {0}, what should we build today?':
+      'Здравствуйте, {0}. Что создадим сегодня?',
+  'Hey there, what should we build today?':
+      'Здравствуйте. Что создадим сегодня?',
+  'Welcome back, {0}. Where should we pick up?':
+      'С возвращением, {0}. С чего продолжим?',
+  'Welcome back. Where should we pick up?':
+      'С возвращением. С чего продолжим?',
+  'The agent is waiting for your input.': 'Агент ожидает вашего ответа.',
+  'Requesting your permission:': 'Требуется ваше разрешение:',
+  'Requesting your permission in Terminal:':
+      'Требуется ваше разрешение в терминале:',
+  'Command: {0}': 'Команда: {0}',
+  'Requesting your permission to open URL:':
+      'Требуется ваше разрешение на открытие URL:',
+  'URL: {0}': 'URL: {0}',
+  'Requesting your permission to open site:':
+      'Требуется ваше разрешение на открытие сайта:',
+  'Requesting your permission to download from:':
+      'Требуется ваше разрешение на скачивание с сайта:',
+  'The agent has a question for you:': 'У агента есть к вам вопрос:',
+  'The agent has questions for you:': 'У агента есть к вам вопросы:',
+  'Click to respond to the question.': 'Нажмите, чтобы ответить на вопрос.',
+  'Click to respond to the questions.': 'Нажмите, чтобы ответить на вопросы.',
+  'Action requires your attention': 'Действие требует вашего внимания',
+  'Workflow permission ({0}):': 'Разрешение для рабочего процесса ({0}):',
+  'Workflow confirmation ({0})': 'Подтверждение рабочего процесса ({0})',
+  'Workflow app access ({0})':
+      'Доступ рабочего процесса к приложению ({0})',
+  'Confirm sensitive action': 'Подтвердите важное действие',
+  'Computer app access': 'Доступ к приложению на компьютере',
+  'Open to review and confirm before the agent continues.':
+      'Откройте, чтобы проверить и подтвердить действие, прежде чем агент продолжит.',
+  'Tool: {0}': 'Инструмент: {0}',
+  '{0}: {1}': '{0}: {1}',
   'Voice mode speed': 'Скорость голосового режима',
   'Voice mode voice': 'Голос в голосовом режиме',
   'Worked time': 'Время работы',
+  'Play Antigravity notification sounds for alerts (synced with config.json).':
+      'Воспроизводить звуки уведомлений Antigravity для оповещений (синхронизировано с config.json).',
+  'Agent finished: {0}': 'Агент завершил: {0}',
+  'Background Task Output': 'Вывод фоновой задачи',
+  'Empty log': 'Пустой журнал',
+  'Waiting for output…': 'Ожидание вывода…',
+  'Hide task list': 'Скрыть список задач',
+  'Show task list': 'Показать список задач',
+  'Jump to bottom': 'В конец',
+  'Send now': 'Отправить сейчас',
+  'Open File (Ctrl+P)': 'Открыть файл (Ctrl+P)',
+  'Filter files…': 'Фильтр файлов…',
+  'Hide file sidebar': 'Скрыть боковую панель файлов',
+  'Show file sidebar': 'Показать боковую панель файлов',
+  'Disable line wrap': 'Отключить перенос строк',
+  'Wrap long lines': 'Переносить длинные строки',
+  'Stop task': 'Остановить задачу',
+  'Stop all tasks': 'Остановить все задачи',
+  'Total worked ({0} turns): {1}': 'Всего в работе ({0} ходов): {1}',
+  'Worked time (input → now): {0}': 'Время работы (запрос → сейчас): {0}',
+  'Worked time (input → output): {0}': 'Время работы (запрос → ответ): {0}',
+  'Latest turn: {0}': 'Последний ход: {0}',
+  'Started: {0}': 'Начато: {0}',
+  'Last output: {0}': 'Последний ответ: {0}',
+  'Conversation tokens: {0}': 'Токены диалога: {0}',
+  'Turn time (input → output): {0}': 'Время хода (запрос → ответ): {0}',
+  'Input: {0}': 'Запрос: {0}',
+  'Output: {0}': 'Ответ: {0}',
+  'Full turn ({0} LLM calls):': 'Полный ход ({0} вызовов LLM):',
+  'LLM call:': 'Вызов LLM:',
+  'Input (new): {0} ({1})': 'Вход (новые): {0} ({1})',
+  'Input (cached): {0} ({1})': 'Вход (из кэша): {0} ({1})',
+  'Cache write: {0} ({1})': 'Запись в кэш: {0} ({1})',
+  'Output: {0} ({1})': 'Выход: {0} ({1})',
+  'Thinking: {0} ({1})': 'Размышления: {0} ({1})',
+  'Response: {0} ({1})': 'Ответ: {0} ({1})',
+  'Tool calls: {0} ({1})': 'Вызовы инструментов: {0} ({1})',
+  'Total (in + cached + out): {0} ({1})': 'Всего (вх + кэш + исх): {0} ({1})',
+  'Task elapsed time {0}': 'Время работы задачи {0}',
+  'UI preferences file could not be read. Saving custom models is disabled until preferences are reset (a backup copy is kept).':
+      'Не удалось прочитать файл настроек интерфейса. Сохранение пользовательских моделей отключено до сброса настроек (создаётся резервная копия).',
+  'Reset preferences': 'Сбросить настройки',
+  'Failed to save custom model.': 'Не удалось сохранить пользовательскую модель.',
 };

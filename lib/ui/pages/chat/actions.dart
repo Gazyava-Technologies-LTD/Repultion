@@ -52,7 +52,7 @@ class _ConversationActionsMenuState extends State<ConversationActionsMenu> {
   Widget build(BuildContext context) {
     return PopupMenuButton<Object>(
       tooltip: context.tr('Conversation actions'),
-      icon: const Icon(Icons.more_horiz_rounded, size: 16),
+      icon: const Icon(Icons.more_vert_rounded, size: 17),
       popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
           ? AnimationStyle.noAnimation
           : null,

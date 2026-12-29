@@ -20,6 +20,8 @@ class InspectorTerminalTab extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([
       ctrl.terminalChanges,
+      ctrl.conversationChanges,
+      ctrl.workspaceChanges,
       ctrl.serverChanges,
       ctrl.settingsChanges,
     ]),
@@ -90,8 +92,15 @@ class InspectorTerminalTab extends StatelessWidget {
                         child: AnsiTerminalView(
                           key: ValueKey((ctrl, generation, active.terminalId)),
                           output: active.output,
+                          initialModes: active.ptyModes,
+                          searchRequests: state.terminalSearchRequests,
                           fontSize: ctrl.settings.codeFontSize - 0.5,
                           onSendInput: (seq) => send(active.terminalId, seq),
+                          onResize: (cols, rows) {
+                            if (canSend(active.terminalId)) {
+                              ctrl.resizeTerminal(active.terminalId, cols, rows);
+                            }
+                          },
                         ),
                       ),
                       if (secondary != null) ...[
@@ -104,9 +113,19 @@ class InspectorTerminalTab extends StatelessWidget {
                               secondary.terminalId,
                             )),
                             output: secondary.output,
+                            initialModes: secondary.ptyModes,
                             fontSize: ctrl.settings.codeFontSize - 0.5,
                             onSendInput: (seq) =>
                                 send(secondary.terminalId, seq),
+                            onResize: (cols, rows) {
+                              if (canSend(secondary.terminalId)) {
+                                ctrl.resizeTerminal(
+                                  secondary.terminalId,
+                                  cols,
+                                  rows,
+                                );
+                              }
+                            },
                           ),
                         ),
                       ],
@@ -210,7 +229,23 @@ class InspectorTerminalTab extends StatelessWidget {
               color: state.splitTerminalMode ? scheme.primary : null,
             ),
           ),
-        if (active != null)
+        if (active != null) ...[
+          IconButton(
+            key: const ValueKey('terminal_find_button'),
+            tooltip: context.tr('Find in terminal'),
+            visualDensity: VisualDensity.compact,
+            onPressed: () => state.terminalSearchRequests.value++,
+            icon: const Icon(Icons.search_rounded, size: 18),
+          ),
+          IconButton(
+            key: const ValueKey('terminal_clear_button'),
+            tooltip: context.tr('Clear terminal'),
+            visualDensity: VisualDensity.compact,
+            onPressed: active.output.isEmpty
+                ? null
+                : () => ctrl.clearTerminalOutput(active.terminalId),
+            icon: const Icon(Icons.clear_all_rounded, size: 18),
+          ),
           IconButton(
             tooltip: context.tr('Send Ctrl+C'),
             visualDensity: VisualDensity.compact,
@@ -219,6 +254,7 @@ class InspectorTerminalTab extends StatelessWidget {
                 : null,
             icon: const Icon(Icons.stop_circle_outlined, size: 18),
           ),
+        ],
       ],
     );
   }

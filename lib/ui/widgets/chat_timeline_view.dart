@@ -146,14 +146,34 @@ class ChatTimelineEntry {
     final effectiveText = step.kind == ChatStepKind.userInput
         ? step.displayUserText
         : step.text;
-    for (final line in effectiveText.split('\n')) {
-      if (line.trimLeft().startsWith('```') ||
-          line.trimLeft().startsWith('~~~')) {
+    var start = 0;
+    final totalLen = effectiveText.length;
+    while (start <= totalLen) {
+      final nl = effectiveText.indexOf('\n', start);
+      final end = nl == -1 ? totalLen : nl;
+      var nonWs = start;
+      while (nonWs < end) {
+        final cu = effectiveText.codeUnitAt(nonWs);
+        if (cu != 0x20 && cu != 0x09 && cu != 0x0d) break;
+        nonWs++;
+      }
+      final isFence =
+          end - nonWs >= 3 &&
+          ((effectiveText.codeUnitAt(nonWs) == 0x60 &&
+                  effectiveText.codeUnitAt(nonWs + 1) == 0x60 &&
+                  effectiveText.codeUnitAt(nonWs + 2) == 0x60) ||
+              (effectiveText.codeUnitAt(nonWs) == 0x7e &&
+                  effectiveText.codeUnitAt(nonWs + 1) == 0x7e &&
+                  effectiveText.codeUnitAt(nonWs + 2) == 0x7e));
+      if (isFence) {
         inFence = !inFence;
         if (inFence) fences++;
       } else {
-        lines += inFence ? 1 : math.max(1, (line.length / columns).ceil());
+        final lineLen = end - start;
+        lines += inFence ? 1 : math.max(1, (lineLen / columns).ceil());
       }
+      if (nl == -1) break;
+      start = nl + 1;
     }
     final images = step.mediaBase64.where((item) => item.isImage).length;
     final imageSize = step.kind == ChatStepKind.userInput ? 120.0 : 180.0;

@@ -427,6 +427,7 @@ class ComposerSendButton extends StatelessWidget {
     required this.useCtrlEnter,
     required this.onCancel,
     required this.onSubmit,
+    this.onSubmitImmediately,
     this.queuedCount = 0,
     this.blockedByFailedMessage = false,
     this.showVoiceModeButton = false,
@@ -441,6 +442,10 @@ class ComposerSendButton extends StatelessWidget {
   final bool useCtrlEnter;
   final VoidCallback onCancel;
   final VoidCallback? onSubmit;
+
+  /// Bypasses the queue for this one message (secondary click / long press
+  /// on the send button while the message would otherwise be queued).
+  final VoidCallback? onSubmitImmediately;
   final int queuedCount;
   final bool blockedByFailedMessage;
   final bool showVoiceModeButton;
@@ -535,21 +540,72 @@ class ComposerSendButton extends StatelessWidget {
         ),
       );
     } else {
+      final canSendNow =
+          willQueue && hasContent && onSubmitImmediately != null;
+      Future<void> showSendMenu(Offset globalPosition) async {
+        final overlay =
+            Overlay.of(context).context.findRenderObject() as RenderBox?;
+        if (overlay == null) return;
+        final choice = await showMenu<bool>(
+          context: context,
+          position: RelativeRect.fromRect(
+            globalPosition & const Size(1, 1),
+            Offset.zero & overlay.size,
+          ),
+          items: [
+            PopupMenuItem<bool>(
+              key: const ValueKey('btn_send_menu_queue'),
+              value: false,
+              child: Row(
+                children: [
+                  const Icon(Icons.schedule_send_rounded, size: 18),
+                  const SizedBox(width: 12),
+                  Text(context.tr('Queue')),
+                ],
+              ),
+            ),
+            PopupMenuItem<bool>(
+              key: const ValueKey('btn_send_menu_now'),
+              value: true,
+              child: Row(
+                children: [
+                  const Icon(Icons.send_rounded, size: 18),
+                  const SizedBox(width: 12),
+                  Text(context.tr('Send immediately')),
+                ],
+              ),
+            ),
+          ],
+        );
+        if (choice == true) {
+          onSubmitImmediately?.call();
+        } else if (choice == false) {
+          onSubmit?.call();
+        }
+      }
+
+      final button = FilledButton(
+        onPressed: hasContent ? onSubmit : null,
+        style: FilledButton.styleFrom(
+          shape: ExpressiveShape.border(ExpressiveShape.small),
+          padding: EdgeInsets.zero,
+          minimumSize: Size.zero,
+          fixedSize: const Size.square(34),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          visualDensity: VisualDensity.standard,
+        ),
+        child: Icon(buttonIcon, size: 18),
+      );
       child = Tooltip(
         key: buttonKey,
         message: tooltipMessage,
-        child: FilledButton(
-          onPressed: hasContent ? onSubmit : null,
-          style: FilledButton.styleFrom(
-            shape: ExpressiveShape.border(ExpressiveShape.small),
-            padding: EdgeInsets.zero,
-            minimumSize: Size.zero,
-            fixedSize: const Size.square(34),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            visualDensity: VisualDensity.standard,
-          ),
-          child: Icon(buttonIcon, size: 18),
-        ),
+        child: canSendNow
+            ? GestureDetector(
+                onSecondaryTapUp: (d) => showSendMenu(d.globalPosition),
+                onLongPressStart: (d) => showSendMenu(d.globalPosition),
+                child: button,
+              )
+            : button,
       );
     }
 

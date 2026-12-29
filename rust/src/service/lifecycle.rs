@@ -475,7 +475,8 @@ impl AgyService {
         let rpcs = Arc::clone(&self.rpcs);
         let next_generation = Arc::clone(&self.next_generation);
         let data_dir = lock_or_recover(&self.data_dir).clone();
-        let lease_data_dir = resolve_data_dir(data_dir.as_deref());
+        let resolved_data_dir = resolve_data_dir(data_dir.as_deref());
+        let lease_data_dir = resolved_data_dir.clone();
         let lease_profile_id = profile_id.to_owned();
         let pool_log_profile = (!is_primary).then(|| profile_id.to_owned());
         let isolate = opts.isolated || (!is_primary && profile_id != "default");
@@ -624,7 +625,7 @@ impl AgyService {
                 opts.disable_sidecars,
                 settings.kill_on_exit_job,
                 settings.alpha_channel_override,
-                data_dir,
+                Some(resolved_data_dir),
                 on_event,
                 async {
                     let _ = cancelled.wait_for(|cancelled| *cancelled).await;

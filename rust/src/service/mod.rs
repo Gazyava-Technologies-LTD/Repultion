@@ -1,6 +1,6 @@
 use crate::config::{
     apply_prevent_sleep, discover_language_server_binary_in, load_settings,
-    load_settings_recovering, save_settings, ClientSettings,
+    load_settings_recovering, resolve_data_dir, save_settings, ClientSettings,
 };
 use crate::connect::MAX_CONNECT_FRAME_BYTES;
 use crate::error::{CoreError, CoreResult};
@@ -370,11 +370,15 @@ impl AgyService {
     pub fn get_alpha_gate_status(&self) -> crate::region_fix::AlphaGateStatus {
         let settings = self.get_settings();
         let data_dir = lock_or_recover(&self.data_dir).clone();
+        let resolved_data_dir = resolve_data_dir(data_dir.as_deref());
         let binary = discover_language_server_binary_in(
             settings.language_server_path.as_deref(),
             settings.managed_backends_dir.as_deref(),
         );
-        crate::region_fix::inspect_alpha_gate_status(binary.as_deref(), data_dir.as_deref())
+        crate::region_fix::inspect_alpha_gate_status(
+            binary.as_deref(),
+            Some(resolved_data_dir.as_path()),
+        )
     }
 
     pub fn voice_status(&self) -> crate::voice::VoiceStatus {
@@ -476,6 +480,37 @@ impl AgyService {
 
     pub fn voice_mode_set_speed(&self, speed: f64) -> CoreResult<crate::voice::VoiceModeState> {
         self.voice_mode.set_playback_speed(&self.events, speed)
+    }
+
+    pub fn play_notification_sound(
+        &self,
+        kind: &str,
+        volume: f64,
+    ) -> crate::sound::SoundPlaybackOutcome {
+        let data_dir = resolve_data_dir(lock_or_recover(&self.data_dir).as_deref());
+        let (base_url, running_bin) = {
+            let s = lock_or_recover(&self.server);
+            (
+                s.status.base_url.clone(),
+                s.status.binary_path.as_deref().map(PathBuf::from),
+            )
+        };
+        let binary_path = running_bin
+            .or_else(|| {
+                lock_or_recover(&self.settings)
+                    .language_server_path
+                    .as_deref()
+                    .map(PathBuf::from)
+            })
+            .or_else(|| self.discover_binary().map(PathBuf::from));
+        crate::sound::play_notification_sound(
+            kind.to_string(),
+            volume,
+            data_dir,
+            base_url,
+            binary_path,
+            self.rt.handle().clone(),
+        )
     }
 
     /// Non-blocking snapshot used by the native UI-freeze watchdog.

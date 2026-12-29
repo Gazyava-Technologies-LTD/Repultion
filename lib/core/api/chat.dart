@@ -44,7 +44,96 @@ mixin ChatApi {
 
   bool get splitIsSideQuestion => conversationState.splitIsSideQuestion;
 
+  /// Selected model for the active conversation (or global/remote default on a new draft).
+  ModelOption? get selectedModelOption =>
+      conversationState.activeSelectedModelOption;
+
+  ModelOption? modelForConversation(String? cascadeId) =>
+      conversationState.modelForConversation(cascadeId);
+
+  ModelOption? get activeOrchestratorExecutor =>
+      conversationState.orchestratorExecutorFor(activeCascadeId);
+
+  ModelOption? get splitOrchestratorExecutor =>
+      conversationState.orchestratorExecutorFor(splitCascadeId);
+
+  ({String reason, String? modelLabel})? get activeModelSelectorLock =>
+      conversationState.modelSelectorLockFor(activeCascadeId);
+
+  ({String reason, String? modelLabel})? get splitModelSelectorLock =>
+      conversationState.modelSelectorLockFor(splitCascadeId);
+
+  void selectOrchestratorExecutor(
+    ModelOption? executor, {
+    bool split = false,
+  }) {
+    final cid = split ? splitCascadeId : activeCascadeId;
+    conversationState.setOrchestratorExecutor(cid, executor);
+    chatController.notifyConversationSlices(
+      split: split,
+      cascadeId: cid,
+    );
+    if (!split) {
+      chatController.syncSlashCommands();
+    }
+  }
+
+  bool get canSendWithActiveModel => messageQueue.canSendWithActiveModel;
+
+  bool get canSendWithSplitModel =>
+      messageQueue.canSendWithModel(conversationState.splitSelectedModel);
+
+  /// Client-local model selector lock API mirroring Antigravity 2.0's
+  /// `inputComponent.modelSelectorLock`. Confirmed against `ref_ui/main.js`
+  /// to be a host/UI-driven lock (no `language_server` RPC currently emits it).
+  void setModelSelectorLock(
+    String? cascadeId, {
+    required String reason,
+    String? modelLabel,
+  }) {
+    conversationState.setModelSelectorLock(
+      cascadeId,
+      reason: reason,
+      modelLabel: modelLabel,
+    );
+    chatController.notifyConversationSlices(
+      split: cascadeId != null && cascadeId == splitCascadeId,
+      cascadeId: cascadeId,
+    );
+  }
+
+  void clearModelSelectorLock(String? cascadeId) {
+    conversationState.clearModelSelectorLock(cascadeId);
+    chatController.notifyConversationSlices(
+      split: cascadeId != null && cascadeId == splitCascadeId,
+      cascadeId: cascadeId,
+    );
+  }
+
   ModelOption? get splitSelectedModel => conversationState.splitSelectedModel;
+
+  /// Display label of the model currently executing the active conversation's
+  /// live turn, or `null` when idle.
+  String? get activeRunningModelLabel =>
+      (activeGenerating || activeExecutionStatus.isNotEmpty)
+          ? conversationState.runningModelLabelFor(
+              activeCascadeId,
+              steps: activeSteps,
+            )
+          : null;
+
+  bool get splitWaitingForInteraction =>
+      conversationState.splitWaitingForInteraction;
+
+  /// Display label of the model currently executing the split / `/btw`
+  /// conversation's live turn, or `null` when idle or awaiting user approval.
+  String? get splitRunningModelLabel =>
+      (splitIsRunning && !splitWaitingForInteraction)
+          ? conversationState.runningModelLabelFor(
+              splitCascadeId,
+              steps: splitSteps,
+            )
+          : null;
 
   List<({String cascadeId, String title})> get sideQuestions =>
       conversationState.sideQuestions;
@@ -74,6 +163,11 @@ mixin ChatApi {
   int? sideQuestionForkStepCountFor(String? cascadeId) {
     if (cascadeId == null || cascadeId.isEmpty) return null;
     return conversationState.sideQuestionForkStepCounts[cascadeId];
+  }
+
+  String? knownTrajectoryIdFor(String? cascadeId) {
+    if (cascadeId == null || cascadeId.isEmpty) return null;
+    return conversationState.knownTrajectoryIdFor(cascadeId);
   }
 
   bool isConversationActiveForFilter(ConversationSummary item) =>
@@ -107,6 +201,21 @@ mixin ChatApi {
 
   int get activeBackgroundTaskCount =>
       conversationState.activeBackgroundTaskCount;
+
+  List<BackgroundTaskItem> get activeBackgroundTasks =>
+      conversationState.activeBackgroundTasks;
+
+  List<BackgroundTaskItem> get activeRunningBackgroundTasks =>
+      conversationState.activeRunningBackgroundTasks;
+
+  Future<String> readBackgroundTaskOutput(BackgroundTaskItem task) =>
+      chatController.readBackgroundTaskOutput(task);
+
+  Future<bool> stopBackgroundTask(BackgroundTaskItem task) =>
+      chatController.stopBackgroundTask(task);
+
+  Future<bool> stopAllBackgroundTasks() =>
+      chatController.stopAllBackgroundTasks();
 
   bool get activeHasRunningSubagents =>
       conversationState.activeHasRunningSubagents;
@@ -204,6 +313,9 @@ mixin ChatApi {
   void retryQueuedMessage(QueuedChatMessage message) =>
       messageQueue.retryQueuedMessage(message);
 
+  Future<void> sendQueuedMessageNow(QueuedChatMessage message) =>
+      messageQueue.sendQueuedMessageNow(message);
+
   Future<void> sendMessage(
     String text, {
     List<PendingAttachment> attachments = const [],
@@ -251,6 +363,9 @@ mixin ChatApi {
 
   Future<void> selectConversation(String cascadeId) =>
       chatController.selectConversation(cascadeId);
+
+  Future<void> prefetchConversation(String cascadeId) =>
+      chatController.prefetchConversation(cascadeId);
 
   void dismissOpenElsewhereBanner() =>
       chatController.dismissOpenElsewhereBanner();

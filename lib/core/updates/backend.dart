@@ -2,11 +2,14 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:path/path.dart' as p;
+
 import '../agy_ffi.dart';
 import '../diag_reporter.dart';
 import '../models.dart';
 import '../session.dart';
 import '../update_checker.dart';
+import 'releases.dart' show formatByteSize;
 
 typedef LocalBackends = ({
   String version,
@@ -54,6 +57,9 @@ Future<LocalBackends> _readLocalBackendsInIsolate(
 ) => Isolate.run(
   () => readLocalBackendFiles(activePath, discoveredPath, managedRoot),
 );
+
+Future<int> _deleteManagedBackendInIsolate(String rootPath, String version) =>
+    Isolate.run(() => deleteManagedBackendDir(Directory(rootPath), version));
 
 Future<Map<String, dynamic>> _readAlphaGateInIsolate() => Isolate.run(() {
   final backend = AgyCoreFfi.loadOrMock();
@@ -104,8 +110,179 @@ class BackendUpdates {
   bool _checkingBackendUpdates = false;
   int _backendUpdateRequest = 0;
   String? switchingBackendPath;
+  final Map<int, String> _pendingSwitchPaths = {};
+  final Object _leaseOwner = Object();
+  final Map<String, ({Directory root, String version})> _heldLeases = {};
+  final Map<String, ({Directory root, String version})> _launchedProcessLeases =
+      {};
+  ({Directory root, String version})? _heldExclusiveLock;
   bool _applyingBackendUpdate = false;
   String? _installingBackendVersion;
+  String? _deletingBackendVersion;
+  String? _deletingBackendPath;
+  bool _deletingUnusedBackends = false;
+
+  static String _leaseMapKey(Directory root, String version) {
+    final normalized = p.normalize(p.absolute(root.path));
+    final canonRoot = Platform.isWindows || Platform.isMacOS
+        ? normalized.toLowerCase()
+        : normalized;
+    return '$canonRoot\x00${version.trim()}';
+  }
+
+  void _pruneLostLeases() {
+    for (final key in _heldLeases.keys.toList()) {
+      final held = _heldLeases[key]!;
+      if (!BackendVersionLockCoordinator.hasInProcessSharedLease(
+        held.root,
+        held.version,
+        _leaseOwner,
+      )) {
+        _heldLeases.remove(key);
+      }
+    }
+  }
+
+  /// Ensures this controller holds a shared lease before starting, restarting,
+  /// or switching to a managed backend binary. Returns `false` and records
+  /// `_session.lastError` if another window or process holds an exclusive
+  /// delete/install lock on that version.
+  ///
+  /// When [pinUntilShutdown] is `true` (used before launching any primary
+  /// server, pool worker, or quota probe process), pins the exact
+  /// `(root, version)` in [_launchedProcessLeases] until [dispose] runs after
+  /// synchronous native `_backend.shutdown()`. Because async stop requests
+  /// report `stopped` before child processes finish `terminate()`, keeping
+  /// launched versions pinned until full shutdown guarantees another process
+  /// cannot delete a binary that is still terminating.
+  bool acquireLeaseForBinaryPath(
+    String? binaryPath, {
+    bool pinUntilShutdown = false,
+  }) {
+    if (_session.disposed) return false;
+    _pruneLostLeases();
+    final trimmed = binaryPath?.trim() ?? '';
+    if (trimmed.isEmpty) return true;
+    final root = _managedRoot;
+    final ver = managedBackendVersionForPath(root, trimmed);
+    if (ver == null) return true;
+    final leaseKey = _leaseMapKey(root, ver);
+    if (!_heldLeases.containsKey(leaseKey)) {
+      if (!BackendVersionLockCoordinator.tryAcquireSharedLease(
+        root,
+        ver,
+        _leaseOwner,
+      )) {
+        _session.lastError =
+            'Cannot use language_server v$ver while another window is deleting or updating it.';
+        return false;
+      }
+      _heldLeases[leaseKey] = (root: root, version: ver);
+    }
+    if (pinUntilShutdown) {
+      _launchedProcessLeases[leaseKey] = (root: root, version: ver);
+    }
+    return true;
+  }
+
+  bool syncHeldVersionLeases() {
+    if (_session.disposed) return false;
+    _pruneLostLeases();
+    final root = _managedRoot;
+    final desired = <String, ({Directory root, String version})>{};
+    void addLease(Directory targetRoot, String version) {
+      final trimmed = version.trim();
+      if (trimmed.isEmpty) return;
+      desired[_leaseMapKey(targetRoot, trimmed)] = (
+        root: targetRoot,
+        version: trimmed,
+      );
+    }
+
+    void addPath(String? candidate, {bool pinIfLive = false}) {
+      if (candidate == null || candidate.trim().isEmpty) return;
+      final ver = managedBackendVersionForPath(root, candidate);
+      if (ver == null) return;
+      addLease(root, ver);
+      if (pinIfLive &&
+          (_session.serverStatus.isRunning ||
+              _session.serverStatus.isStarting)) {
+        _launchedProcessLeases[_leaseMapKey(root, ver)] = (
+          root: root,
+          version: ver,
+        );
+      }
+    }
+
+    addPath(_readActiveBackendBinaryPath(), pinIfLive: true);
+    addPath(_session.settings.languageServerPath);
+    addPath(switchingBackendPath);
+    for (final path in _pendingSwitchPaths.values) {
+      addPath(path);
+    }
+    final currentVer = backendUpdateStatus.currentVersion.trim();
+    if (currentVer.isNotEmpty) {
+      final hasManagedCurrent = backendUpdateStatus.installedBackends.any(
+        (b) =>
+            b.source == 'managed' &&
+            b.version.isNotEmpty &&
+            compareSemver(b.version, currentVer) == 0,
+      );
+      if (hasManagedCurrent) addLease(root, currentVer);
+    }
+    // Conservatively retain every managed (root, version) launched by a
+    // primary server, pool worker, or quota probe until full native shutdown.
+    for (final entry in _launchedProcessLeases.values) {
+      addLease(entry.root, entry.version);
+    }
+
+    for (final key in _heldLeases.keys.toList()) {
+      if (!desired.containsKey(key)) {
+        final held = _heldLeases.remove(key)!;
+        BackendVersionLockCoordinator.releaseSharedLease(
+          held.root,
+          held.version,
+          _leaseOwner,
+        );
+      }
+    }
+
+    var allAcquired = true;
+    for (final entry in desired.entries) {
+      if (_heldLeases.containsKey(entry.key)) continue;
+      if (BackendVersionLockCoordinator.tryAcquireSharedLease(
+        entry.value.root,
+        entry.value.version,
+        _leaseOwner,
+      )) {
+        _heldLeases[entry.key] = entry.value;
+      } else {
+        allAcquired = false;
+      }
+    }
+    return allAcquired;
+  }
+
+  void dispose() {
+    _launchedProcessLeases.clear();
+    final exclusive = _heldExclusiveLock;
+    if (exclusive != null) {
+      _heldExclusiveLock = null;
+      BackendVersionLockCoordinator.releaseExclusiveLock(
+        exclusive.root,
+        exclusive.version,
+        _leaseOwner,
+      );
+    }
+    for (final held in _heldLeases.values.toList()) {
+      BackendVersionLockCoordinator.releaseSharedLease(
+        held.root,
+        held.version,
+        _leaseOwner,
+      );
+    }
+    _heldLeases.clear();
+  }
   String _backendInstallStage = '';
   double? _backendInstallProgress;
   String _alphaGateState = 'unknown';
@@ -113,6 +290,8 @@ class BackendUpdates {
   final Set<String> _failedManagedVerification = {};
   Future<void> Function(String path)? debugVerifyInstalledBackend;
   SignatureCommandRunner? debugSignatureCommandRunner;
+  Future<int> Function(Directory root, String version)?
+  debugDeleteManagedBackend;
   String? _alphaGateBinaryPath;
   int _alphaReadSequence = 0;
   int _alphaInstallationGeneration = 0;
@@ -133,6 +312,11 @@ class BackendUpdates {
   bool get applyingBackendUpdate => _applyingBackendUpdate;
 
   String? get installingBackendVersion => _installingBackendVersion;
+
+  String? get deletingBackendVersion => _deletingBackendVersion;
+
+  bool get isDeletingBackend =>
+      _deletingBackendVersion != null || _deletingUnusedBackends;
 
   String get backendInstallStage => _backendInstallStage;
 
@@ -211,6 +395,7 @@ class BackendUpdates {
       updateAvailable: updateAvailable,
       installedBackends: installed,
     );
+    syncHeldVersionLeases();
   }
 
   AlphaGateContext get _alphaContext => (
@@ -400,6 +585,208 @@ class BackendUpdates {
   bool backendNeedsReinstall(InstalledBackendVersion installed) =>
       _reinstallPath(installed) != null;
 
+  bool _isBusySwitchingPath(String path) {
+    final trimmed = path.trim();
+    if (trimmed.isEmpty) return false;
+    final switching = switchingBackendPath?.trim() ?? '';
+    if (switching.isNotEmpty && sameBackendPath(switching, trimmed)) {
+      return true;
+    }
+    return _pendingSwitchPaths.values.any((p) => sameBackendPath(p, trimmed));
+  }
+
+  bool _isDeletingTarget({String? version, String? path}) {
+    if (_deletingUnusedBackends) return true;
+    final delVer = _deletingBackendVersion?.trim() ?? '';
+    final ver = version?.trim() ?? '';
+    if (delVer.isNotEmpty && ver.isNotEmpty && compareSemver(ver, delVer) == 0) {
+      return true;
+    }
+    final delPath = _deletingBackendPath?.trim() ?? '';
+    final candidatePath = path?.trim() ?? '';
+    if (delPath.isNotEmpty &&
+        candidatePath.isNotEmpty &&
+        sameBackendPath(delPath, candidatePath)) {
+      return true;
+    }
+    return false;
+  }
+
+  bool canDeleteBackendVersion(InstalledBackendVersion installed) {
+    final path = _managedPath(installed);
+    if (path == null) return false;
+    final active = _readActiveBackendBinaryPath()?.trim() ?? '';
+    if (active.isNotEmpty && sameBackendPath(active, path)) return false;
+    final configured = _session.settings.languageServerPath?.trim() ?? '';
+    if (configured.isNotEmpty && sameBackendPath(configured, path)) {
+      return false;
+    }
+    if (_isBusySwitchingPath(path)) return false;
+    if (_installingBackendVersion == installed.version) return false;
+    final currentVer = backendUpdateStatus.currentVersion.trim();
+    if (currentVer.isNotEmpty &&
+        installed.version.isNotEmpty &&
+        compareSemver(installed.version, currentVer) == 0) {
+      return false;
+    }
+    final leaseKey = _leaseMapKey(_managedRoot, installed.version);
+    if (_launchedProcessLeases.containsKey(leaseKey)) {
+      return false;
+    }
+    if (BackendVersionLockCoordinator.isLeasedByAnother(
+      _managedRoot,
+      installed.version,
+      _leaseOwner,
+    )) {
+      return false;
+    }
+    return true;
+  }
+
+  List<InstalledBackendVersion> get deletableManagedBackends =>
+      backendUpdateStatus.installedBackends
+          .where(canDeleteBackendVersion)
+          .toList(growable: false);
+
+  Future<bool> deleteManagedBackendVersion(String version) async {
+    if (_applyingBackendUpdate || isDeletingBackend || _session.disposed) {
+      return false;
+    }
+    final target = backendUpdateStatus.installedBackends
+        .where((b) => b.version == version && canDeleteBackendVersion(b))
+        .firstOrNull;
+    if (target == null) {
+      _session.lastError =
+          'Cannot delete v$version: version is active or not a standalone installation.';
+      _notify({ChangeSlice.server});
+      return false;
+    }
+    final managedRoot = _managedRoot;
+    final managedPath = _managedPath(target);
+    if (!BackendVersionLockCoordinator.tryAcquireExclusiveLock(
+      managedRoot,
+      version,
+      _leaseOwner,
+      allowUpgradeFromOwnShared: false,
+    )) {
+      _session.lastError =
+          'Cannot delete v$version: version is currently in use by another window.';
+      _notify({ChangeSlice.server});
+      return false;
+    }
+    _heldExclusiveLock = (root: managedRoot, version: version);
+    _deletingBackendVersion = version;
+    _deletingBackendPath = managedPath;
+    _notify({ChangeSlice.server});
+    try {
+      final deleter = debugDeleteManagedBackend;
+      final freedBytes = deleter != null
+          ? await deleter(managedRoot, version)
+          : await _deleteManagedBackendInIsolate(managedRoot.path, version);
+      if (_session.disposed) return false;
+      if (managedPath != null) _failedManagedVerification.remove(managedPath);
+      await refreshLocalBackendsState();
+      if (_session.disposed) return false;
+      final sizeLabel = freedBytes > 0 ? ' (${formatByteSize(freedBytes)})' : '';
+      _setInAppNotice(
+        'Deleted standalone language_server v$version$sizeLabel.',
+      );
+      return true;
+    } catch (e) {
+      if (!_session.disposed) {
+        _session.lastError = 'Failed to delete language_server v$version: $e';
+        await refreshLocalBackendsState();
+        _notify({ChangeSlice.server});
+      }
+      return false;
+    } finally {
+      _heldExclusiveLock = null;
+      BackendVersionLockCoordinator.releaseExclusiveLock(
+        managedRoot,
+        version,
+        _leaseOwner,
+      );
+      _deletingBackendVersion = null;
+      _deletingBackendPath = null;
+      if (!_session.disposed) _notify({ChangeSlice.server});
+    }
+  }
+
+  Future<int> deleteUnusedManagedBackends() async {
+    if (_applyingBackendUpdate || isDeletingBackend || _session.disposed) {
+      return 0;
+    }
+    final targets = deletableManagedBackends;
+    if (targets.isEmpty) return 0;
+    final managedRoot = _managedRoot;
+    final deleter = debugDeleteManagedBackend;
+    _deletingUnusedBackends = true;
+    _notify({ChangeSlice.server});
+    var deletedCount = 0;
+    var freedBytes = 0;
+    final failed = <String>[];
+    try {
+      for (final target in targets) {
+        if (_session.disposed) break;
+        if (!canDeleteBackendVersion(target)) continue;
+        final managedPath = _managedPath(target);
+        if (!BackendVersionLockCoordinator.tryAcquireExclusiveLock(
+          managedRoot,
+          target.version,
+          _leaseOwner,
+          allowUpgradeFromOwnShared: false,
+        )) {
+          continue;
+        }
+        _heldExclusiveLock = (root: managedRoot, version: target.version);
+        _deletingBackendPath = managedPath;
+        try {
+          final freed = deleter != null
+              ? await deleter(managedRoot, target.version)
+              : await _deleteManagedBackendInIsolate(
+                  managedRoot.path,
+                  target.version,
+                );
+          deletedCount++;
+          freedBytes += freed;
+          if (managedPath != null) {
+            _failedManagedVerification.remove(managedPath);
+          }
+        } catch (e, stack) {
+          reportCaughtError('DELETE_BACKEND', e, stack);
+          failed.add('v${target.version}');
+        } finally {
+          _heldExclusiveLock = null;
+          BackendVersionLockCoordinator.releaseExclusiveLock(
+            managedRoot,
+            target.version,
+            _leaseOwner,
+          );
+          _deletingBackendPath = null;
+        }
+      }
+      if (!_session.disposed) {
+        await refreshLocalBackendsState();
+        if (failed.isNotEmpty) {
+          _session.lastError =
+              'Failed to delete language_server ${failed.join(", ")}.';
+        }
+        if (deletedCount > 0) {
+          final sizeLabel = freedBytes > 0
+              ? ' (${formatByteSize(freedBytes)})'
+              : '';
+          _setInAppNotice(
+            'Deleted $deletedCount unused standalone backend ${deletedCount == 1 ? 'version' : 'versions'}$sizeLabel.',
+          );
+        }
+      }
+      return deletedCount;
+    } finally {
+      _deletingUnusedBackends = false;
+      if (!_session.disposed) _notify({ChangeSlice.server});
+    }
+  }
+
   String? _reinstallPath(InstalledBackendVersion installed) {
     final path = _managedPath(installed);
     if (path == null) return null;
@@ -424,59 +811,82 @@ class BackendUpdates {
   }) async {
     final trimmed = binaryPath.trim();
     if (trimmed.isEmpty || _session.disposed) return false;
-    final managedPath = backendUpdateStatus.installedBackends
+    final matchedInstalled = backendUpdateStatus.installedBackends
         .where((installed) => sameBackendPath(installed.binaryPath, trimmed))
-        .map(_managedPath)
-        .nonNulls
         .firstOrNull;
+    final managedPath = matchedInstalled == null
+        ? null
+        : _managedPath(matchedInstalled);
+    if (_isDeletingTarget(
+      version: matchedInstalled?.version,
+      path: managedPath ?? trimmed,
+    )) {
+      _session.lastError =
+          'Cannot switch to language_server while it is being deleted.';
+      _notify({ChangeSlice.server});
+      return false;
+    }
     final request = ++_backendSwitchRequest;
+    _pendingSwitchPaths[request] = trimmed;
+    if (!acquireLeaseForBinaryPath(trimmed)) {
+      _pendingSwitchPaths.remove(request);
+      _notify({ChangeSlice.server});
+      return false;
+    }
+    _notify({ChangeSlice.server});
     try {
-      final testVerifier = _backend is AgyCoreFfi
-          ? null
-          : debugVerifyInstalledBackend;
-      final testCommand = _backend is AgyCoreFfi
-          ? null
-          : debugSignatureCommandRunner;
-      if (testVerifier != null) {
-        await testVerifier(trimmed);
-      } else if (verify || testCommand != null) {
-        await verifyInstalledLanguageServer(
-          trimmed,
-          runCommand: testCommand ?? Process.run,
-        );
+      try {
+        final testVerifier = _backend is AgyCoreFfi
+            ? null
+            : debugVerifyInstalledBackend;
+        final testCommand = _backend is AgyCoreFfi
+            ? null
+            : debugSignatureCommandRunner;
+        if (testVerifier != null) {
+          await testVerifier(trimmed);
+        } else if (verify || testCommand != null) {
+          await verifyInstalledLanguageServer(
+            trimmed,
+            runCommand: testCommand ?? Process.run,
+          );
+        }
+      } catch (e) {
+        if (!_session.disposed && request == _backendSwitchRequest) {
+          if (managedPath != null) _failedManagedVerification.add(managedPath);
+          _session.lastError = Platform.isLinux
+              ? 'language_server format check failed: $e'
+              : 'Failed to verify language_server: $e';
+          _notify({ChangeSlice.server});
+        }
+        return false;
       }
-    } catch (e) {
-      if (!_session.disposed && request == _backendSwitchRequest) {
-        if (managedPath != null) _failedManagedVerification.add(managedPath);
-        _session.lastError = Platform.isLinux
-            ? 'language_server format check failed: $e'
-            : 'Failed to verify language_server: $e';
-        _notify({ChangeSlice.server});
+      if (_session.disposed || request != _backendSwitchRequest) return false;
+      if (managedPath != null) _failedManagedVerification.remove(managedPath);
+      final saved = await _saveClientSettings(
+        _session.settings.copyWith(languageServerPath: trimmed),
+      );
+      if (!saved ||
+          _session.disposed ||
+          request != _backendSwitchRequest ||
+          _session.settings.languageServerPath != trimmed) {
+        return false;
       }
-      return false;
+      final wasRunning =
+          _session.serverStatus.isRunning || _session.serverStatus.isStarting;
+      if (wasRunning && _backend.isNativeLoaded) {
+        switchingBackendPath = trimmed;
+        _startServer(binaryPath: trimmed);
+        await _localRefresh;
+      } else {
+        _setInAppNotice('Updated language_server binary path.');
+        await _localRefresh;
+      }
+      return !_session.disposed && request == _backendSwitchRequest;
+    } finally {
+      _pendingSwitchPaths.remove(request);
+      syncHeldVersionLeases();
+      if (!_session.disposed) _notify({ChangeSlice.server});
     }
-    if (_session.disposed || request != _backendSwitchRequest) return false;
-    if (managedPath != null) _failedManagedVerification.remove(managedPath);
-    final saved = await _saveClientSettings(
-      _session.settings.copyWith(languageServerPath: trimmed),
-    );
-    if (!saved ||
-        _session.disposed ||
-        request != _backendSwitchRequest ||
-        _session.settings.languageServerPath != trimmed) {
-      return false;
-    }
-    final wasRunning =
-        _session.serverStatus.isRunning || _session.serverStatus.isStarting;
-    if (wasRunning && _backend.isNativeLoaded) {
-      switchingBackendPath = trimmed;
-      _startServer(binaryPath: trimmed);
-      await _localRefresh;
-    } else {
-      _setInAppNotice('Updated language_server binary path.');
-      await _localRefresh;
-    }
-    return !_session.disposed && request == _backendSwitchRequest;
   }
 
   Future<void> installAndSwitchBackendVersion(HubReleaseInfo release) =>
@@ -489,6 +899,13 @@ class BackendUpdates {
         .map(_reinstallPath)
         .nonNulls
         .firstOrNull;
+    if (_isDeletingTarget(version: version, path: path) ||
+        (path != null && _isBusySwitchingPath(path))) {
+      _session.lastError =
+          'Cannot reinstall v$version while another operation is in progress.';
+      _notify({ChangeSlice.server});
+      return;
+    }
     final release = backendUpdateStatus.releaseByVersion(version);
     if (path == null) {
       _session.lastError =
@@ -512,12 +929,51 @@ class BackendUpdates {
     if (_applyingBackendUpdate || _session.disposed) return;
     final managedRoot = _readManagedBackendsOverrideDir();
     final existing = backendUpdateStatus.installedByVersion(release.version);
+    final targetPath = reinstallPath ?? existing?.binaryPath;
+    if (_isDeletingTarget(version: release.version, path: targetPath) ||
+        (targetPath != null && _isBusySwitchingPath(targetPath))) {
+      _session.lastError =
+          'Cannot install v${release.version} while another operation is in progress.';
+      _notify({ChangeSlice.server});
+      return;
+    }
     final previousError = _session.lastError;
+    final needsExclusiveMutation = existing == null || reinstallPath != null;
+    final lockRoot = _managedRoot;
+    if (needsExclusiveMutation &&
+        !BackendVersionLockCoordinator.tryAcquireExclusiveLock(
+          lockRoot,
+          release.version,
+          _leaseOwner,
+          allowUpgradeFromOwnShared: reinstallPath != null,
+        )) {
+      _pruneLostLeases();
+      _session.lastError =
+          'Cannot ${reinstallPath == null ? 'install' : 'reinstall'} v${release.version}: version is currently in use or locked by another window.';
+      _notify({ChangeSlice.server});
+      return;
+    }
+    if (needsExclusiveMutation) {
+      _heldExclusiveLock = (root: lockRoot, version: release.version);
+    }
     _applyingBackendUpdate = true;
     _installingBackendVersion = release.version;
     _backendInstallStage = 'Preparing v${release.version}…';
     _backendInstallProgress = 0.0;
     _notify({ChangeSlice.server});
+    var releasedExclusive = !needsExclusiveMutation;
+    void releaseInstallLock() {
+      if (releasedExclusive) return;
+      releasedExclusive = true;
+      _heldExclusiveLock = null;
+      BackendVersionLockCoordinator.releaseExclusiveLock(
+        lockRoot,
+        release.version,
+        _leaseOwner,
+      );
+      _pruneLostLeases();
+    }
+
     try {
       if (existing != null && reinstallPath == null) {
         await _switchBackendBinary(existing.binaryPath, verify: true);
@@ -535,6 +991,7 @@ class BackendUpdates {
         },
       );
       if (_session.disposed) return;
+      releaseInstallLock();
       if (reinstallPath != null) {
         _failedManagedVerification.remove(reinstallPath);
         _alphaInstallationGeneration++;
@@ -557,6 +1014,7 @@ class BackendUpdates {
         _notify({});
       }
     } finally {
+      releaseInstallLock();
       _applyingBackendUpdate = false;
       _installingBackendVersion = null;
       _backendInstallStage = '';

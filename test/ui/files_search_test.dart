@@ -122,7 +122,7 @@ void main() {
       addTearDown(controller.dispose);
       await _pumpFiles(tester, controller, width: 340, textScale: scale);
 
-      const hint = 'Search files…';
+      const hint = 'Filter files…';
       final field = _field(hint);
       final icon = find.descendant(
         of: field,
@@ -228,6 +228,11 @@ void main() {
     controller.directories[libUri] = [
       _entry(p.join(libPath, 'refreshed.dart')),
     ];
+    final showSidebar = find.byTooltip('Show file sidebar');
+    if (showSidebar.evaluate().isNotEmpty) {
+      await tester.tap(showSidebar);
+      await tester.pumpAndSettle();
+    }
     await tester.tap(find.byTooltip('Refresh workspace files'));
     await tester.pumpAndSettle();
     expect(src, findsNothing);
@@ -292,7 +297,7 @@ void main() {
     await _pumpFiles(tester, controller);
     expect(find.text('visible.dart'), findsOneWidget);
 
-    final field = _field('Search files…');
+    final field = _field('Filter files…');
     Future<void> search(String query) async {
       await tester.enterText(field, query);
       await tester.testTextInput.receiveAction(TextInputAction.done);

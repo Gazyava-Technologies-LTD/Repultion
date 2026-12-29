@@ -61,11 +61,13 @@ class InstalledBackendVersion {
     required this.version,
     required this.binaryPath,
     required this.source, // managed | system | custom
+    this.sizeBytes,
   });
 
   final String version;
   final String binaryPath;
   final String source;
+  final int? sizeBytes;
 }
 
 class BackendUpdateStatus {

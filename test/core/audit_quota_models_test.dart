@@ -606,4 +606,94 @@ void main() {
       expect(ctrl.effectivePermissionPreset, 'AGENT_PERMISSION_PRESET_AUTO');
     },
   );
+
+  test(
+    'QuotaBucketInfo normalizes AICode window labels and falls back to bucketId/displayName only',
+    () {
+      expect(
+        const QuotaBucketInfo(
+          bucketId: 'b1',
+          window: '5 hours',
+          displayName: 'Short limit',
+          remainingFraction: 0.8,
+        ).canonicalWindow,
+        '5h',
+      );
+      expect(
+        const QuotaBucketInfo(
+          bucketId: 'b2',
+          window: '7 days',
+          displayName: 'Long limit',
+          remainingFraction: 0.9,
+        ).canonicalWindow,
+        'weekly',
+      );
+      expect(
+        const QuotaBucketInfo(
+          bucketId: 'gemini-5h',
+          window: '',
+          displayName: 'Five Hour Limit Remaining',
+          remainingFraction: 0.5,
+        ).canonicalWindow,
+        '5h',
+      );
+      expect(
+        const QuotaBucketInfo(
+          bucketId: 'gemini-weekly',
+          window: '',
+          displayName: 'Weekly Limit Remaining',
+          remainingFraction: 0.7,
+          description: 'You have hit your 5-hour limit.',
+        ).canonicalWindow,
+        'weekly',
+      );
+      expect(
+        const QuotaBucketInfo(
+          bucketId: 'daily-cap',
+          window: '24h',
+          displayName: 'Daily limit',
+          remainingFraction: 0.4,
+          description: 'Refreshes on a 5-hour or weekly basis.',
+        ).canonicalWindow,
+        '',
+      );
+    },
+  );
+
+  test('AccountQuotaSnapshot parses top-level buckets and summary wrapper', () {
+    final now = DateTime.utc(2026, 12, 28, 12, 0);
+    final snapshot = AccountQuotaSnapshot.fromJson({
+      'summary': {
+        'response': {
+          'buckets': [
+            {
+              'bucketId': 'gemini-5h',
+              'window': '5-hour',
+              'displayName': 'Five Hour Limit Remaining',
+              'remainingFraction': 0.65,
+              'resetTime': now.add(const Duration(hours: 2)).toIso8601String(),
+            },
+            {
+              'bucketId': 'gemini-weekly',
+              'window': '7d',
+              'displayName': 'Weekly Limit Remaining',
+              'remainingFraction': 0.9,
+              'resetTime': now.add(const Duration(days: 5)).toIso8601String(),
+            },
+          ],
+        },
+      },
+    }, fetchedAt: now);
+
+    expect(snapshot.groups, hasLength(1));
+    expect(snapshot.groups.single.buckets, hasLength(2));
+    expect(
+      snapshot.groups.single.buckets.map((b) => b.canonicalWindow),
+      ['5h', 'weekly'],
+    );
+    expect(
+      snapshot.groups.single.buckets.map((b) => b.shortWindowLabel),
+      ['5h limit', 'Weekly limit'],
+    );
+  });
 }

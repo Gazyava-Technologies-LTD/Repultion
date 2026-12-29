@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
+import '../../core/services/notifications.dart' show formatHomeGreeting;
 import '../theme.dart' show agyFieldDecoration;
 import '../widgets/agy_animated_size.dart';
 import '../widgets/agy_search_field.dart';
@@ -42,6 +43,7 @@ class ChatPage extends StatefulWidget {
     required this.inspectorTab,
     this.overviewOpen = false,
     required this.onOpenInspectorTab,
+    this.onOpenBackgroundTask,
     this.onOpenReviewFile,
     this.onOpenPlugins,
     this.onOpenCustomization,
@@ -57,6 +59,7 @@ class ChatPage extends StatefulWidget {
   final InspectorTab inspectorTab;
   final bool overviewOpen;
   final ValueChanged<InspectorTab> onOpenInspectorTab;
+  final ValueChanged<String?>? onOpenBackgroundTask;
   final ValueChanged<String>? onOpenReviewFile;
   final VoidCallback? onOpenPlugins;
   final ValueChanged<String>? onOpenCustomization;
@@ -114,6 +117,7 @@ class _ChatPageState extends State<_ChatPageContent> {
   final _scrollCtrl = SmoothScrollController(keepScrollOffset: false);
   String? _lastCascadeId;
   late int _lastNewDraftRevision;
+  late int _homeGreetingIndex;
   final _showScrollToBottom = ValueNotifier<bool>(false);
   int _conversationSelectionRevision = 0;
   int _userScrollRevision = 0;
@@ -125,6 +129,7 @@ class _ChatPageState extends State<_ChatPageContent> {
     final ctrl = widget.controller;
     _lastCascadeId = ctrl.activeCascadeId;
     _lastNewDraftRevision = ctrl.newDraftRevision;
+    _homeGreetingIndex = ctrl.consumeHomeGreetingIndex();
     _scrollCtrl.addListener(_onScrollChanged);
     ctrl.mainConversationChanges.addListener(_syncSelection);
     ctrl.draftChanges.addListener(_syncSelection);
@@ -138,6 +143,7 @@ class _ChatPageState extends State<_ChatPageContent> {
     oldWidget.controller.draftChanges.removeListener(_syncSelection);
     widget.controller.mainConversationChanges.addListener(_syncSelection);
     widget.controller.draftChanges.addListener(_syncSelection);
+    _homeGreetingIndex = widget.controller.consumeHomeGreetingIndex();
     _conversationSelectionRevision++;
     _turnNavigationRevision++;
     _showScrollToBottom.value = false;
@@ -155,6 +161,9 @@ class _ChatPageState extends State<_ChatPageContent> {
     _lastCascadeId = id;
     _lastNewDraftRevision = revision;
     if (changedConversation) {
+      if (id == null) {
+        _homeGreetingIndex = ctrl.consumeHomeGreetingIndex();
+      }
       _conversationSelectionRevision++;
       _turnNavigationRevision++;
       _clearTimelineCache();
@@ -205,12 +214,20 @@ class _ChatPageState extends State<_ChatPageContent> {
     super.dispose();
   }
 
-  Future<void> _sendMessage(String text, List<PendingAttachment> staged) async {
+  Future<void> _sendMessage(
+    String text,
+    List<PendingAttachment> staged, {
+    bool forceImmediate = false,
+  }) async {
     final ctrl = widget.controller;
     final conversation = _lastCascadeId;
     final selectionRevision = _conversationSelectionRevision;
     final userScrollRevision = _userScrollRevision;
-    await ctrl.sendMessage(text, attachments: staged);
+    await ctrl.sendMessage(
+      text,
+      attachments: staged,
+      forceImmediate: forceImmediate,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted &&
           ctrl.activeCascadeId == conversation &&
@@ -323,6 +340,12 @@ class _ChatPageState extends State<_ChatPageContent> {
       builder: (context, _) {
         final isEmptyDraft = _isEmptyDraft(ctrl);
         final contentWidth = ctrl.settings.conversationMaxWidth;
+        final hasInlineRunningTaskLink =
+            !ctrl.activeGenerating &&
+            ctrl.activeBackgroundTaskCount > 0 &&
+            ctrl.activeVisibleSteps.any(
+              (s) => s.kind == ChatStepKind.plannerResponse,
+            );
         return Padding(
           padding: EdgeInsets.fromLTRB(horizontalInset, 4, horizontalInset, 16),
           child: Center(
@@ -335,7 +358,11 @@ class _ChatPageState extends State<_ChatPageContent> {
                 key: _composer,
                 controller: ctrl,
                 onSend: _sendMessage,
+                onSendImmediately: (text, staged) =>
+                    _sendMessage(text, staged, forceImmediate: true),
                 onOpenPlugins: () => _page.onOpenPlugins?.call(),
+                onOpenBackgroundTask: _page.onOpenBackgroundTask,
+                hasInlineRunningTaskLink: hasInlineRunningTaskLink,
                 isEmptyDraft: isEmptyDraft,
               ),
             ),
@@ -526,8 +553,6 @@ class _ChatPageState extends State<_ChatPageContent> {
       fallbackLastModifiedAt: active?.lastModifiedTime,
     );
     final tools = {
-      InspectorTab.overview: (Icons.dashboard_outlined, context.tr('Overview')),
-      InspectorTab.swarm: (Icons.hub_outlined, context.tr('Swarm')),
       InspectorTab.files: (
         Icons.folder_copy_outlined,
         context.tr('Files & Editor'),
@@ -537,6 +562,7 @@ class _ChatPageState extends State<_ChatPageContent> {
         context.tr('Changes & Diffs'),
       ),
       InspectorTab.terminal: (Icons.terminal_rounded, context.tr('Terminal')),
+      InspectorTab.swarm: (Icons.hub_outlined, context.tr('Swarm')),
       InspectorTab.sidecars: (
         Icons.devices_other_rounded,
         context.tr('Device Hub & Compose Preview'),
@@ -549,7 +575,6 @@ class _ChatPageState extends State<_ChatPageContent> {
         builder: (context, constraints) {
           final showTools = !ctrl.isKnowledgeLayout;
           final labelScale = MediaQuery.textScalerOf(context).scale(14) / 14;
-          final compact = constraints.maxWidth < 360 + 260 * labelScale;
           final showFullContext =
               constraints.maxWidth >= 450 + 380 * labelScale;
           return Row(
@@ -595,32 +620,10 @@ class _ChatPageState extends State<_ChatPageContent> {
                       : null,
                 ),
               ),
-              if (showTools && !compact)
-                for (final MapEntry(key: tab, value: (icon, label))
-                    in tools.entries) ...[
-                  const SizedBox(width: 4),
-                  Badge(
-                    isLabelVisible:
-                        tab == InspectorTab.diffs &&
-                        ctrl.activeDiffs.isNotEmpty,
-                    label: Text('${ctrl.activeDiffs.length}'),
-                    child: _topActionPill(
-                      context,
-                      icon: icon,
-                      tooltip: label,
-                      active: tab == InspectorTab.overview
-                          ? (_page.overviewOpen ||
-                                (_page.inspectorOpen &&
-                                    _page.inspectorTab == tab))
-                          : (_page.inspectorOpen && _page.inspectorTab == tab),
-                      onTap: () => _page.onOpenInspectorTab(tab),
-                    ),
-                  ),
-                ],
-              if (cascadeId != null || (showTools && compact))
+              if (cascadeId != null || showTools)
                 ConversationActionsMenu(
                   controller: ctrl,
-                  showTools: showTools && compact,
+                  showTools: showTools,
                   hasConversation: cascadeId != null,
                   tools: tools,
                   activeTab: _page.inspectorOpen ? _page.inspectorTab : null,
@@ -660,6 +663,37 @@ class _ChatPageState extends State<_ChatPageContent> {
                     }
                   },
                 ),
+              if (showTools) ...[
+                const SizedBox(width: 4),
+                Badge(
+                  isLabelVisible: ctrl.activeDiffs.isNotEmpty,
+                  label: Text('${ctrl.activeDiffs.length}'),
+                  child: _topActionPill(
+                    context,
+                    icon: Icons.dashboard_outlined,
+                    tooltip: context.tr('Overview'),
+                    active:
+                        _page.overviewOpen ||
+                        (_page.inspectorOpen &&
+                            _page.inspectorTab == InspectorTab.overview),
+                    onTap: () => _page.onOpenInspectorTab(InspectorTab.overview),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                _topActionPill(
+                  context,
+                  icon: Icons.vertical_split_outlined,
+                  tooltip: context.tr('Toggle inspector'),
+                  active:
+                      _page.inspectorOpen &&
+                      _page.inspectorTab != InspectorTab.overview,
+                  onTap: () => _page.onOpenInspectorTab(
+                    _page.inspectorTab == InspectorTab.overview
+                        ? InspectorTab.files
+                        : _page.inspectorTab,
+                  ),
+                ),
+              ],
             ],
           );
         },
@@ -695,13 +729,11 @@ class _ChatPageState extends State<_ChatPageContent> {
   Widget _buildEmptyHero(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final userName = ctrl.authStatus.userName.trim();
-    final firstName = userName.isEmpty
-        ? ''
-        : userName.split(RegExp(r'\s+')).first;
-    final greeting = firstName.isNotEmpty
-        ? context.tr('Good to see you, {0}. What\'s next?', [firstName])
-        : context.tr('Good to see you. What\'s next?');
+    final greeting = formatHomeGreeting(
+      language: context.uiLanguage,
+      userName: ctrl.authStatus.userName,
+      index: _homeGreetingIndex,
+    );
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -825,6 +857,18 @@ class _ChatPageState extends State<_ChatPageContent> {
         entries[entryIndex].step?.kind == ChatStepKind.plannerResponse &&
         (entryIndex == entries.length - 1 ||
             entries[entryIndex + 1].step?.kind == ChatStepKind.userInput);
+    int? latestFinalResponseEntryIndex;
+    for (var i = entries.length - 1; i >= 0; i--) {
+      if (isFinalTurnResponse(i)) {
+        latestFinalResponseEntryIndex = i;
+        break;
+      }
+    }
+    final bgRunningCount = ctrl.activeBackgroundTaskCount;
+    final showInlineRunningTaskLink =
+        !ctrl.activeGenerating &&
+        bgRunningCount > 0 &&
+        latestFinalResponseEntryIndex != null;
     return Stack(
       children: [
         ChatTimelineView(
@@ -892,13 +936,16 @@ class _ChatPageState extends State<_ChatPageContent> {
                             turnTiming: showActionBar
                                 ? ctrl.turnElapsedForStep(entry.step!.index)
                                 : null,
-                            turnFooter:
-                                turnChanges != null && turnChanges.files > 0
-                                ? _buildTurnFilesChangedCard(
-                                    stepIndex: entry.step!.index,
-                                    turnChanges: turnChanges,
-                                  )
-                                : null,
+                            turnFooter: _buildTurnFooter(
+                              context,
+                              ctrl,
+                              stepIndex: entry.step!.index,
+                              turnChanges: turnChanges,
+                              showRunningTasks:
+                                  showInlineRunningTaskLink &&
+                                  entryIndex == latestFinalResponseEntryIndex,
+                              runningTaskCount: bgRunningCount,
+                            ),
                             onOpenFile: openFile,
                             onOpenCustomization: _page.onOpenCustomization,
                             onOpenSidecar: _page.onOpenSidecar,
@@ -1165,6 +1212,77 @@ class _ChatPageState extends State<_ChatPageContent> {
         isCurrent()) {
       await ctrl.updateConversationAnnotations(item.cascadeId, title: next);
     }
+  }
+
+  Widget? _buildTurnFooter(
+    BuildContext context,
+    AgyController ctrl, {
+    required int stepIndex,
+    required TurnChanges? turnChanges,
+    required bool showRunningTasks,
+    required int runningTaskCount,
+  }) {
+    final hasFiles = turnChanges != null && turnChanges.files > 0;
+    if (!hasFiles && !showRunningTasks) return null;
+    final filesCard = hasFiles
+        ? _buildTurnFilesChangedCard(
+            stepIndex: stepIndex,
+            turnChanges: turnChanges,
+          )
+        : null;
+    final runningLink = showRunningTasks
+        ? _buildInlineRunningTaskLink(
+            context,
+            ctrl,
+            runningTaskCount: runningTaskCount,
+          )
+        : null;
+    if (filesCard != null && runningLink != null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          filesCard,
+          const SizedBox(height: 6),
+          runningLink,
+        ],
+      );
+    }
+    return filesCard ?? runningLink;
+  }
+
+  Widget _buildInlineRunningTaskLink(
+    BuildContext context,
+    AgyController ctrl, {
+    required int runningTaskCount,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final label = context.tr(
+      runningTaskCount == 1 ? '{0} task running' : '{0} tasks running',
+      [runningTaskCount],
+    );
+    return InkWell(
+      key: const ValueKey('inline_running_tasks_link'),
+      borderRadius: BorderRadius.circular(6),
+      onTap: () {
+        final taskId = ctrl.activeRunningBackgroundTasks.firstOrNull?.id;
+        final openTask = _page.onOpenBackgroundTask;
+        if (openTask != null) {
+          openTask(taskId);
+        } else {
+          _page.onOpenInspectorTab(InspectorTab.backgroundTasks);
+        }
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+        child: Text(
+          label,
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _buildTurnFilesChangedCard({

@@ -1056,7 +1056,8 @@ class PluginController {
   }) async {
     if (_session.disposed || !_session.serverStatus.isRunning) return;
     final model = _readSelectedModelOption();
-    if (model == null) {
+    final hasModelSpecifier = model != null && model.hasValidProtocolModel;
+    if (!hasModelSpecifier) {
       if (clearOnError) {
         _slashCommandsRequest++;
         _inFlightSlashConfigKey = null;

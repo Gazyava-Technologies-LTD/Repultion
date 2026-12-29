@@ -4,6 +4,7 @@ import 'dart:collection';
 import '../agy_ffi.dart';
 import '../models.dart';
 import '../services/desktop.dart';
+import '../services/notifications.dart';
 import '../session.dart';
 import 'queue.dart';
 import 'state.dart';
@@ -21,6 +22,7 @@ class TrajectoryController {
     required this._reportCaught,
     required this._desktop,
     required this._refreshConversations,
+    this._refreshSlashCommands,
   });
 
   final ServerSession _session;
@@ -34,6 +36,7 @@ class TrajectoryController {
   final ReportCaught _reportCaught;
   final DesktopService _desktop;
   final Future<void> Function() _refreshConversations;
+  final Future<void> Function()? _refreshSlashCommands;
   Timer? _cloudSyncTimer;
   Timer? _cloudIdleRetryTimer;
   int _cloudIdleRetryAttempt = 0;
@@ -122,29 +125,6 @@ class TrajectoryController {
     });
   }
 
-  static bool _isCloudStepRegression(ChatStep existing, ChatStep incoming) {
-    if (ChatStep.isTerminalStepStatus(existing.status) &&
-        !ChatStep.isTerminalStepStatus(incoming.status)) {
-      return true;
-    }
-    if (existing.kind != incoming.kind) return false;
-    if (existing.completedAt != null && incoming.completedAt == null) {
-      return true;
-    }
-    final existingText = existing.text.trim();
-    final incomingText = incoming.text.trim();
-    if (existingText.isNotEmpty && incomingText.length < existingText.length) {
-      return true;
-    }
-    final existingThinking = existing.thinking.trim();
-    final incomingThinking = incoming.thinking.trim();
-    if (existingThinking.isNotEmpty &&
-        incomingThinking.length < existingThinking.length) {
-      return true;
-    }
-    return false;
-  }
-
   Future<void> syncActiveTrajectory(
     String cascadeId, {
     bool force = false,
@@ -199,7 +179,7 @@ class TrajectoryController {
             final prevStep = previous[i];
             if (isCloud &&
                 prevStep != null &&
-                _isCloudStepRegression(prevStep, step)) {
+                isCloudStepRegression(prevStep, step)) {
               cloudSnapshotLagsStream = true;
               continue;
             }
@@ -259,6 +239,7 @@ class TrajectoryController {
       }
       if (stepsChanged) {
         _state.invalidateSteps(split: false);
+        _state.observeStepsModel(cascadeId, _state.activeStepsByIndex.values);
       }
       if (rawSteps != null &&
           (stepsChanged ||
@@ -414,6 +395,7 @@ class TrajectoryController {
       }
       if (changed) {
         _state.invalidateSteps(split: true);
+        _state.observeStepsModel(cascadeId, _state.splitStepsByIndex.values);
       }
       if (rawSteps != null &&
           (changed ||
@@ -452,6 +434,7 @@ class TrajectoryController {
             cascadeId,
             (status: summary.status, idle: true),
           );
+          _state.clearRunningModel(cascadeId);
           _queue.updateQueueReadiness(
             cascadeId,
             ready: true,
@@ -513,18 +496,69 @@ class TrajectoryController {
         final List<dynamic> l => l,
         _ => const <dynamic>[],
       };
-      _ingestGeneratorMetadatas(list, replace: true);
+      _ingestGeneratorMetadatas(cascadeId, list, replace: true);
       _notify({ChangeSlice.mainConversation});
     } catch (e) {
       _reportCaught('GEN_METADATA', e, null, 'DEBUG');
     }
   }
 
+  Future<void> loadSplitGeneratorMetadata(String cascadeId) async {
+    if (_session.disposed ||
+        !_session.serverStatus.isRunning ||
+        _state.splitCascadeId != cascadeId) {
+      return;
+    }
+    final context = _session.serverContext;
+    final revision = _state.splitSelectionRevision;
+    try {
+      final resp = await _rpc(
+        'GetCascadeTrajectoryGeneratorMetadata',
+        {'cascadeId': cascadeId},
+        kLanguageServerService,
+        const Duration(seconds: 15),
+      );
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          _state.splitSelectionRevision != revision) {
+        return;
+      }
+      final list = switch (resp['generatorMetadata']) {
+        final List<dynamic> l => l,
+        _ => const <dynamic>[],
+      };
+      final changed = _state.observeGeneratorMetadatasModel(
+        cascadeId,
+        list,
+        isRunning: !_state.stateFor(cascadeId).idle,
+      );
+      if (changed) {
+        _notify({
+          ChangeSlice.splitConversation,
+          if (_state.activeCascadeId == cascadeId)
+            ChangeSlice.mainConversation,
+        });
+      }
+    } catch (e) {
+      _reportCaught('SPLIT_GEN_METADATA', e, null, 'DEBUG');
+    }
+  }
+
   void _ingestGeneratorMetadatas(
+    String cascadeId,
     List<dynamic> list, {
     List<dynamic>? indices,
     bool replace = false,
   }) {
+    final modelChanged = _state.observeGeneratorMetadatasModel(
+      cascadeId,
+      list,
+      isRunning: !_state.stateFor(cascadeId).idle || _readActiveIsRunning(),
+    );
+    if (modelChanged && cascadeId == _state.activeCascadeId) {
+      final refreshSlash = _refreshSlashCommands;
+      if (refreshSlash != null) unawaited(refreshSlash());
+    }
     if (replace && list.isNotEmpty) {
       _state.genCallUsage.clear();
       _state.stepTokenUsage.clear();
@@ -719,11 +753,49 @@ class TrajectoryController {
         if (ChatStep.isTerminalStepStatus(step.status)) {
           _mirrorTerminalStep(splitId, stepIdx, step, slices, fromSplit: true);
         }
+        final previousNeedsAttention =
+            previousStep != null &&
+            previousStep.waitingForInteraction &&
+            !_state.isInteractionAnswered(splitId, stepIdx) &&
+            _state.canRespondToInteraction(splitId, stepIdx);
         final needsUserAttention =
             step.waitingForInteraction &&
             !_state.isInteractionAnswered(splitId, stepIdx) &&
             _state.canRespondToInteraction(splitId, stepIdx);
         waitingStep |= needsUserAttention;
+        if (needsUserAttention && !previousNeedsAttention) {
+          final dedupeKey = waitingStepNotificationKey(
+            splitId,
+            stepIdx,
+            stepMap,
+          );
+          if (_state.claimWaitingStepNotification(dedupeKey)) {
+            final copy = formatWaitingStepNotification(
+              stepMap,
+              parsedStep: step,
+            );
+            _desktop.triggerNotification(
+              isPermission: true,
+              title: copy.title,
+              titleArgs: copy.titleArgs,
+              message: copy.body,
+              messageArgs: copy.bodyArgs,
+              isConversationInView: true,
+            );
+          }
+        }
+      }
+      _state.observeStepsModel(splitId, _state.splitStepsByIndex.values);
+      final splitGenUpd = switch (mainUpd?['generatorMetadatasUpdate']) {
+        final Map<String, dynamic> m => m,
+        _ => null,
+      };
+      if (splitGenUpd != null && splitGenUpd['generatorMetadatas'] is List) {
+        _state.observeGeneratorMetadatasModel(
+          splitId,
+          splitGenUpd['generatorMetadatas'] as List<dynamic>,
+          isRunning: !_state.stateFor(splitId).idle,
+        );
       }
       final detailed = ConversationState.runStateDetailed(
         runStatus,
@@ -732,6 +804,9 @@ class TrajectoryController {
       );
       final state = detailed?.state;
       if (state != null) _queue.bumpAgentStateEpoch(splitId);
+      if (state?.idle == true) {
+        _state.clearRunningModel(splitId);
+      }
       if (_state.activeCascadeId != splitId &&
           (state != null || newUserStep || userStepUpdated)) {
         if (detailed != null) {
@@ -896,19 +971,35 @@ class TrajectoryController {
           if (needsUserAttention && stepIdx > _state.lastWaitingStepIndex) {
             _state.lastWaitingStepIndex = stepIdx;
             if (!wasLoading && !previousNeedsAttention) {
-              _desktop.triggerNotification(
-                isPermission: true,
-                message: 'Agent is waiting for your confirmation',
+              final dedupeKey = waitingStepNotificationKey(
+                activeId,
+                stepIdx,
+                stepMap,
               );
+              if (_state.claimWaitingStepNotification(dedupeKey)) {
+                final copy = formatWaitingStepNotification(
+                  stepMap,
+                  parsedStep: parsedStep,
+                );
+                _desktop.triggerNotification(
+                  isPermission: true,
+                  title: copy.title,
+                  titleArgs: copy.titleArgs,
+                  message: copy.body,
+                  messageArgs: copy.bodyArgs,
+                );
+              }
             }
           }
         }
+        _state.observeStepsModel(activeId, _state.activeStepsByIndex.values);
         final genUpd = switch (mainUpd['generatorMetadatasUpdate']) {
           final Map<String, dynamic> m => m,
           _ => null,
         };
         if (genUpd != null && genUpd['generatorMetadatas'] is List) {
           _ingestGeneratorMetadatas(
+            activeId,
             genUpd['generatorMetadatas'] as List<dynamic>,
             indices: genUpd['indices'] is List
                 ? genUpd['indices'] as List<dynamic>
@@ -931,6 +1022,58 @@ class TrajectoryController {
             .where((d) => !d.isNoop)
             .toList();
       }
+      final bgTasksUpd = switch (update['backgroundTasksUpdate'] ??
+          update['background_tasks_update']) {
+        final Map<String, dynamic> m => m,
+        _ => null,
+      };
+      if (bgTasksUpd != null) {
+        final rawList = (bgTasksUpd['backgroundTasks'] ??
+                bgTasksUpd['background_tasks']) as List<dynamic>? ??
+            const <dynamic>[];
+        final rawIndices = bgTasksUpd['indices'] as List<dynamic>?;
+        final totalLen =
+            ((bgTasksUpd['totalLength'] ?? bgTasksUpd['total_length']) as num?)
+                ?.toInt();
+        _state.activeBackgroundTaskSlots = applySparseIndexedSlots(
+          current: _state.activeBackgroundTaskSlots,
+          incoming: rawList,
+          indices: rawIndices,
+          totalLength: totalLen,
+          parse: (raw) => raw is Map<String, dynamic>
+              ? BackgroundTaskItem.fromRunningProto(raw)
+              : null,
+        );
+        _state.activeHasLiveBackgroundTasksUpdate = true;
+      }
+      final accSectionsUpd = switch (update['accumulatedSectionsUpdate'] ??
+          update['accumulated_sections_update']) {
+        final Map<String, dynamic> m => m,
+        _ => null,
+      };
+      if (accSectionsUpd != null) {
+        final rawSections = (accSectionsUpd['accumulatedSections'] ??
+                accSectionsUpd['accumulated_sections']) as List<dynamic>? ??
+            const <dynamic>[];
+        for (final sec in rawSections) {
+          if (sec is! Map<String, dynamic>) continue;
+          if (sec['key']?.toString() != 'background_tasks') continue;
+          final rawItems = sec['items'] as List<dynamic>? ?? const <dynamic>[];
+          final rawIndices = sec['indices'] as List<dynamic>?;
+          final totalLen =
+              ((sec['totalLength'] ?? sec['total_length']) as num?)?.toInt();
+          _state.activeAccumulatedBackgroundTaskSlots =
+              applySparseIndexedSlots(
+                current: _state.activeAccumulatedBackgroundTaskSlots,
+                incoming: rawItems,
+                indices: rawIndices,
+                totalLength: totalLen,
+                parse: (raw) => raw is Map<String, dynamic>
+                    ? BackgroundTaskItem.fromAccumulatedItem(raw)
+                    : null,
+              );
+        }
+      }
       final detailed = ConversationState.runStateDetailed(
         runStatus,
         fullyIdle,
@@ -949,9 +1092,10 @@ class TrajectoryController {
         );
         if (state.idle) {
           _state.activeExecutionStatus = '';
-          if (wasBusy &&
-              !(_queue.messageQueues[activeId]?.pendingTurns.isNotEmpty ==
-                  true)) {
+          _state.clearRunningModel(activeId);
+          final hasPendingTurns =
+              _queue.messageQueues[activeId]?.pendingTurns.isNotEmpty == true;
+          if (wasBusy && !hasPendingTurns) {
             unawaited(loadGeneratorMetadata(activeId));
             unawaited(_refreshConversations());
             if (_readActiveIsCloud()) {
@@ -964,12 +1108,63 @@ class TrajectoryController {
                 ),
               );
             }
-            _desktop.triggerNotification(
-              isPermission: false,
-              message: 'Agent completed response',
+            final summary = _state.summaryFor(activeId);
+            final userCancelled = _state.userCancelledCascadeIds.contains(
+              activeId,
             );
+            final termReason =
+                summary?.latestExecutorTerminationReason.toUpperCase() ?? '';
+            final isCanceledByReason = termReason.contains('USER_CANCELED') ||
+                termReason.contains('USER_CANCELLED');
+            final hasRunningTasks =
+                _state.activeRunningBackgroundTasks.isNotEmpty ||
+                _state.activeBackgroundTaskCount > 0;
+            final hasRunningSubagents = summary?.hasRunningSubagents == true;
+            final stillNotFullyIdle =
+                fullyIdle == false ||
+                (fullyIdle != true && summary?.notFullyIdle == true);
+            final isSubagent = summary?.isSubagent == true;
+            final isSideQuestion =
+                activeId == _state.splitCascadeId &&
+                _state.splitIsSideQuestion;
+            final lastIdxCount = _state.activeStepsByIndex.isEmpty
+                ? -1
+                : _state.activeStepsByIndex.keys.last + 1;
+            final summaryCount = summary?.stepCount ?? 0;
+            final stepMarker = lastIdxCount >= 0
+                ? (summaryCount > lastIdxCount ? summaryCount : lastIdxCount)
+                : (summaryCount > 0 ? summaryCount : -1);
+            final lastNotified = _state.lastNotifiedCompletionStepCount[activeId];
+            final isDuplicate = lastNotified != null &&
+                (stepMarker == -1 || stepMarker <= lastNotified);
+            if (!wasLoading &&
+                !userCancelled &&
+                !isCanceledByReason &&
+                !hasRunningTasks &&
+                !hasRunningSubagents &&
+                !stillNotFullyIdle &&
+                !isSubagent &&
+                !isSideQuestion &&
+                !isDuplicate) {
+              _state.lastNotifiedCompletionStepCount[activeId] = stepMarker;
+              final copy = formatAgentFinishedNotification(summary?.title);
+              _desktop.triggerNotification(
+                isPermission: false,
+                title: copy.title,
+                titleArgs: copy.titleArgs,
+                message: copy.body,
+                messageArgs: copy.bodyArgs,
+                isConversationInView: true,
+              );
+            }
           }
         } else {
+          final nextStatusUpper = state.status.toUpperCase();
+          if (previousRun.idle &&
+              nextStatusUpper.contains('RUNNING') &&
+              !nextStatusUpper.contains('CANCEL')) {
+            _state.userCancelledCascadeIds.remove(activeId);
+          }
           _cancelCloudIdleRetry();
         }
       }

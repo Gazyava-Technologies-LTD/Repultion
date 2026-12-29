@@ -248,8 +248,17 @@ impl AgyService {
                         }
                     }
 
+                    let save_remote_fallback_payload =
+                        if service == crate::ssh_remote::REMOTING_SERVICE
+                            && method == "SaveRemote"
+                        {
+                            Some(payload.clone())
+                        } else {
+                            None
+                        };
+
                     let rpc_res = client
-                        .call_unary_json(&service, &method, payload.clone(), |len| {
+                        .call_unary_json(&service, &method, payload, |len| {
                             bytes.merge(Self::reserve_rpc_bytes(&budget, len)?);
                             Ok(())
                         })
@@ -265,8 +274,12 @@ impl AgyService {
                                 "ListConnectedRemotes" => Some(ssh_remotes.list_connected_json()),
                                 "ListRemotes" => Some(ssh_remotes.list_saved_json()),
                                 "SaveRemote" => {
-                                    if let Ok(val) = serde_json::from_slice::<Value>(&payload) {
-                                        ssh_remotes.save_remote_from_body(&val);
+                                    if let Some(raw_payload) = save_remote_fallback_payload {
+                                        if let Ok(val) =
+                                            serde_json::from_slice::<Value>(&raw_payload)
+                                        {
+                                            ssh_remotes.save_remote_from_body(&val);
+                                        }
                                     }
                                     Some(serde_json::json!({}))
                                 }

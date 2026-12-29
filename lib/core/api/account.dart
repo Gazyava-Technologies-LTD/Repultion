@@ -42,9 +42,13 @@ mixin AccountApi {
 
   List<ModelOption> get models => accountController.models;
 
+  List<ModelOption> get remoteModels => accountController.remoteModels;
+
   List<ModelModeOption> get modelModes => accountController.modelModes;
 
-  ModelOption? get selectedModelOption => accountController.selectedModelOption;
+  /// Global default model used for new drafts and Settings → Models.
+  ModelOption? get defaultSelectedModelOption =>
+      accountController.selectedModelOption;
 
   Future<void> refreshAuthAndProfile() =>
       accountController.refreshAuthAndProfile();

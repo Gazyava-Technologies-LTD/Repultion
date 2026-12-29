@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
 import '../../theme.dart';
+import '../../widgets/dialog_lifecycle.dart';
 
 import 'controls.dart';
 import 'diagnostics.dart';
@@ -98,7 +99,9 @@ Widget buildNotificationsPage(BuildContext context, AgyController ctrl) {
           switchTile(
             context,
             title: context.tr('Notification sounds'),
-            subtitle: context.tr('Play a system chime for alerts (synced with config.json).'),
+            subtitle: context.tr(
+              'Play Antigravity notification sounds for alerts (synced with config.json).',
+            ),
             value: settings.notifySound,
             onChanged: (v) {
               ctrl.updateClientSettings(settings.copyWith(notifySound: v));
@@ -130,7 +133,7 @@ Widget buildNotificationsPage(BuildContext context, AgyController ctrl) {
 Widget buildModelsPage(BuildContext context, AgyController ctrl) {
   final scheme = Theme.of(context).colorScheme;
   final groups = ModelFamilyGroup.fromModels(ctrl.models);
-  final selected = ctrl.selectedModelOption;
+  final selected = ctrl.defaultSelectedModelOption;
 
   return pageShell(
     context,
@@ -210,7 +213,7 @@ Widget buildModelsPage(BuildContext context, AgyController ctrl) {
                 color: selected?.familyName == g.familyName
                     ? scheme.secondaryContainer.withValues(alpha: 0.55)
                     : Colors.transparent,
-                onTap: () => ctrl.selectModel(g.defaultVariant),
+                onTap: () => ctrl.selectDefaultModel(g.defaultVariant),
                 child: Row(
                   children: [
                     Expanded(
@@ -243,8 +246,239 @@ Widget buildModelsPage(BuildContext context, AgyController ctrl) {
               ),
           ],
         ),
+      ExpressiveSectionHeader(
+        context.tr('Custom Models'),
+        trailing: FilledButton.tonalIcon(
+          key: const ValueKey('add_custom_model_button'),
+          onPressed: () => _showCustomModelDialog(context, ctrl),
+          icon: const Icon(Icons.add_rounded, size: 16),
+          label: Text(context.tr('Add custom model')),
+        ),
+      ),
+      if (ctrl.uiPreferencesReadFailed)
+        ExpressiveCard(
+          key: const ValueKey('ui_prefs_corrupted_banner'),
+          color: scheme.errorContainer.withValues(alpha: 0.45),
+          corner: 10,
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            children: [
+              Icon(
+                Icons.warning_amber_rounded,
+                size: 18,
+                color: scheme.error,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  context.tr(
+                    'UI preferences file could not be read. Saving custom models is disabled until preferences are reset (a backup copy is kept).',
+                  ),
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: scheme.onErrorContainer,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.tonal(
+                key: const ValueKey('reset_ui_prefs_button'),
+                onPressed: ctrl.resetCorruptedUiPreferences,
+                child: Text(context.tr('Reset preferences')),
+              ),
+            ],
+          ),
+        ),
+      if (ctrl.customModels.isEmpty)
+        ExpressiveCard(
+          color: Colors.transparent,
+          corner: 10,
+          padding: const EdgeInsets.all(12),
+          child: Text(
+            context.tr('No custom models configured yet.'),
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        )
+      else
+        SettingsGroup(
+          children: [
+            for (final cm in ctrl.customModels)
+              SettingsTile(
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            cm.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodyMedium
+                                ?.copyWith(fontWeight: FontWeight.w600),
+                          ),
+                          Text(
+                            cm.baseModelId.isNotEmpty
+                                ? '${cm.modelName} · ${cm.baseModelId}'
+                                : cm.modelName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: context.tr('Edit'),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _showCustomModelDialog(
+                        context,
+                        ctrl,
+                        existing: cm,
+                      ),
+                      icon: const Icon(Icons.edit_outlined, size: 16),
+                    ),
+                    IconButton(
+                      tooltip: context.tr('Remove custom model'),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => ctrl.removeCustomModel(cm.label),
+                      icon: Icon(
+                        Icons.delete_outline_rounded,
+                        size: 16,
+                        color: scheme.error,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
     ],
   );
+}
+
+Future<void> _showCustomModelDialog(
+  BuildContext context,
+  AgyController ctrl, {
+  CustomModelConfig? existing,
+}) async {
+  final labelCtrl = TextEditingController(text: existing?.label ?? '');
+  final modelNameCtrl = TextEditingController(text: existing?.modelName ?? '');
+  final baseIdCtrl = TextEditingController(text: existing?.baseModelId ?? '');
+  try {
+    final saved = await showManagedDialog<CustomModelConfig>(
+      context: context,
+      builder: (dialogCtx) {
+        String? validationError;
+        return StatefulBuilder(
+          builder: (dialogCtx, setDialogState) => AlertDialog(
+            title: Text(
+              existing == null
+                  ? dialogCtx.tr('Add custom model')
+                  : dialogCtx.tr('Edit custom model'),
+            ),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 400),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    key: const ValueKey('custom_model_label_field'),
+                    controller: labelCtrl,
+                    onChanged: (_) {
+                      if (validationError != null) {
+                        setDialogState(() => validationError = null);
+                      }
+                    },
+                    decoration: InputDecoration(
+                      labelText: dialogCtx.tr('Display name'),
+                      hintText: 'My Custom Model',
+                      errorText: validationError,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    key: const ValueKey('custom_model_name_field'),
+                    controller: modelNameCtrl,
+                    decoration: InputDecoration(
+                      labelText: dialogCtx.tr('Model name'),
+                      hintText: 'gemini-custom-preview',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    key: const ValueKey('custom_model_base_field'),
+                    controller: baseIdCtrl,
+                    decoration: InputDecoration(
+                      labelText: dialogCtx.tr('Base model (optional)'),
+                      hintText: ctrl.models.isNotEmpty
+                          ? ctrl.models.first.id
+                          : '',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogCtx).pop(),
+                child: Text(dialogCtx.tr('Cancel')),
+              ),
+              FilledButton(
+                key: const ValueKey('custom_model_save_button'),
+                onPressed: () {
+                  final label = labelCtrl.text.trim();
+                  final name = modelNameCtrl.text.trim();
+                  if (label.isEmpty || name.isEmpty) return;
+                  final duplicate = ctrl.customModels.any(
+                    (c) =>
+                        c.label == label &&
+                        (existing == null || c.label != existing.label),
+                  );
+                  if (duplicate) {
+                    setDialogState(
+                      () => validationError = dialogCtx.tr(
+                        'A custom model with this name already exists.',
+                      ),
+                    );
+                    return;
+                  }
+                  final candidate = CustomModelConfig(
+                    label: label,
+                    modelName: name,
+                    baseModelId: baseIdCtrl.text.trim(),
+                    thinkingLevel: existing?.thinkingLevel ?? '',
+                  );
+                  if (!ctrl.saveCustomModel(
+                    candidate,
+                    oldLabel: existing?.label,
+                  )) {
+                    setDialogState(
+                      () => validationError =
+                          ctrl.lastError ??
+                          dialogCtx.tr('Failed to save custom model.'),
+                    );
+                    return;
+                  }
+                  Navigator.of(dialogCtx).pop(candidate);
+                },
+                child: Text(dialogCtx.tr('Save')),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    if (saved != null) {
+      // Saved inside dialog before closing so failed writes keep the dialog open.
+    }
+  } finally {
+    labelCtrl.dispose();
+    modelNameCtrl.dispose();
+    baseIdCtrl.dispose();
+  }
 }
 
 Widget buildEnvironmentPage(BuildContext context, AgyController ctrl) {

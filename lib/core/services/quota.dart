@@ -599,6 +599,11 @@ class QuotaService {
 
     final previousFetchedAt = _accountQuotas[key]?.snapshot.fetchedAt;
     if (_workers.poolWorkers.containsKey(id)) _workers.removePoolWorker(id);
+    final effectiveBinary =
+        _session.settings.languageServerPath ?? _session.discoveredBinaryPath;
+    if (!_workers.acquireBackendLease(effectiveBinary)) {
+      return;
+    }
     _workers.quotaProbeWorkers.add(id);
     try {
       final initial = _backend.poolStartProbeWorkerAsync(

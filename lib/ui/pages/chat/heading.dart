@@ -4,6 +4,7 @@ import 'package:clock/clock.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../l10n/strings.dart';
+import '../../design/design.dart';
 import '../../../core/models.dart';
 
 /// Minimal Antigravity arch emblem painted smoothly for the empty chat hero.
@@ -172,7 +173,7 @@ class ConversationHeading extends StatelessWidget {
                         width: 6,
                         height: 6,
                         decoration: BoxDecoration(
-                          color: Colors.green.shade400,
+                          color: AgyStatusColors.positive(context),
                           shape: BoxShape.circle,
                         ),
                       ),
@@ -325,7 +326,8 @@ class _TaskStopwatchPillState extends State<TaskStopwatchPill> {
 
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final formatted = formatStopwatchDuration(elapsed);
+    final lang = Localizations.localeOf(context).languageCode;
+    final formatted = formatStopwatchDuration(elapsed, language: lang);
     final bg = widget.isRunning
         ? scheme.secondaryContainer
         : scheme.surfaceContainerLow;
@@ -338,9 +340,10 @@ class _TaskStopwatchPillState extends State<TaskStopwatchPill> {
         now,
         isRunning: widget.isRunning,
         conversationUsage: widget.conversationUsage,
+        language: lang,
       ),
       child: Semantics(
-        label: 'Task elapsed time $formatted',
+        label: context.tr('Task elapsed time {0}', [formatted]),
         child: Material(
           color: bg,
           borderRadius: BorderRadius.circular(999),

@@ -59,6 +59,7 @@ class ConversationSummary {
     this.parentConversationId = '',
     this.isSubagent = false,
     this.trajectoryType = '',
+    this.latestExecutorTerminationReason = '',
   });
 
   final String cascadeId;
@@ -83,6 +84,7 @@ class ConversationSummary {
   final String parentConversationId;
   final bool isSubagent;
   final String trajectoryType;
+  final String latestExecutorTerminationReason;
 
   /// True for child subagent trajectories (`image-generator`, `research`,
   /// `browser`, `swarm`) and internal helper trajectories (`/btw`, commit msg,
@@ -197,6 +199,13 @@ class ConversationSummary {
         trajMeta?['subagentSpec'] != null ||
         json['subagentSpec'] != null;
     final trajType = json['trajectoryType']?.toString().trim() ?? '';
+    final terminationReason =
+        (json['latestExecutorTerminationReason'] ??
+                json['latest_executor_termination_reason'] ??
+                trajMeta?['latestExecutorTerminationReason'] ??
+                '')
+            .toString()
+            .trim();
     final isCloud = json['cloud'] == true ||
         json['cloudOptions'] != null ||
         json['remoteControlDetails'] != null ||
@@ -223,6 +232,7 @@ class ConversationSummary {
       parentConversationId: parentConvId,
       isSubagent: isSubagent,
       trajectoryType: trajType,
+      latestExecutorTerminationReason: terminationReason,
     );
   }
 
@@ -248,6 +258,7 @@ class ConversationSummary {
     String? parentConversationId,
     bool? isSubagent,
     String? trajectoryType,
+    String? latestExecutorTerminationReason,
   }) => ConversationSummary(
     cascadeId: cascadeId,
     trajectoryId: trajectoryId ?? this.trajectoryId,
@@ -271,5 +282,7 @@ class ConversationSummary {
     parentConversationId: parentConversationId ?? this.parentConversationId,
     isSubagent: isSubagent ?? this.isSubagent,
     trajectoryType: trajectoryType ?? this.trajectoryType,
+    latestExecutorTerminationReason:
+        latestExecutorTerminationReason ?? this.latestExecutorTerminationReason,
   );
 }

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
@@ -16,11 +18,13 @@ class TerminalInputBackend extends FakeNativeBackend {
 
   final terminalIds = ['one', 'two'];
   final terminalInputs = <String>[];
+  final terminalInputRequests = <Map<String, dynamic>>[];
   final terminalServices = <String>[];
   final pendingInputs = <String, String>{};
   final pendingCloses = <String, String>{};
   bool holdInputs = false;
   bool holdCloses = false;
+  bool returnAckedOffset = false;
 
   @override
   void rpcAsync(
@@ -48,13 +52,26 @@ class TerminalInputBackend extends FakeNativeBackend {
           _reply(requestId);
         }
       case 'SendTerminalInput':
-        final input = body['input'] as String;
+        final rawInput = body['input'];
+        if (rawInput is! String) {
+          _reply(requestId);
+          return;
+        }
+        final input = utf8.decode(base64Decode(rawInput));
         terminalInputs.add(input);
+        terminalInputRequests.add(Map<String, dynamic>.from(body));
         terminalServices.add(service);
         if (holdInputs) {
           pendingInputs[input] = requestId;
         } else {
-          _reply(requestId);
+          final bytesLen = base64Decode(rawInput).length;
+          final offset = (body['inputOffset'] as num?)?.toInt() ?? 0;
+          _reply(
+            requestId,
+            data: returnAckedOffset
+                ? {'ackedOffset': '${offset + bytesLen}'}
+                : const {},
+          );
         }
       default:
         _reply(requestId);
@@ -317,4 +334,42 @@ void main() {
     ]);
     expect(controller.lastError, isNull);
   });
+
+  test(
+    'SendTerminalInput sends inputStreamId and monotonic UTF-8 inputOffset',
+    () async {
+      final backend = TerminalInputBackend()..returnAckedOffset = true;
+      final controller = await _controller(backend);
+
+      await controller.sendTerminalInput('one', 'ls');
+      await controller.sendTerminalInput('one', 'Привет\r');
+      await controller.sendTerminalInput('two', 'x');
+
+      expect(backend.terminalInputRequests, hasLength(3));
+      final r0 = backend.terminalInputRequests[0];
+      final r1 = backend.terminalInputRequests[1];
+      final r2 = backend.terminalInputRequests[2];
+      expect(r0['inputStreamId'], isA<String>().having((s) => s.isNotEmpty, 'non-empty', isTrue));
+      expect(r0['inputOffset'], 0);
+      expect(r1['inputStreamId'], r0['inputStreamId']);
+      expect(r1['inputOffset'], 2);
+      expect(r2['inputStreamId'], isNot(r0['inputStreamId']));
+      expect(r2['inputOffset'], 0);
+
+      await controller.sendTerminalInput('one', '!');
+      final r3 = backend.terminalInputRequests[3];
+      // 'ls' (2 bytes) + 'Привет\r' (12 + 1 = 13 bytes) = 15 bytes.
+      expect(r3['inputStreamId'], r0['inputStreamId']);
+      expect(r3['inputOffset'], 15);
+
+      // Re-creating the same terminal ID allocates a fresh stream at offset 0.
+      await controller.closeTerminal('one');
+      backend.terminalIds.add('one');
+      await controller.refreshTerminals();
+      await controller.sendTerminalInput('one', 'ok');
+      final r4 = backend.terminalInputRequests[4];
+      expect(r4['inputStreamId'], isNot(r0['inputStreamId']));
+      expect(r4['inputOffset'], 0);
+    },
+  );
 }

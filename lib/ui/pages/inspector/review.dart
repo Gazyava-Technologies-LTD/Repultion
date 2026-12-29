@@ -62,6 +62,7 @@ class InspectorReviewTab extends StatelessWidget {
       }
 
       final changed = state.diffs.scheduleVisible(wanted);
+      state.diffs.pumpDiffStatsQueue();
       if (changed) state.updatePanel(() {});
     });
     if (!fromScroll) {
@@ -213,15 +214,62 @@ class InspectorReviewTab extends StatelessWidget {
 
     var reviewTotalAdded = 0;
     var reviewTotalRemoved = 0;
-    for (final rf in reviewFiles) {
+    var allStatsReady = true;
+    var hasOversizedDiff = false;
+    var hasTextDiff = false;
+    for (var i = 0; i < diffs.length; i++) {
+      final d = diffs[i];
+      final rf = reviewFiles[i];
       if (rf.customCardBuilder != null ||
           AgyController.classifyFilePreviewKind(rf.filePath) ==
               FilePreviewKind.image) {
         continue;
       }
-      reviewTotalAdded += rf.diff.addedCount;
-      reviewTotalRemoved += rf.diff.removedCount;
+      hasTextDiff = true;
+      final cachedDiff = state.diffs.cachedDiffOrScheduleAsync(
+        d,
+        schedule: false,
+      );
+      if (cachedDiff != null) {
+        reviewTotalAdded += cachedDiff.addedCount;
+        reviewTotalRemoved += cachedDiff.removedCount;
+      } else {
+        final counts = state.diffs.diffStatsOrScheduleAsync(d, pump: false);
+        if (counts != null) {
+          reviewTotalAdded += counts.added;
+          reviewTotalRemoved += counts.removed;
+        } else {
+          allStatsReady = false;
+          if (state.diffs.isStatsOversized(d.uri) ||
+              state.diffs.isOversized(d.uri)) {
+            hasOversizedDiff = true;
+          }
+        }
+      }
     }
+    final activeId = ctrl.activeCascadeId;
+    final diffVersion = state.diffs.diffVersion;
+    final fullUnfiltered = state.diffs.selectedTurnStepIndex == null;
+    final usedStableFallback =
+        fullUnfiltered &&
+        !allStatsReady &&
+        !hasOversizedDiff &&
+        state.diffs.lastStableOverviewTotals?.cascadeId == activeId &&
+        state.diffs.lastStableOverviewTotals?.diffVersion == diffVersion;
+    if (fullUnfiltered && allStatsReady) {
+      state.diffs.lastStableOverviewTotals = (
+        cascadeId: activeId,
+        diffVersion: diffVersion,
+        added: reviewTotalAdded,
+        removed: reviewTotalRemoved,
+      );
+    } else if (usedStableFallback) {
+      reviewTotalAdded = state.diffs.lastStableOverviewTotals!.added;
+      reviewTotalRemoved = state.diffs.lastStableOverviewTotals!.removed;
+    }
+    reviewTotalsPartial =
+        hasOversizedDiff ||
+        (!allStatsReady && hasTextDiff && !usedStableFallback);
 
     _scheduleVisibleDiffs();
     final layout = LayoutBuilder(
@@ -345,6 +393,22 @@ class InspectorReviewTab extends StatelessWidget {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               _commitButton(context),
+              if (diffs.isNotEmpty)
+                IconButton(
+                  tooltip: state.wrapReviewLines
+                      ? context.tr('Disable line wrap')
+                      : context.tr('Wrap long lines'),
+                  iconSize: 16,
+                  onPressed: () => state.updatePanel(
+                    () => state.wrapReviewLines = !state.wrapReviewLines,
+                  ),
+                  icon: Icon(
+                    Icons.wrap_text_rounded,
+                    color: state.wrapReviewLines
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant,
+                  ),
+                ),
               if (diffs.isNotEmpty)
                 IconButton(
                   tooltip: state.expandAllDiffHunks
@@ -492,8 +556,11 @@ class InspectorReviewTab extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     return Material(
-      color: scheme.primary,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+      color: scheme.surfaceContainerHigh,
+      shape: RoundedRectangleBorder(
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.45)),
+      ),
       clipBehavior: Clip.antiAlias,
       child: IntrinsicHeight(
         child: Row(
@@ -503,19 +570,19 @@ class InspectorReviewTab extends StatelessWidget {
             InkWell(
               onTap: () => state.git.showQuickCommitDialog(context, ctrl),
               child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 34),
+                constraints: const BoxConstraints(minHeight: 30),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 5,
+                    horizontal: 10,
+                    vertical: 4,
                   ),
                   child: Align(
                     widthFactor: 1,
                     child: Text(
                       context.tr('Commit'),
                       style: textTheme.labelMedium?.copyWith(
-                        color: scheme.onPrimary,
-                        fontWeight: FontWeight.w600,
+                        color: scheme.onSurface,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
                   ),
@@ -527,7 +594,7 @@ class InspectorReviewTab extends StatelessWidget {
               thickness: 1,
               indent: 6,
               endIndent: 6,
-              color: scheme.onPrimary.withValues(alpha: 0.25),
+              color: scheme.outlineVariant.withValues(alpha: 0.45),
             ),
             PopupMenuButton<String>(
               tooltip: context.tr('Commit & Git options'),
@@ -548,11 +615,11 @@ class InspectorReviewTab extends StatelessWidget {
                 PopupMenuItem(value: 'refresh', child: Text(context.tr('Refresh diffs'))),
               ],
               child: SizedBox(
-                width: 32,
+                width: 28,
                 child: Icon(
                   Icons.keyboard_arrow_down_rounded,
                   size: 16,
-                  color: scheme.onPrimary,
+                  color: scheme.onSurfaceVariant,
                 ),
               ),
             ),
@@ -576,6 +643,7 @@ class InspectorReviewTab extends StatelessWidget {
         files: reviewFiles,
         fontSize: ctrl.settings.codeFontSize - 0.5,
         expandAllHunks: state.expandAllDiffHunks,
+        wrapLines: state.wrapReviewLines,
         padding: EdgeInsets.fromLTRB(10, 0, showSidebar ? 6 : 10, 14),
         onToggleFileCollapse: (uri) => state.updatePanel(() {
           if (state.diffs.collapsedDiffUris.contains(uri)) {

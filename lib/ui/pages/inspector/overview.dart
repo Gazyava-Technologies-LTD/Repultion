@@ -7,11 +7,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
-import '../../theme.dart' show kCodeFontFamily;
 import '../../widgets/agy_animated_size.dart';
 import '../../widgets/chat_step_card.dart' show ElapsedDurationLabel;
 import '../../widgets/code_syntax.dart';
-import '../../widgets/dialog_lifecycle.dart';
 import '../../widgets/file_icon.dart';
 
 import 'diff_store.dart';
@@ -97,6 +95,7 @@ class OverviewFloatingOverlay extends StatefulWidget {
     this.onOpenPlugins,
     this.onOpenSideQuestion,
     this.onNewSideQuestion,
+    this.onOpenBackgroundTask,
   });
 
   final AgyController controller;
@@ -105,6 +104,7 @@ class OverviewFloatingOverlay extends StatefulWidget {
   final VoidCallback? onOpenPlugins;
   final ValueChanged<String>? onOpenSideQuestion;
   final VoidCallback? onNewSideQuestion;
+  final ValueChanged<String?>? onOpenBackgroundTask;
 
   @override
   State<OverviewFloatingOverlay> createState() =>
@@ -154,6 +154,9 @@ class _OverviewFloatingOverlayState extends State<OverviewFloatingOverlay>
   void Function(String)? get onOpenSideQuestion => widget.onOpenSideQuestion;
   @override
   void Function()? get onNewSideQuestion => widget.onNewSideQuestion;
+  @override
+  void Function(String? taskId)? get onOpenBackgroundTask =>
+      widget.onOpenBackgroundTask;
 
   @override
   void updatePanel(VoidCallback update) {
@@ -288,13 +291,16 @@ class InspectorOverviewTab extends StatelessWidget {
         }
       }
     }
+    final diffVersion = state.diffs.diffVersion;
     final usedStableFallback =
         !allStatsReady &&
         !hasOversizedDiff &&
-        state.diffs.lastStableOverviewTotals?.cascadeId == activeId;
+        state.diffs.lastStableOverviewTotals?.cascadeId == activeId &&
+        state.diffs.lastStableOverviewTotals?.diffVersion == diffVersion;
     if (allStatsReady) {
       state.diffs.lastStableOverviewTotals = (
         cascadeId: activeId,
+        diffVersion: diffVersion,
         added: totalAdded,
         removed: totalRemoved,
       );
@@ -333,16 +339,17 @@ class InspectorOverviewTab extends StatelessWidget {
       }
     }
 
-    // Collect Background Tasks (all runCommand steps with a toolSummary or running).
-    final bgTasks = steps
-        .where(
-          (s) =>
-              s.kind == ChatStepKind.runCommand &&
-              (s.isRunning || (s.title.isNotEmpty && s.title != 'Run Command')),
-        )
-        .toList()
-        .reversed
-        .toList();
+    // Collect Background Tasks (live background tasks merged with recorded steps).
+    final liveBgTasks = ctrl.activeBackgroundTasks;
+    final bgTasks = liveBgTasks.isNotEmpty
+        ? liveBgTasks
+        : [
+            for (final s in steps.reversed)
+              if (s.kind == ChatStepKind.runCommand &&
+                  (s.isRunning ||
+                      (s.title.isNotEmpty && s.title != 'Run Command')))
+                BackgroundTaskItem.fromStep(s),
+          ];
 
     // Collect /goal turns in this conversation.
     final goals = <({int stepIndex, String title, bool active})>[];
@@ -384,11 +391,12 @@ class InspectorOverviewTab extends StatelessWidget {
         !hidden.contains('pullRequests') && pullRequests.isNotEmpty;
     final showSubagents =
         !hidden.contains('subagents') && subagents.isNotEmpty;
-    final showSideQuestions = !hidden.contains('sideQuestions');
-    final showTasksOrGoals =
-        !hidden.contains('bgTasks') ||
-        !hidden.contains('goals') ||
-        (!hidden.contains('artifacts') && artifacts.isNotEmpty);
+    final showSideQuestions =
+        !hidden.contains('sideQuestions') && sideQuestions.isNotEmpty;
+    final showBgTasks = !hidden.contains('bgTasks') && bgTasks.isNotEmpty;
+    final showGoals = !hidden.contains('goals') && goals.isNotEmpty;
+    final showArtifacts = !hidden.contains('artifacts') && artifacts.isNotEmpty;
+    final showTasksOrGoals = showBgTasks || showGoals || showArtifacts;
 
     final divider = Divider(
       height: 10,
@@ -631,81 +639,96 @@ class InspectorOverviewTab extends StatelessWidget {
               color: scheme.outlineVariant.withValues(alpha: 0.35),
             ),
           if (hasStopwatch)
-            Tooltip(
-              message: taskTiming.tooltipText(
-                clock.now(),
-                isRunning: isRunning,
-                conversationUsage: conversationUsage,
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.timer_outlined,
-                    size: 13,
-                    color: isRunning ? scheme.primary : scheme.onSurfaceVariant,
+            Builder(
+              builder: (context) {
+                final lang = Localizations.localeOf(context).languageCode;
+                return Tooltip(
+                  message: taskTiming.tooltipText(
+                    clock.now(),
+                    isRunning: isRunning,
+                    conversationUsage: conversationUsage,
+                    language: lang,
                   ),
-                  const SizedBox(width: 5),
-                  Expanded(
-                    child: Text(
-                      context.tr('Worked time'),
-                      style: textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w500,
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.timer_outlined,
+                        size: 13,
+                        color: isRunning
+                            ? scheme.primary
+                            : scheme.onSurfaceVariant,
                       ),
-                    ),
+                      const SizedBox(width: 5),
+                      Expanded(
+                        child: Text(
+                          context.tr('Worked time'),
+                          style: textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      ElapsedDurationLabel(
+                        active: isRunning,
+                        label: () {
+                          final d = taskTiming.elapsed(
+                            clock.now(),
+                            isRunning: isRunning,
+                          );
+                          return d != null
+                              ? formatStopwatchDuration(d, language: lang)
+                              : '';
+                        },
+                        style: textTheme.labelSmall?.copyWith(
+                          color: isRunning ? scheme.primary : scheme.onSurface,
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
                   ),
-                  ElapsedDurationLabel(
-                    active: isRunning,
-                    label: () {
-                      final d = taskTiming.elapsed(
-                        clock.now(),
-                        isRunning: isRunning,
-                      );
-                      return d != null ? formatStopwatchDuration(d) : '';
-                    },
-                    style: textTheme.labelSmall?.copyWith(
-                      color: isRunning ? scheme.primary : scheme.onSurface,
-                      fontWeight: FontWeight.w600,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ],
-              ),
+                );
+              },
             ),
           if (hasStopwatch && hasTokens) const SizedBox(height: 4),
           if (hasTokens)
-            Tooltip(
-              message: conversationUsage.tooltipText,
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.token_outlined,
-                    size: 13,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 5),
-                  Text(
-                    context.tr('Tokens'),
-                    style: textTheme.labelSmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      conversationUsage.compactLabel,
-                      textAlign: TextAlign.end,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.labelSmall?.copyWith(
+            Builder(
+              builder: (context) {
+                final lang = Localizations.localeOf(context).languageCode;
+                return Tooltip(
+                  message: conversationUsage.tooltipTextFor(lang),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.token_outlined,
+                        size: 13,
                         color: scheme.onSurfaceVariant,
-                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
-                    ),
+                      const SizedBox(width: 5),
+                      Text(
+                        context.tr('Tokens'),
+                        style: textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          conversationUsage.compactLabelFor(lang),
+                          textAlign: TextAlign.end,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ],
-              ),
+                );
+              },
             ),
         ],
       ),
@@ -718,7 +741,6 @@ class InspectorOverviewTab extends StatelessWidget {
     int totalRemoved,
     bool totalsPartial,
   ) {
-    final scheme = Theme.of(context).colorScheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -758,16 +780,23 @@ class InspectorOverviewTab extends StatelessWidget {
             onTap: () => state.onTabChanged(InspectorTab.terminal),
           ),
         ),
+        _navRow(
+          context,
+          icon: Icons.hub_outlined,
+          label: context.tr('Swarm'),
+          onTap: () => state.onTabChanged(InspectorTab.swarm),
+        ),
+        _navRow(
+          context,
+          icon: Icons.devices_other_rounded,
+          label: context.tr('Sidecars'),
+          onTap: () => state.onTabChanged(InspectorTab.sidecars),
+        ),
         if (state.onOpenPlugins != null)
           _navRow(
             context,
             icon: Icons.extension_outlined,
             label: context.tr('Plugins'),
-            trailing: Icon(
-              Icons.chevron_right_rounded,
-              size: 16,
-              color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
-            ),
             onTap: () => state.onOpenPlugins!(),
           ),
       ],
@@ -867,27 +896,12 @@ class InspectorOverviewTab extends StatelessWidget {
           title: context.tr('Side Questions'),
           count: sideQuestions.length,
           expanded: state.sideQuestionsExpanded && sideQuestions.isNotEmpty,
-          showChevron: sideQuestions.isNotEmpty,
           onTap: sideQuestions.isEmpty
               ? null
               : () => state.updatePanel(
                     () => state.sideQuestionsExpanded =
                         !state.sideQuestionsExpanded,
                   ),
-          trailing: IconButton(
-            tooltip: context.tr('New side question (/btw)'),
-            visualDensity: VisualDensity.compact,
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints.tightFor(width: 26, height: 26),
-            onPressed:
-                state.onNewSideQuestion ??
-                () => ctrl.askSideQuestion(''),
-            icon: Icon(
-              Icons.add_rounded,
-              size: 16,
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
         ),
         AgyAnimatedSize(
           duration: ExpressiveMotion.durationFast,
@@ -944,17 +958,18 @@ class InspectorOverviewTab extends StatelessWidget {
                                   child: InkWell(
                                     borderRadius: BorderRadius.circular(6),
                                     onTap: () {
-                                      ctrl.appendToChatDraft(
-                                        '@[Side question (conversation ${sq.cascadeId}): ${sq.title}] ',
+                                      final inserted = ctrl.appendToChatDraft(
+                                        '@[${sq.title.replaceAll(']', '')}](conversation://${sq.cascadeId}) ',
                                       );
-                                      if (context.mounted) {
+                                      if (inserted && context.mounted) {
                                         ScaffoldMessenger.of(context)
                                             .showSnackBar(
                                           SnackBar(
                                             content: Text(
                                               context.tr('Inserted into main conversation'),
                                             ),
-                                            duration: Duration(seconds: 2),
+                                            width: 320,
+                                            duration: const Duration(seconds: 2),
                                           ),
                                         );
                                       }
@@ -1009,7 +1024,7 @@ class InspectorOverviewTab extends StatelessWidget {
 
   Widget _tasksAndGoals(
     BuildContext context,
-    List<ChatStep> bgTasks,
+    List<BackgroundTaskItem> bgTasks,
     List<({int stepIndex, String title, bool active})> goals,
     List<ChatStep> artifacts,
   ) {
@@ -1020,8 +1035,9 @@ class InspectorOverviewTab extends StatelessWidget {
       color: scheme.outlineVariant.withValues(alpha: 0.45),
     );
     final groups = <List<Widget>>[
-      if (!hidden.contains('bgTasks')) _backgroundTasks(context, bgTasks),
-      if (!hidden.contains('goals')) _goals(context, goals),
+      if (!hidden.contains('bgTasks') && bgTasks.isNotEmpty)
+        _backgroundTasks(context, bgTasks),
+      if (!hidden.contains('goals') && goals.isNotEmpty) _goals(context, goals),
       if (!hidden.contains('artifacts') && artifacts.isNotEmpty)
         _artifacts(context, artifacts),
     ];
@@ -1036,7 +1052,10 @@ class InspectorOverviewTab extends StatelessWidget {
     );
   }
 
-  List<Widget> _backgroundTasks(BuildContext context, List<ChatStep> bgTasks) {
+  List<Widget> _backgroundTasks(
+    BuildContext context,
+    List<BackgroundTaskItem> bgTasks,
+  ) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final limit = state.bgTasksShowAll ? bgTasks.length : 15;
@@ -1075,34 +1094,14 @@ class InspectorOverviewTab extends StatelessWidget {
                             InkWell(
                               borderRadius: BorderRadius.circular(8),
                               onTap: () {
-                                showManagedDialog<void>(
-                                  context: context,
-                                  builder: (dCtx) => AlertDialog(
-                                    title: Text(task.title),
-                                    content: SizedBox(
-                                      width: 520,
-                                      height: 320,
-                                      child: SingleChildScrollView(
-                                        child: SelectableText(
-                                          task.codeOrOutput.isNotEmpty
-                                              ? task.codeOrOutput
-                                              : task.text,
-                                          style: const TextStyle(
-                                            fontFamily: kCodeFontFamily,
-                                            fontSize: 12,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                    actions: [
-                                      TextButton(
-                                        onPressed: () =>
-                                            Navigator.of(dCtx).pop(),
-                                        child: Text(dCtx.tr('Close')),
-                                      ),
-                                    ],
-                                  ),
-                                );
+                                final openTask = state.onOpenBackgroundTask;
+                                if (openTask != null) {
+                                  openTask(task.id);
+                                } else {
+                                  state.onTabChanged(
+                                    InspectorTab.backgroundTasks,
+                                  );
+                                }
                               },
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(
@@ -1122,20 +1121,20 @@ class InspectorOverviewTab extends StatelessWidget {
                                       )
                                     else
                                       Icon(
-                                        Icons.terminal_rounded,
+                                        task.isTimer
+                                            ? Icons.timer_outlined
+                                            : (task.isFailed
+                                                  ? Icons.cancel_outlined
+                                                  : Icons.terminal_rounded),
                                         size: 14,
-                                        color:
-                                            task.exitCode != null &&
-                                                task.exitCode != 0
+                                        color: task.isFailed
                                             ? scheme.error
                                             : scheme.onSurfaceVariant,
                                       ),
                                     const SizedBox(width: 8),
                                     Expanded(
                                       child: Text(
-                                        task.title != 'Run Command'
-                                            ? task.title
-                                            : task.text,
+                                        task.displayTitle,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: textTheme.bodySmall?.copyWith(
@@ -1353,15 +1352,11 @@ class InspectorOverviewTab extends StatelessWidget {
     required String title,
     required int count,
     required bool expanded,
-    bool showChevron = true,
     VoidCallback? onTap,
     Widget? trailing,
   }) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final duration = MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : ExpressiveMotion.durationFast;
     return InkWell(
       borderRadius: BorderRadius.circular(6),
       onTap: onTap,
@@ -1385,19 +1380,6 @@ class InspectorOverviewTab extends StatelessWidget {
                   ),
                   const SizedBox(width: 6),
                   _countPill(context, count),
-                  if (showChevron) ...[
-                    const SizedBox(width: 4),
-                    AnimatedRotation(
-                      turns: expanded ? 0.25 : 0.0,
-                      duration: duration,
-                      curve: ExpressiveMotion.emphasizedDecelerate,
-                      child: Icon(
-                        Icons.keyboard_arrow_right_rounded,
-                        size: 15,
-                        color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
-                      ),
-                    ),
-                  ],
                 ],
               ),
             ),

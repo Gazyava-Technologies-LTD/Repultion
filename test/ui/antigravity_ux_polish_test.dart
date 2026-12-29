@@ -221,7 +221,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         ctrl.getDraftText('main-chat'),
-        contains('@[Side question (conversation sq-1): Side question topic 1]'),
+        contains('@[Side question topic 1](conversation://sq-1)'),
       );
       // Dismiss the confirmation SnackBar before tapping rows near the bottom.
       await tester.pump(const Duration(seconds: 3));

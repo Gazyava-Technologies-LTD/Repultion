@@ -49,7 +49,10 @@ class AccountController {
     this._refreshCloudEnvironments,
     this._hasCloudUnavailableReason,
     this._isClusterRunActive,
-  });
+    List<ModelOption> Function()? readCustomModelOptions,
+  }) : _readCustomModelOptions = readCustomModelOptions ?? _emptyCustomModels;
+
+  static List<ModelOption> _emptyCustomModels() => const [];
 
   final ServerSession _session;
   final List<AccountProfile> Function() _readAccounts;
@@ -90,9 +93,11 @@ class AccountController {
   final Future<void> Function()? _refreshCloudEnvironments;
   final bool Function()? _hasCloudUnavailableReason;
   final bool Function()? _isClusterRunActive;
+  final List<ModelOption> Function() _readCustomModelOptions;
   Timer? _modelsRetryTimer;
   int _modelsRetryAttempts = 0;
   int _modelsRequestSeq = 0;
+  int _remoteModelsRequestSeq = 0;
   int profileSwitchRequest = 0;
 
   AuthStatus authStatus = const AuthStatus();
@@ -113,7 +118,35 @@ class AccountController {
 
   bool get isLoggingOut => _loggingOutContext == _session.serverContext;
   List<ModelOption> models = const [];
+  List<ModelOption> remoteModels = const [];
   List<ModelModeOption> modelModes = const [];
+  Map<String, String> deprecatedModelReplacements = const {};
+  String? _remoteSelectedModelId;
+
+  List<ModelOption> modelsForScope({required bool isRemote}) =>
+      (isRemote && remoteModels.isNotEmpty) ? remoteModels : models;
+
+  void selectRemoteDefaultModel(ModelOption option) {
+    _remoteSelectedModelId = option.id;
+  }
+
+  ModelOption? selectedModelOptionForScope({required bool isRemote}) {
+    final list = modelsForScope(isRemote: isRemote);
+    if (list.isEmpty) return null;
+    if (isRemote && remoteModels.isNotEmpty) {
+      final sel = _remoteSelectedModelId;
+      if (sel != null && sel.isNotEmpty) {
+        for (final m in list) {
+          if ((m.id == sel || m.label == sel) && !m.disabled) return m;
+        }
+      }
+      for (final m in list) {
+        if (m.isRecommended && !m.disabled) return m;
+      }
+      return list.firstWhere((m) => !m.disabled, orElse: () => list.first);
+    }
+    return selectedModelOption;
+  }
 
   ({List<AccountProfile> visible, List<AccountProfile> abandoned})
   _partitionAccounts() {
@@ -217,17 +250,24 @@ class AccountController {
       _readAccounts().where((a) => a.isPro).toList();
 
   ModelOption? get selectedModelOption {
-    if (models.isEmpty) return null;
-    final sel = _session.settings.selectedModel;
+    final available = [...models, ..._readCustomModelOptions()];
+    if (available.isEmpty) return null;
+    final rawSel = _session.settings.selectedModel;
+    final sel = (rawSel != null && rawSel.isNotEmpty)
+        ? (deprecatedModelReplacements[rawSel] ?? rawSel)
+        : rawSel;
     if (sel != null && sel.isNotEmpty) {
-      for (final m in models) {
+      for (final m in available) {
         if ((m.id == sel || m.label == sel) && !m.disabled) return m;
       }
     }
     for (final m in models) {
       if (m.isRecommended && !m.disabled) return m;
     }
-    return models.firstWhere((m) => !m.disabled, orElse: () => models.first);
+    return available.firstWhere(
+      (m) => !m.disabled,
+      orElse: () => available.first,
+    );
   }
 
   Future<void> refreshAuthAndProfile() async {
@@ -235,6 +275,7 @@ class AccountController {
     final context = _session.serverContext;
     final profileId = _session.serverProfileId;
     final modelsSeq = _modelsRequestSeq;
+    final remoteSeq = ++_remoteModelsRequestSeq;
     if (profileId == null) return;
     try {
       // Query auth and user status in parallel so the UI updates immediately without
@@ -258,6 +299,7 @@ class AccountController {
       bool isPro = false;
       bool gotUserStatus = false;
       Map<String, dynamic>? embeddedModelConfig;
+      Map<String, dynamic>? remoteModelConfig;
       if (userResp != null) {
         final us = userResp['userStatus'] as Map<String, dynamic>?;
         gotUserStatus = us != null;
@@ -273,25 +315,30 @@ class AccountController {
         final g1Tier = us?['g1Tier']?.toString().trim() ?? '';
         final planInfoName = planInfo?['planName']?.toString().trim() ?? '';
 
+        bool isPaidHint(String lower) =>
+            lower.contains('ultra') ||
+            lower.contains('pro') ||
+            lower.contains('plus') ||
+            lower.contains('enterprise') ||
+            lower.contains('team');
+
         // `planStatus.planInfo.planName` is often a static legacy "Pro" stub even on
         // Ultra or unlicensed accounts; prefer the real `userTier` / `g1Tier` fields.
         if (tierName.isNotEmpty) {
           plan = tierName;
           final tierLower =
               '${tierName.toLowerCase()} ${tierId.toLowerCase()} ${g1Tier.toLowerCase()}';
-          isPro =
-              tierLower.contains('ultra') ||
-              tierLower.contains('pro') ||
-              tierLower.contains('enterprise') ||
-              tierLower.contains('team');
+          isPro = isPaidHint(tierLower);
         } else if (tierId.isNotEmpty || g1Tier.isNotEmpty) {
-          final hint = tierId.isNotEmpty ? tierId : g1Tier;
-          final lower = hint.toLowerCase();
+          final lower = '${tierId.toLowerCase()} ${g1Tier.toLowerCase()}';
           if (lower.contains('ultra')) {
             plan = 'Google AI Ultra';
             isPro = true;
           } else if (lower.contains('pro')) {
             plan = 'Google AI Pro';
+            isPro = true;
+          } else if (lower.contains('plus')) {
+            plan = 'Google AI Plus';
             isPro = true;
           } else if (lower.contains('enterprise')) {
             plan = 'Enterprise';
@@ -303,16 +350,15 @@ class AccountController {
         } else if (authValid || us?['pro'] == true) {
           plan = planInfoName;
           final planLower = plan.toLowerCase();
-          isPro =
-              us?['pro'] == true ||
-              planLower.contains('ultra') ||
-              planLower.contains('pro') ||
-              planLower.contains('enterprise') ||
-              planLower.contains('team');
+          isPro = us?['pro'] == true || isPaidHint(planLower);
         }
         final rawModelCfg = us?['cascadeModelConfigData'];
         if (rawModelCfg is Map<String, dynamic>) {
           embeddedModelConfig = rawModelCfg;
+        }
+        final rawRemoteModelCfg = us?['remoteCascadeModelConfigOverride'];
+        if (rawRemoteModelCfg is Map<String, dynamic>) {
+          remoteModelConfig = rawRemoteModelCfg;
         }
       }
       final wasAuthValid = authStatus.hasValidAuth;
@@ -328,6 +374,17 @@ class AccountController {
         planName: plan,
         isPro: isPro,
       );
+      if (gotUserStatus && remoteSeq == _remoteModelsRequestSeq) {
+        if (remoteModelConfig != null) {
+          if (_applyRemoteModelConfigData(remoteModelConfig)) {
+            _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
+          }
+        } else if (remoteModels.isNotEmpty || _remoteSelectedModelId != null) {
+          remoteModels = const [];
+          _remoteSelectedModelId = null;
+          _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
+        }
+      }
       if (embeddedModelConfig != null &&
           models.isEmpty &&
           modelsSeq == _modelsRequestSeq) {
@@ -859,9 +916,12 @@ class AccountController {
       if (_session.disposed || context != _session.serverContext) return;
       cancelModelsRetry();
       _modelsRequestSeq++;
+      _remoteModelsRequestSeq++;
       _quota.forgetActiveQuota();
       authStatus = const AuthStatus();
       models = const [];
+      remoteModels = const [];
+      _remoteSelectedModelId = null;
       modelModes = const [];
       unawaited(_refreshSlashCommands(clearOnError: true));
       final activeId = _session.serverProfileId ?? _readActiveAccount().id;
@@ -904,8 +964,40 @@ class AccountController {
       modelModes = modes
           .whereType<Map<String, dynamic>>()
           .map(ModelModeOption.fromJson)
+          .where((m) => m.id.isNotEmpty && m.displayName.isNotEmpty)
           .toList();
     }
+    final rawDeprecated = payload['deprecatedModelReplacements'];
+    if (rawDeprecated is Map) {
+      final parsedMap = <String, String>{};
+      for (final entry in rawDeprecated.entries) {
+        final oldKey = entry.key.toString().trim();
+        final value = entry.value;
+        if (oldKey.isEmpty || value is! Map) continue;
+        final newId =
+            (value['newModelId'] ?? value['new_model_id'])?.toString().trim() ??
+            '';
+        if (newId.isNotEmpty) {
+          parsedMap[oldKey] = newId;
+        }
+      }
+      if (parsedMap.isNotEmpty) {
+        deprecatedModelReplacements = Map<String, String>.unmodifiable(
+          parsedMap,
+        );
+      }
+    }
+    return true;
+  }
+
+  bool _applyRemoteModelConfigData(Map<String, dynamic> payload) {
+    final list = payload['clientModelConfigs'] as List<dynamic>? ?? const [];
+    final parsed = list
+        .whereType<Map<String, dynamic>>()
+        .map(ModelOption.fromJson)
+        .toList();
+    if (parsed.isEmpty) return false;
+    remoteModels = parsed;
     return true;
   }
 
@@ -953,6 +1045,7 @@ class AccountController {
     }
 
     if (!loaded && isCurrent()) {
+      final remoteSeq = ++_remoteModelsRequestSeq;
       try {
         final userResp = await _rpc('GetUserStatus');
         if (!isCurrent()) return;
@@ -961,6 +1054,18 @@ class AccountController {
         if (embedded is Map<String, dynamic>) {
           loaded = _applyModelConfigData(embedded);
           if (loaded) _notify({ChangeSlice.settings});
+        }
+        if (us != null && remoteSeq == _remoteModelsRequestSeq) {
+          final remoteOverride = us['remoteCascadeModelConfigOverride'];
+          if (remoteOverride is Map<String, dynamic>) {
+            if (_applyRemoteModelConfigData(remoteOverride)) {
+              _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
+            }
+          } else if (remoteModels.isNotEmpty || _remoteSelectedModelId != null) {
+            remoteModels = const [];
+            _remoteSelectedModelId = null;
+            _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
+          }
         }
       } catch (e) {
         _reportCaught('MODELS', e);
@@ -993,6 +1098,7 @@ class AccountController {
 
   void resetProfile() {
     _modelsRequestSeq++;
+    _remoteModelsRequestSeq++;
     _submittingAuthCodeContext = null;
     _submitAuthCodeSeq++;
     _loggingOutContext = null;
@@ -1002,7 +1108,10 @@ class AccountController {
     loginUrl = null;
     loginInProgress = false;
     models = const [];
+    remoteModels = const [];
     modelModes = const [];
+    deprecatedModelReplacements = const {};
+    _remoteSelectedModelId = null;
   }
 
   void invalidateLogin() {

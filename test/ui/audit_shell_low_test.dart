@@ -200,6 +200,8 @@ class _TrackingShellNavigation with ShellNavigation {
   @override
   void openInspectorTab(InspectorTab tab) {}
   @override
+  void openBackgroundTask(String? taskId) {}
+  @override
   void openReviewForFile(String uri) {}
   @override
   void openCustomization(String dirOrId) {}

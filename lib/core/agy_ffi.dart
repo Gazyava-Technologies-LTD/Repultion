@@ -8,11 +8,22 @@ import 'package:flutter/foundation.dart'
     show VoidCallback, protected, visibleForTesting;
 import 'package:path/path.dart' as p;
 
+import 'diag_reporter.dart';
 import 'models.dart';
 
 const String kLanguageServerService = 'exa.language_server_pb.LanguageServerService';
 const String kConversationService = 'jetski.product.v1.ConversationService';
 const String kCascadePluginsService = 'exa.cascade_plugins_pb.CascadePluginsService';
+
+/// Outcome of playing a notification sound via the native backend.
+enum SoundPlaybackResult {
+  /// Sound file was resolved and playback succeeded.
+  played,
+  /// Playback was intentionally suppressed (0% volume or cooldown window).
+  suppressed,
+  /// Playback failed (missing file, invalid kind, or no working audio player).
+  failed,
+}
 
 abstract class AgyCoreBackend {
   bool get isNativeLoaded;
@@ -127,12 +138,27 @@ abstract class AgyCoreBackend {
   VoiceModeState stopVoiceMode() => const VoiceModeState();
   VoiceModeState setVoiceModeMuted(bool muted) => const VoiceModeState();
   VoiceModeState setVoiceModeSpeed(double speed) => const VoiceModeState();
+  bool playNotificationSound(String kind, {double volume = 1.0}) => false;
+
+  /// Non-blocking notification sound playback returning the actual outcome so
+  /// callers trigger a system fallback alert only on [SoundPlaybackResult.failed],
+  /// never on [SoundPlaybackResult.suppressed].
+  Future<SoundPlaybackResult> playNotificationSoundAsync(
+    String kind, {
+    double volume = 1.0,
+  }) async => playNotificationSound(kind, volume: volume)
+      ? SoundPlaybackResult.played
+      : SoundPlaybackResult.failed;
+
   bool removeProfileDir(String profileId) => false;
   void shutdown();
 }
 
 typedef _FreeStrNative = Void Function(Pointer<Utf8>);
 typedef _FreeStrDart = void Function(Pointer<Utf8>);
+
+typedef _PlaySoundNative = Pointer<Utf8> Function(Pointer<Utf8>, Double);
+typedef _PlaySoundDart = Pointer<Utf8> Function(Pointer<Utf8>, double);
 
 typedef _NoArgNative = Pointer<Utf8> Function();
 typedef _NoArgDart = Pointer<Utf8> Function();
@@ -262,6 +288,12 @@ class AgyCoreFfi extends AgyCoreBackend {
         'agy_core_voice_mode_set_speed',
       );
     }
+    if (_lib.providesSymbol('agy_core_play_notification_sound')) {
+      _playNotificationSound =
+          _lib.lookupFunction<_PlaySoundNative, _PlaySoundDart>(
+        'agy_core_play_notification_sound',
+      );
+    }
     if (_lib.providesSymbol('agy_core_remove_profile_dir')) {
       _removeProfileDir = _lib.lookupFunction<_Str1Native, _Str1Dart>(
         'agy_core_remove_profile_dir',
@@ -310,6 +342,7 @@ class AgyCoreFfi extends AgyCoreBackend {
   _NoArgDart? _voiceModeStop;
   _Str1Dart? _voiceModeSetMuted;
   _Str1Dart? _voiceModeSetSpeed;
+  _PlaySoundDart? _playNotificationSound;
   _Str1Dart? _removeProfileDir;
   late final _NoArgDart _shutdown;
 
@@ -554,12 +587,16 @@ class AgyCoreFfi extends AgyCoreBackend {
     }
   }
 
+  /// UTF-8 byte threshold above which `pollEventsAsync` moves JSON decoding
+  /// off the UI isolate so large trajectories and diffs do not drop frames.
+  static const int pollEventsIsolateThresholdBytes = 128 * 1024;
+
   @visibleForTesting
   static Future<List<CoreEvent>> decodePollEventsAsync(
     String raw, {
     required int byteLength,
   }) {
-    if (byteLength > 512 * 1024) {
+    if (byteLength > pollEventsIsolateThresholdBytes) {
       return Isolate.run(() => _decodeEvents(_decodeResponse(raw)));
     }
     return Future.value(_decodeEvents(_decodeResponse(raw)));
@@ -888,6 +925,58 @@ class AgyCoreFfi extends AgyCoreBackend {
     if (fn == null) return const VoiceModeState();
     final data = _call1(fn, jsonEncode({'speed': speed}));
     return VoiceModeState.fromJson((data as Map<String, dynamic>?) ?? const {});
+  }
+
+  static SoundPlaybackResult _parseSoundOutcome(dynamic raw) {
+    if (raw == true) return SoundPlaybackResult.played;
+    if (raw is String) {
+      return switch (raw.trim().toLowerCase()) {
+        'played' => SoundPlaybackResult.played,
+        'suppressed' => SoundPlaybackResult.suppressed,
+        _ => SoundPlaybackResult.failed,
+      };
+    }
+    return SoundPlaybackResult.failed;
+  }
+
+  SoundPlaybackResult _playNotificationSoundSync(
+    String kind, {
+    double volume = 1.0,
+  }) {
+    final fn = _playNotificationSound;
+    if (fn == null) return SoundPlaybackResult.failed;
+    final ptr = kind.toNativeUtf8();
+    try {
+      return _parseSoundOutcome(_consume(fn(ptr, volume.clamp(0.0, 1.0))));
+    } catch (_) {
+      return SoundPlaybackResult.failed;
+    } finally {
+      calloc.free(ptr);
+    }
+  }
+
+  @override
+  bool playNotificationSound(String kind, {double volume = 1.0}) =>
+      _playNotificationSoundSync(kind, volume: volume) ==
+      SoundPlaybackResult.played;
+
+  @override
+  Future<SoundPlaybackResult> playNotificationSoundAsync(
+    String kind, {
+    double volume = 1.0,
+  }) async {
+    if (_playNotificationSound == null) {
+      return SoundPlaybackResult.failed;
+    }
+    final clamped = volume.clamp(0.0, 1.0);
+    try {
+      return await _runInIsolate(
+        (ffi) => ffi._playNotificationSoundSync(kind, volume: clamped),
+      );
+    } catch (e, stack) {
+      reportCaughtError('NOTIFY_SOUND_FFI', e, stack, 'DEBUG');
+      return SoundPlaybackResult.failed;
+    }
   }
 
   @override

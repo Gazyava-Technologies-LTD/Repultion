@@ -71,7 +71,12 @@ class _TerminalController extends HermeticTestController {
         nextList = null;
         return pending == null ? {'terminals': remote} : await pending.future;
       case 'SendTerminalInput':
-        inputs.add((body['terminalId'] as String, body['input'] as String));
+        if (body['input'] is String) {
+          inputs.add((
+            body['terminalId'] as String,
+            utf8.decode(base64Decode(body['input'] as String)),
+          ));
+        }
       case 'CloseTerminal':
         if (rejectClose) throw StateError('Close rejected');
         remote.removeWhere((item) => item['terminalId'] == body['terminalId']);

@@ -5,6 +5,8 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+// ignore: depend_on_referenced_packages
+import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../diag_reporter.dart';
@@ -101,6 +103,338 @@ String? managedBackendBinaryPath(Directory root, String version) {
     return null;
   }
   return p.join(absoluteRoot, version, languageServerBinaryName());
+}
+
+/// Extracts the managed backend semver if [binaryPath] points inside
+/// `<managedRoot>/<version>/<binaryName>`, or returns `null` otherwise.
+String? managedBackendVersionForPath(Directory managedRoot, String binaryPath) {
+  final trimmed = binaryPath.trim();
+  if (trimmed.isEmpty) return null;
+  final rootPath = p.normalize(p.absolute(managedRoot.path));
+  final normalized = p.normalize(p.absolute(trimmed));
+  final binaryDir = p.dirname(normalized);
+  if (!p.equals(p.dirname(binaryDir), rootPath)) return null;
+  final version = p.basename(binaryDir);
+  if (!_releaseVersion.hasMatch(version)) return null;
+  final expected = managedBackendBinaryPath(managedRoot, version);
+  return expected != null && sameBackendPath(expected, normalized)
+      ? version
+      : null;
+}
+
+class _BackendLockEntry {
+  _BackendLockEntry(this.raf, this.heldMode, {this.gateRaf});
+
+  RandomAccessFile raf;
+  RandomAccessFile? gateRaf;
+  FileLock heldMode;
+  final Set<Object> sharedOwners = {};
+  Object? exclusiveOwner;
+}
+
+/// Coordinates standalone managed backend version leases and exclusive
+/// delete/install locks both across independent controllers in the same process
+/// and across separate Repultion OS processes via `<managedRoot>/.leases/`.
+///
+/// Uses:
+/// 1. A SINGLE process-wide [RandomAccessFile] per `(managedRoot, version)`
+///    with owner reference counting so closing one owner's lease never drops
+///    POSIX `fcntl` locks still held for another in-process owner.
+/// 2. A two-lock gate protocol (`<version>.gate.lock` before `<version>.lock`)
+///    so Windows `shared <-> exclusive` transitions (which require unlocking
+///    before re-locking `<version>.lock`) never expose an unprotected gap to
+///    other processes. If an external process bypasses the gate and forces a
+///    transition conflict, the coordinator drops the in-memory lease rather
+///    than reporting a phantom lock.
+class BackendVersionLockCoordinator {
+  static final Map<String, _BackendLockEntry> _entries = {};
+
+  /// Test-only hook invoked on Windows right after unlocking `<version>.lock`
+  /// and before re-locking it during an upgrade/downgrade transition (while
+  /// `<version>.gate.lock` is held exclusively).
+  @visibleForTesting
+  static void Function()? debugOnLockTransitionGap;
+
+  static String _key(Directory managedRoot, String version) {
+    final rootPath = p.normalize(p.absolute(managedRoot.path));
+    final normalizedRoot = Platform.isWindows || Platform.isMacOS
+        ? rootPath.toLowerCase()
+        : rootPath;
+    return '$normalizedRoot\x00${version.trim()}';
+  }
+
+  static File _lockFile(Directory managedRoot, String version) => File(
+    p.join(
+      p.normalize(p.absolute(managedRoot.path)),
+      '.leases',
+      '${version.trim()}.lock',
+    ),
+  );
+
+  static File _gateFile(Directory managedRoot, String version) => File(
+    p.join(
+      p.normalize(p.absolute(managedRoot.path)),
+      '.leases',
+      '${version.trim()}.gate.lock',
+    ),
+  );
+
+  static void _releaseRaf(RandomAccessFile? raf) {
+    if (raf == null) return;
+    try {
+      raf.unlockSync();
+    } on FileSystemException {
+      // ignore-silent-catch: unlock on close fallback.
+    }
+    try {
+      raf.closeSync();
+    } on FileSystemException {
+      // ignore-silent-catch: best-effort handle cleanup.
+    }
+  }
+
+  static void _closeEntry(String key, _BackendLockEntry entry) {
+    _entries.remove(key);
+    entry.sharedOwners.clear();
+    entry.exclusiveOwner = null;
+    _releaseRaf(entry.raf);
+    _releaseRaf(entry.gateRaf);
+    entry.gateRaf = null;
+  }
+
+  static RandomAccessFile? _tryLockFile(File file, FileLock mode) {
+    RandomAccessFile? raf;
+    try {
+      file.parent.createSync(recursive: true);
+      raf = file.openSync(mode: FileMode.append);
+      raf.lockSync(mode);
+      return raf;
+    } on FileSystemException {
+      try {
+        raf?.closeSync();
+      } on FileSystemException {
+        // ignore-silent-catch: lock acquisition already failed.
+      }
+      return null;
+    }
+  }
+
+  /// Returns `true` if [owner] currently holds an active in-process shared
+  /// lease backed by a live OS lock for `(managedRoot, version)`.
+  static bool hasInProcessSharedLease(
+    Directory managedRoot,
+    String version,
+    Object owner,
+  ) {
+    final trimmed = version.trim();
+    if (!_releaseVersion.hasMatch(trimmed)) return false;
+    final entry = _entries[_key(managedRoot, trimmed)];
+    return entry != null && entry.sharedOwners.contains(owner);
+  }
+
+  /// Acquires a shared lease on [version] for [owner]. Returns `false` when
+  /// another controller or OS process currently holds an exclusive delete or
+  /// install lock (or is in a gated transition).
+  static bool tryAcquireSharedLease(
+    Directory managedRoot,
+    String version,
+    Object owner,
+  ) {
+    final trimmed = version.trim();
+    if (!_releaseVersion.hasMatch(trimmed)) return false;
+    final key = _key(managedRoot, trimmed);
+    final existing = _entries[key];
+    if (existing != null) {
+      if (existing.exclusiveOwner != null &&
+          !identical(existing.exclusiveOwner, owner)) {
+        return false;
+      }
+      existing.sharedOwners.add(owner);
+      return true;
+    }
+    // Acquire short-lived shared gate lock so we cannot race with another
+    // process's exclusive mutation or Windows upgrade/downgrade transition.
+    final gateRaf = _tryLockFile(_gateFile(managedRoot, trimmed), FileLock.shared);
+    if (gateRaf == null) return false;
+    RandomAccessFile? raf;
+    try {
+      raf = _tryLockFile(_lockFile(managedRoot, trimmed), FileLock.shared);
+    } finally {
+      _releaseRaf(gateRaf);
+    }
+    if (raf == null) return false;
+    final entry = _BackendLockEntry(raf, FileLock.shared);
+    entry.sharedOwners.add(owner);
+    _entries[key] = entry;
+    return true;
+  }
+
+  /// Releases a previously acquired shared lease for [owner]. Keeps the OS lock
+  /// open until the last in-process shared/exclusive owner releases it.
+  static void releaseSharedLease(
+    Directory managedRoot,
+    String version,
+    Object owner,
+  ) {
+    final key = _key(managedRoot, version);
+    final entry = _entries[key];
+    if (entry == null) return;
+    entry.sharedOwners.remove(owner);
+    if (entry.sharedOwners.isEmpty && entry.exclusiveOwner == null) {
+      _closeEntry(key, entry);
+    }
+  }
+
+  /// Returns `true` if another controller instance or external OS process
+  /// currently holds a shared lease or exclusive lock on [version].
+  ///
+  /// Never opens or closes a probe file descriptor while this process already
+  /// holds a lock on the same lock file (which would drop POSIX `fcntl` locks).
+  static bool isLeasedByAnother(
+    Directory managedRoot,
+    String version,
+    Object owner,
+  ) {
+    final trimmed = version.trim();
+    if (!_releaseVersion.hasMatch(trimmed)) return false;
+    final key = _key(managedRoot, trimmed);
+    final existing = _entries[key];
+    if (existing != null) {
+      if (existing.exclusiveOwner != null &&
+          !identical(existing.exclusiveOwner, owner)) {
+        return true;
+      }
+      if (existing.sharedOwners.any((o) => !identical(o, owner))) {
+        return true;
+      }
+      // This process already holds the single FD for `owner` alone; do not
+      // open/close a probe FD on the same inode (POSIX fcntl hazard).
+      return false;
+    }
+    // Safe to probe: this process holds no locks on either lock file.
+    for (final file in [
+      _gateFile(managedRoot, trimmed),
+      _lockFile(managedRoot, trimmed),
+    ]) {
+      if (!file.existsSync()) continue;
+      final probe = _tryLockFile(file, FileLock.exclusive);
+      if (probe == null) return true;
+      _releaseRaf(probe);
+    }
+    return false;
+  }
+
+  /// Acquires an exclusive lock on [version] for destructive mutations
+  /// (delete, install, reinstall).
+  ///
+  /// Always acquires `<version>.gate.lock` exclusively first so no other
+  /// process can open a new lease or enter an exclusive transition concurrently.
+  /// When [allowUpgradeFromOwnShared] is `true`, if ONLY [owner] holds a
+  /// shared lease in this process, upgrades `<version>.lock` while holding the
+  /// exclusive gate lock; if restoring the shared lock ever fails after a
+  /// conflict, drops the in-memory entry immediately rather than leaving a
+  /// phantom lease.
+  static bool tryAcquireExclusiveLock(
+    Directory managedRoot,
+    String version,
+    Object owner, {
+    bool allowUpgradeFromOwnShared = false,
+  }) {
+    final trimmed = version.trim();
+    if (!_releaseVersion.hasMatch(trimmed)) return false;
+    final key = _key(managedRoot, trimmed);
+    final existing = _entries[key];
+    if (existing != null) {
+      if (existing.exclusiveOwner != null) {
+        return identical(existing.exclusiveOwner, owner);
+      }
+      final otherShared = existing.sharedOwners.any(
+        (o) => !identical(o, owner),
+      );
+      if (otherShared) return false;
+      if (!allowUpgradeFromOwnShared || !existing.sharedOwners.contains(owner)) {
+        return false;
+      }
+    }
+
+    final gateRaf = _tryLockFile(
+      _gateFile(managedRoot, trimmed),
+      FileLock.exclusive,
+    );
+    if (gateRaf == null) return false;
+
+    if (existing != null) {
+      // Upgrade single FD from shared -> exclusive while holding gateRaf.
+      try {
+        if (Platform.isWindows) {
+          existing.raf.unlockSync();
+          debugOnLockTransitionGap?.call();
+        }
+        existing.raf.lockSync(FileLock.exclusive);
+        existing.gateRaf = gateRaf;
+        existing.heldMode = FileLock.exclusive;
+        existing.exclusiveOwner = owner;
+        return true;
+      } on FileSystemException {
+        if (Platform.isWindows) {
+          try {
+            existing.raf.lockSync(FileLock.shared);
+            existing.heldMode = FileLock.shared;
+          } on FileSystemException {
+            // Lost the OS shared lock (e.g. rogue external process bypassed
+            // gate.lock): drop in-memory state instead of claiming a phantom lease.
+            _closeEntry(key, existing);
+          }
+        }
+        _releaseRaf(gateRaf);
+        return false;
+      }
+    }
+
+    final raf = _tryLockFile(_lockFile(managedRoot, trimmed), FileLock.exclusive);
+    if (raf == null) {
+      _releaseRaf(gateRaf);
+      return false;
+    }
+    final entry = _BackendLockEntry(raf, FileLock.exclusive, gateRaf: gateRaf)
+      ..exclusiveOwner = owner;
+    _entries[key] = entry;
+    return true;
+  }
+
+  /// Releases an exclusive lock held by [owner]. If [owner] still holds a
+  /// shared lease on the same version, downgrades `<version>.lock` back to
+  /// shared while keeping `<version>.gate.lock` held exclusively, then releases
+  /// the gate lock. Drops the in-memory entry if re-acquiring shared fails.
+  static void releaseExclusiveLock(
+    Directory managedRoot,
+    String version,
+    Object owner,
+  ) {
+    final key = _key(managedRoot, version);
+    final entry = _entries[key];
+    if (entry == null || !identical(entry.exclusiveOwner, owner)) return;
+    entry.exclusiveOwner = null;
+    if (entry.sharedOwners.isEmpty) {
+      _closeEntry(key, entry);
+      return;
+    }
+    try {
+      if (Platform.isWindows) {
+        entry.raf.unlockSync();
+        debugOnLockTransitionGap?.call();
+      }
+      entry.raf.lockSync(FileLock.shared);
+      entry.heldMode = FileLock.shared;
+      final gate = entry.gateRaf;
+      entry.gateRaf = null;
+      _releaseRaf(gate);
+    } on FileSystemException {
+      // Failed to restore shared lock: clear in-memory entry rather than
+      // keeping a false shared lease in memory.
+      _closeEntry(key, entry);
+    }
+  }
 }
 
 bool sameBackendPath(String first, String second) =>
@@ -286,10 +620,14 @@ List<InstalledBackendVersion> scanInstalledBackends({
     final key = Platform.isWindows ? norm.toLowerCase() : norm;
     if (byPath.containsKey(key)) return;
     final version = detectInstalledAntigravityVersion(norm);
+    final sizeBytes = source == 'managed'
+        ? _directorySizeBytes(Directory(p.dirname(norm)))
+        : _safeFileLength(file);
     byPath[key] = InstalledBackendVersion(
       version: version,
       binaryPath: norm,
       source: source,
+      sizeBytes: sizeBytes,
     );
   }
 
@@ -323,6 +661,71 @@ List<InstalledBackendVersion> scanInstalledBackends({
     return a.source.compareTo(b.source);
   });
   return list;
+}
+
+int? _safeFileLength(File file) {
+  try {
+    return file.lengthSync();
+  } on FileSystemException {
+    return null;
+  }
+}
+
+int _directorySizeBytes(Directory dir) {
+  var total = 0;
+  try {
+    if (FileSystemEntity.typeSync(dir.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return 0;
+    }
+    for (final entity in dir.listSync(recursive: true, followLinks: false)) {
+      if (entity is File) {
+        try {
+          total += entity.lengthSync();
+        } on FileSystemException catch (e) {
+          reportCaughtError('SCAN_BACKENDS', e, null, 'DEBUG');
+        }
+      }
+    }
+  } on FileSystemException {
+    return total;
+  }
+  return total;
+}
+
+/// Safely removes a standalone managed backend directory `<managedRoot>/<version>`
+/// without following symlinks and returns the approximate number of bytes freed.
+int deleteManagedBackendDir(Directory managedRoot, String version) {
+  final trimmed = version.trim();
+  if (!_releaseVersion.hasMatch(trimmed)) {
+    throw ArgumentError('Invalid backend version: $version');
+  }
+  final rootPath = p.normalize(p.absolute(managedRoot.path));
+  if (p.equals(rootPath, p.rootPrefix(rootPath))) {
+    throw StateError('Refusing to delete inside filesystem root');
+  }
+  if (FileSystemEntity.typeSync(rootPath, followLinks: false) !=
+      FileSystemEntityType.directory) {
+    throw FileSystemException('Managed backends directory not found', rootPath);
+  }
+  final targetPath = p.normalize(p.join(rootPath, trimmed));
+  if (!p.equals(p.dirname(targetPath), rootPath)) {
+    throw StateError('Resolved path escapes managed backends root');
+  }
+  final targetType = FileSystemEntity.typeSync(targetPath, followLinks: false);
+  if (targetType == FileSystemEntityType.notFound) {
+    return 0;
+  }
+  if (targetType != FileSystemEntityType.directory) {
+    throw FileSystemException(
+      'Refusing to delete non-directory backend entry',
+      targetPath,
+    );
+  }
+  final targetDir = Directory(targetPath);
+  final freedBytes = _directorySizeBytes(targetDir);
+  targetDir.deleteSync(recursive: true);
+  return freedBytes;
 }
 
 bool isManagedBackendReady(Directory dir) {

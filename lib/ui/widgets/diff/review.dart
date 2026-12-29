@@ -60,6 +60,7 @@ class VirtualizedReviewDiffList extends StatefulWidget {
     this.onRevertHunk,
     this.scrollController,
     this.padding = EdgeInsets.zero,
+    this.wrapLines = false,
   });
 
   final List<ReviewDiffFile> files;
@@ -78,6 +79,7 @@ class VirtualizedReviewDiffList extends StatefulWidget {
   final void Function(String uri, int hunkIndex)? onRevertHunk;
   final ScrollController? scrollController;
   final EdgeInsets padding;
+  final bool wrapLines;
 
   @override
   State<VirtualizedReviewDiffList> createState() =>
@@ -724,7 +726,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       slivers.add(
         SliverPadding(
           padding: hPad,
-          sliver: hasActiveCommentInFile
+          sliver: hasActiveCommentInFile || widget.wrapLines
               ? SliverList.builder(
                   itemCount: visible.length,
                   addAutomaticKeepAlives: false,
@@ -842,6 +844,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       gutterStyle: gutterStyle,
       codeStyle: codeStyle,
       height: rowH,
+      wrapLines: widget.wrapLines,
       onToggleComment: lineNo != null
           ? () => setState(() {
               if (isCommenting) {
@@ -941,12 +944,8 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       removed: removedBg,
       addedFg: diffAddedForeground(brightness),
       removedFg: diffRemovedForeground(brightness),
-      addedWordHi: brightness == Brightness.dark
-          ? const Color(0xFF2EA043).withValues(alpha: 0.30)
-          : const Color(0xFF86EFAC).withValues(alpha: 0.72),
-      removedWordHi: brightness == Brightness.dark
-          ? const Color(0xFFF85149).withValues(alpha: 0.30)
-          : const Color(0xFFFCA5A5).withValues(alpha: 0.72),
+      addedWordHi: diffAddedWordHighlight(brightness),
+      removedWordHi: diffRemovedWordHighlight(brightness),
     );
     for (final file in widget.files) {
       _appendReviewFile(

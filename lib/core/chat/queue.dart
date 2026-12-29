@@ -16,13 +16,17 @@ class QueuedChatMessage {
     this._cascadeId,
     this._text,
     this.attachments,
-    this._request,
-  );
+    this._request, {
+    this.modelLabel,
+    this.battlePayload,
+  });
 
   final String _cascadeId;
   String _text;
   final List<PendingAttachment> attachments;
   final Map<String, dynamic> _request;
+  final String? modelLabel;
+  final Map<String, dynamic>? battlePayload;
   String? _clientMessageId;
   bool _sending = false;
   bool _editing = false;
@@ -33,6 +37,7 @@ class QueuedChatMessage {
   bool get sending => _sending;
   bool get editing => _editing;
   String? get error => _error;
+  bool get isBattleMode => battlePayload != null;
 }
 
 typedef AttachmentIdentity = ({String mimeType, String data, String uri});
@@ -315,6 +320,9 @@ class MessageQueue {
   final Map<String, dynamic> Function({
     required bool isCloud,
     required ModelOption? model,
+    String? cascadeId,
+    ModelOption? orchestratorExecutor,
+    bool hasExplicitOrchestratorExecutor,
   })
   _buildMessageRequest;
   final NotifyChanges _notify;
@@ -577,10 +585,19 @@ class MessageQueue {
         !_session.serverStatus.isRunning) {
       return;
     }
+    if (model != null && model.isCustom && !model.hasValidProtocolModel) {
+      _session.lastError =
+          'Custom model "${model.label}" has an unknown or unavailable base model.';
+      _notify({ChangeSlice.server});
+      return;
+    }
     if (_retryUnconfirmedSend(cascadeId, trimmed, const [])) return;
     final request = _buildMessageRequest(
       isCloud: _state.isCloudConversation(cascadeId),
       model: model,
+      cascadeId: cascadeId,
+      orchestratorExecutor: _state.orchestratorExecutorFor(cascadeId),
+      hasExplicitOrchestratorExecutor: true,
     );
     if (!forceImmediate &&
         _session.settings.queuedMessageDelivery != 'immediate' &&
@@ -591,7 +608,13 @@ class MessageQueue {
         ConversationMessageQueue.new,
       );
       queue.messages.add(
-        QueuedChatMessage._(cascadeId, trimmed, const [], request),
+        QueuedChatMessage._(
+          cascadeId,
+          trimmed,
+          const [],
+          request,
+          modelLabel: model?.label,
+        ),
       );
       _notify({
         ..._state.conversationSlicesFor(cascadeId),
@@ -600,7 +623,55 @@ class MessageQueue {
       unawaited(_dispatchQueuedMessage(cascadeId));
       return;
     }
-    await _sendDirectMessage(cascadeId, trimmed, const [], request);
+    await _sendDirectMessage(
+      cascadeId,
+      trimmed,
+      const [],
+      request,
+      modelLabel: model?.label,
+      immediate: forceImmediate,
+    );
+  }
+
+  Future<void> sendQueuedMessageNow(QueuedChatMessage message) async {
+    final id = message._cascadeId;
+    final queues = messageQueues;
+    final queue = queues[id];
+    if (_session.disposed ||
+        _session.switchingProfile ||
+        !_session.serverStatus.isRunning ||
+        queue == null ||
+        message.sending ||
+        message._editing ||
+        !queue.messages.contains(message)) {
+      return;
+    }
+    message._error = null;
+    message._sending = true;
+    final hadPendingBefore = queue.pendingTurns.isNotEmpty;
+    _notify(_state.conversationSlicesFor(id));
+    final error = await _transmitMessage(message, queue, immediate: true);
+    if (_session.disposed || !identical(queues[id], queue)) return;
+    message._sending = false;
+    if (error == null) {
+      queue.messages.remove(message);
+    } else {
+      message._error = error.toString();
+    }
+    if (!identical(messageQueues, queues)) return;
+    final pendingNow = queue.pendingTurns.isNotEmpty;
+    _pruneMessageQueue(id, queue);
+    _notify({
+      ..._state.conversationSlicesFor(id),
+      if (hadPendingBefore != pendingNow || error != null || !pendingNow)
+        ChangeSlice.sidebar,
+    });
+    if (error == null ||
+        (queue.ready &&
+            queue.messages.isNotEmpty &&
+            queue.messages.first.error == null)) {
+      unawaited(_dispatchQueuedMessage(id));
+    }
   }
 
   void dismissQueuedMessage(QueuedChatMessage message) {
@@ -1077,7 +1148,12 @@ class MessageQueue {
       if (hadPendingBefore != pendingNow || error != null || !pendingNow)
         ChangeSlice.sidebar,
     });
-    if (error == null) unawaited(_dispatchQueuedMessage(id));
+    if (error == null ||
+        (queue.ready &&
+            queue.messages.isNotEmpty &&
+            queue.messages.first.error == null)) {
+      unawaited(_dispatchQueuedMessage(id));
+    }
   }
 
   Future<void> sendMessage(
@@ -1115,8 +1191,29 @@ class MessageQueue {
     final wasActivelyGenerating = selectedId != null && _readActiveGenerating();
     final isCloudConv = _readActiveIsCloud();
     final model = _readSelectedModelOption();
-    final request = _buildMessageRequest(isCloud: isCloudConv, model: model);
     final staged = List<PendingAttachment>.unmodifiable(validAttachments);
+    final battleEnabled = _state.isBestOfNEnabledFor(selectedId);
+    final battleModels = battleEnabled
+        ? _state.bestOfNModelsFor(selectedId)
+        : const <ModelOption>[];
+    final validationError = _validateSendModelSelection(
+      model: model,
+      battleEnabled: battleEnabled,
+      battleModels: battleModels,
+    );
+    if (validationError != null) {
+      _restoreDraftIfUnused(sourceDraft, trimmed, staged);
+      _session.lastError = validationError;
+      _notify({ChangeSlice.server, ChangeSlice.draft});
+      return;
+    }
+    final request = _buildMessageRequest(
+      isCloud: isCloudConv,
+      model: model,
+      cascadeId: selectedId,
+      orchestratorExecutor: _state.orchestratorExecutorFor(selectedId),
+      hasExplicitOrchestratorExecutor: true,
+    );
 
     var cascadeId = selectedId;
     if (cascadeId == null) {
@@ -1160,6 +1257,19 @@ class MessageQueue {
     }
     if (_retryUnconfirmedSend(cascadeId, trimmed, staged)) return;
 
+    if (battleEnabled && battleModels.length >= 2) {
+      await _sendBestOfNMessage(
+        cascadeId,
+        trimmed,
+        staged,
+        isCloud: isCloudConv,
+        models: battleModels,
+        recoveryDraft: sourceDraft,
+        isNewConversation: selectedId == null,
+      );
+      return;
+    }
+
     final cached = _state.sessionCloudConversations[cascadeId];
     if (trimmed.isNotEmpty && cached?.title == 'Cloud Conversation') {
       final shortTitle = trimmed.length > 48
@@ -1183,7 +1293,13 @@ class MessageQueue {
         ConversationMessageQueue.new,
       );
       queue.messages.add(
-        QueuedChatMessage._(cascadeId, trimmed, staged, request),
+        QueuedChatMessage._(
+          cascadeId,
+          trimmed,
+          staged,
+          request,
+          modelLabel: model?.label,
+        ),
       );
       _notify({
         ..._state.conversationSlicesFor(cascadeId),
@@ -1198,7 +1314,9 @@ class MessageQueue {
       trimmed,
       staged,
       request,
+      modelLabel: model?.label,
       recoveryDraft: selectedId == null ? null : sourceDraft,
+      immediate: forceImmediate,
     );
   }
 
@@ -1239,12 +1357,178 @@ class MessageQueue {
     return items;
   }
 
+  Future<void> _sendBestOfNMessage(
+    String cascadeId,
+    String text,
+    List<PendingAttachment> attachments, {
+    required bool isCloud,
+    required List<ModelOption> models,
+    ChatDraftTarget? recoveryDraft,
+    bool isNewConversation = false,
+  }) async {
+    final context = _session.serverContext;
+    final items = buildUserMessageItems(text);
+    final media = [
+      for (final attachment in attachments)
+        if (attachment.hasSendableMedia) attachment.toMediaJson(),
+    ];
+    final validModels = models
+        .where((m) => !m.isCustom || m.hasValidProtocolModel)
+        .toList();
+    if (validModels.length != models.length) {
+      if (recoveryDraft != null) {
+        _restoreDraftIfUnused(recoveryDraft, text, attachments);
+      }
+      _session.lastError =
+          'One or more selected custom models have an unknown or unavailable base model.';
+      _notify({ChangeSlice.server, ChangeSlice.draft});
+      return;
+    }
+    final battleExecutor = _state.orchestratorExecutorFor(cascadeId);
+    final requests = [
+      for (final m in validModels)
+        {
+          ..._buildMessageRequest(
+            isCloud: isCloud,
+            model: m,
+            cascadeId: cascadeId,
+            orchestratorExecutor: battleExecutor,
+            hasExplicitOrchestratorExecutor: true,
+          ),
+          'cascadeId': cascadeId,
+          'items': items,
+          if (media.isNotEmpty) 'media': media,
+        },
+    ];
+    final battlePayload = <String, dynamic>{
+      'request': requests.first,
+      'requests': requests,
+      'numForks': validModels.length,
+      'models': [
+        for (final m in validModels) ?m.toRequestedModelOrAliasJson(),
+      ],
+    };
+    _state.userCancelledCascadeIds.remove(cascadeId);
+    try {
+      await _rpc('StartBattleMode', battlePayload);
+      if (_session.disposed || context != _session.serverContext) return;
+      _state.bestOfNEnabledConversations.remove(cascadeId);
+      _state.bestOfNEnabledConversations.remove('');
+      _notify({
+        ..._state.conversationSlicesFor(cascadeId),
+        ChangeSlice.sidebar,
+      });
+      unawaited(_refreshConversations());
+    } catch (e, st) {
+      _reportCaught('BEST_OF_N', e, st);
+      if (_session.disposed || context != _session.serverContext) return;
+      final errorMessage = 'Best of N failed: $e';
+      _session.lastError = errorMessage;
+      final targetKey = _drafts.draftKey(cascadeId);
+      final targetHasDraft =
+          _drafts.draftTexts.containsKey(targetKey) ||
+          _drafts.draftAttachments.containsKey(targetKey);
+      final queue = messageQueues[cascadeId];
+      final canRestoreToDraft =
+          cascadeId == _state.activeCascadeId &&
+          !targetHasDraft &&
+          (queue == null || queue.messages.isEmpty) &&
+          (isNewConversation ||
+              (recoveryDraft != null && _drafts.isCurrentDraft(recoveryDraft)));
+      if (canRestoreToDraft) {
+        _setDraftText(cascadeId, text);
+        _setDraftAttachments(cascadeId, attachments);
+      } else {
+        final fallbackQueue = messageQueues.putIfAbsent(
+          cascadeId,
+          () =>
+              ConversationMessageQueue()
+                ..ready = !isConversationGenerating(cascadeId),
+        );
+        fallbackQueue.messages.add(
+          QueuedChatMessage._(
+            cascadeId,
+            text,
+            attachments,
+            Map<String, dynamic>.from(requests.first),
+            modelLabel: validModels.map((m) => m.label).join(' vs '),
+            battlePayload: battlePayload,
+          ).._error = errorMessage,
+        );
+      }
+      _notify({
+        ChangeSlice.server,
+        ChangeSlice.sidebar,
+        ..._state.conversationSlicesFor(cascadeId),
+      });
+    }
+  }
+
+  String? _validateSendModelSelection({
+    required ModelOption? model,
+    required bool battleEnabled,
+    required List<ModelOption> battleModels,
+  }) {
+    if (battleEnabled && battleModels.length >= 2) {
+      if (battleModels.any((m) => m.isCustom && !m.hasValidProtocolModel)) {
+        return 'One or more selected custom models have an unknown or unavailable base model.';
+      }
+      return null;
+    }
+    if (model != null && model.isCustom && !model.hasValidProtocolModel) {
+      return 'Custom model "${model.label}" has an unknown or unavailable base model.';
+    }
+    return null;
+  }
+
+  bool canSendWithModel(ModelOption? model) =>
+      _validateSendModelSelection(
+        model: model,
+        battleEnabled: false,
+        battleModels: const [],
+      ) ==
+      null;
+
+  bool get canSendWithActiveModel {
+    final selectedId = _state.activeCascadeId;
+    final battleEnabled = _state.isBestOfNEnabledFor(selectedId);
+    final battleModels = battleEnabled
+        ? _state.bestOfNModelsFor(selectedId)
+        : const <ModelOption>[];
+    return _validateSendModelSelection(
+          model: _readSelectedModelOption(),
+          battleEnabled: battleEnabled,
+          battleModels: battleModels,
+        ) ==
+        null;
+  }
+
+  void _restoreDraftIfUnused(
+    ChatDraftTarget sourceDraft,
+    String text,
+    List<PendingAttachment> attachments,
+  ) {
+    if (!_drafts.isCurrentDraft(sourceDraft)) return;
+    final key = sourceDraft.key;
+    final hasText = (_drafts.draftTexts[key] ?? '').trim().isNotEmpty;
+    final hasAttachments = (_drafts.draftAttachments[key] ?? const []).isNotEmpty;
+    if (hasText || hasAttachments) return;
+    if (text.isNotEmpty) {
+      _setDraftText(sourceDraft.cascadeId, text);
+    }
+    if (attachments.isNotEmpty) {
+      _setDraftAttachments(sourceDraft.cascadeId, attachments);
+    }
+  }
+
   Future<void> _sendDirectMessage(
     String cascadeId,
     String text,
     List<PendingAttachment> attachments,
     Map<String, dynamic> request, {
+    String? modelLabel,
     ChatDraftTarget? recoveryDraft,
+    bool immediate = false,
   }) async {
     final queues = messageQueues;
     final queue = queues.putIfAbsent(
@@ -1253,8 +1537,14 @@ class MessageQueue {
           ConversationMessageQueue()
             ..ready = !isConversationGenerating(cascadeId),
     );
-    final message = QueuedChatMessage._(cascadeId, text, attachments, request);
-    final error = await _transmitMessage(message, queue);
+    final message = QueuedChatMessage._(
+      cascadeId,
+      text,
+      attachments,
+      request,
+      modelLabel: modelLabel,
+    );
+    final error = await _transmitMessage(message, queue, immediate: immediate);
     if (_session.disposed || !identical(queues[cascadeId], queue)) return;
     final current =
         identical(messageQueues, queues) && !_session.switchingProfile;
@@ -1742,8 +2032,9 @@ class MessageQueue {
 
   Future<Object?> _transmitMessage(
     QueuedChatMessage message,
-    ConversationMessageQueue queue,
-  ) async {
+    ConversationMessageQueue queue, {
+    bool immediate = false,
+  }) async {
     final cascadeId = message._cascadeId;
     final context = _session.serverContext;
     bool current() =>
@@ -1823,6 +2114,7 @@ class MessageQueue {
       clientMessageId: clientMessageId,
     );
     if (queue.pendingTurns.isEmpty) queue.readyBeforeSend = queue.ready;
+    _state.userCancelledCascadeIds.remove(cascadeId);
     queue.ready = false;
     queue.pendingTurns.add(turn);
     queue.inFlight++;
@@ -1841,22 +2133,73 @@ class MessageQueue {
       _optimisticSplit = (step: optimistic, turn: turn);
       _state.invalidateSteps(split: true);
     }
+    final runningModel = message.modelLabel;
+    if (runningModel != null && runningModel.isNotEmpty) {
+      _state.recordRunningModel(cascadeId, runningModel);
+    }
 
     try {
       if (_state.activeCascadeId == cascadeId && _readActiveIsCloud()) {
         _ensureCloudSyncTimer(cascadeId);
       }
-      final response = _rpc('SendUserCascadeMessage', {
-        ...message._request,
-        'cascadeId': cascadeId,
-        'clientMessageId': clientMessageId,
-        'items': buildUserMessageItems(text),
-        if (sendableAttachments.isNotEmpty)
-          'media': [
-            for (final attachment in sendableAttachments)
-              attachment.toMediaJson(),
-          ],
-      });
+      final Future<Map<String, dynamic>> response;
+      final battlePayload = message.battlePayload;
+      if (battlePayload != null) {
+        final updatedItems = buildUserMessageItems(text);
+        final updatedMedia = [
+          for (final attachment in sendableAttachments)
+            attachment.toMediaJson(),
+        ];
+        Map<String, dynamic> rebuildForkRequest(Map<String, dynamic> base) {
+          final copy = Map<String, dynamic>.from(base)
+            ..['cascadeId'] = cascadeId
+            ..['items'] = updatedItems;
+          if (updatedMedia.isNotEmpty) {
+            copy['media'] = updatedMedia;
+          } else {
+            copy.remove('media');
+          }
+          return copy;
+        }
+
+        final rawRequests = battlePayload['requests'];
+        final rebuiltRequests = rawRequests is List
+            ? [
+                for (final entry in rawRequests)
+                  if (entry is Map)
+                    rebuildForkRequest(Map<String, dynamic>.from(entry)),
+              ]
+            : <Map<String, dynamic>>[];
+        final rawPrimary = battlePayload['request'];
+        final rebuiltPrimary = rebuiltRequests.isNotEmpty
+            ? rebuiltRequests.first
+            : (rawPrimary is Map
+                  ? rebuildForkRequest(Map<String, dynamic>.from(rawPrimary))
+                  : rebuildForkRequest(message._request));
+        final rebuiltPayload = <String, dynamic>{
+          ...battlePayload,
+          'request': rebuiltPrimary,
+          if (rebuiltRequests.isNotEmpty) 'requests': rebuiltRequests,
+        };
+        response = _rpc('StartBattleMode', rebuiltPayload);
+      } else {
+        final deliveryStrategy =
+            immediate || _session.settings.queuedMessageDelivery == 'immediate'
+            ? 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION'
+            : 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE';
+        response = _rpc('SendUserCascadeMessage', {
+          ...message._request,
+          'cascadeId': cascadeId,
+          'clientMessageId': clientMessageId,
+          'deliveryStrategy': deliveryStrategy,
+          'items': buildUserMessageItems(text),
+          if (sendableAttachments.isNotEmpty)
+            'media': [
+              for (final attachment in sendableAttachments)
+                attachment.toMediaJson(),
+            ],
+        });
+      }
       _notify({
         ..._state.conversationSlicesFor(cascadeId),
         ChangeSlice.sidebar,
@@ -1864,6 +2207,10 @@ class MessageQueue {
       _scheduleNextPoll();
       final rpcResp = await response;
       if (current()) {
+        if (message.battlePayload != null) {
+          _state.bestOfNEnabledConversations.remove(cascadeId);
+          _state.bestOfNEnabledConversations.remove('');
+        }
         final hadPending = queue.pendingTurns.isNotEmpty;
         if (queue.pendingTurns.contains(turn) &&
             _isPendingTurnObservedAfterSend(cascadeId, turn, rpcResp)) {
@@ -1927,7 +2274,7 @@ class MessageQueue {
         }
       }
       if (queue.pendingTurns.remove(turn) && queue.pendingTurns.isEmpty) {
-        queue.ready = queue.readyBeforeSend;
+        queue.ready = queue.readyBeforeSend || _state.stateFor(cascadeId).idle;
       }
       if (identical(_state.optimisticUserStep, optimistic)) {
         _state.optimisticUserStep = null;
@@ -1946,15 +2293,16 @@ class MessageQueue {
   }
 
   bool beginQueuedMessageEdit(QueuedChatMessage message) {
+    final id = message._cascadeId;
     if (message.sending ||
         message._editing ||
         message._unconfirmedTurn != null ||
-        messageQueues[_state.activeCascadeId]?.messages.contains(message) !=
-            true) {
+        (id != _state.activeCascadeId && id != _state.splitCascadeId) ||
+        messageQueues[id]?.messages.contains(message) != true) {
       return false;
     }
     message._editing = true;
-    _notify(_state.conversationSlicesFor(message._cascadeId));
+    _notify(_state.conversationSlicesFor(id));
     return true;
   }
 

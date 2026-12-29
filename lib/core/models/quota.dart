@@ -105,6 +105,25 @@ String formatQuotaResetCombined(
   return '$absolute ($relative)';
 }
 
+final _weeklyWindowRe = RegExp(
+  r'(^|[^a-z0-9])(weekly|7d|7[-_\s]?days?|1[-_\s]?week|week)([^a-z0-9]|$)',
+);
+final _fiveHourWindowRe = RegExp(
+  r'(^|[^a-z0-9])(5h|5hrs?|5[-_\s]?hours?|five[-_\s]?hours?)([^a-z0-9]|$)',
+);
+
+String _classifyQuotaWindow(String raw) {
+  final lower = raw.trim().toLowerCase();
+  if (lower.isEmpty) return '';
+  if (lower == 'weekly' || lower == '7d' || _weeklyWindowRe.hasMatch(lower)) {
+    return 'weekly';
+  }
+  if (lower == '5h' || _fiveHourWindowRe.hasMatch(lower)) {
+    return '5h';
+  }
+  return '';
+}
+
 class QuotaBucketInfo {
   const QuotaBucketInfo({
     required this.bucketId,
@@ -122,7 +141,21 @@ class QuotaBucketInfo {
   final DateTime? resetTime;
   final String description;
 
-  String get shortWindowLabel => switch (window.toLowerCase()) {
+  /// Normalized window identifier (`'weekly'`, `'5h'`, or `''`).
+  ///
+  /// Checks `window` first (including AICode `refreshWindowLabel` variants like
+  /// `"5 hours"`, `"5-hour"`, `"7 days"`, `"7d"`), then falls back to `bucketId`
+  /// and `displayName` when `window` is empty or unrecognized. Never inspects
+  /// `description`, which can mention the other window in explanatory copy.
+  String get canonicalWindow {
+    final fromWindow = _classifyQuotaWindow(window);
+    if (fromWindow.isNotEmpty) return fromWindow;
+    final fromBucketId = _classifyQuotaWindow(bucketId);
+    if (fromBucketId.isNotEmpty) return fromBucketId;
+    return _classifyQuotaWindow(displayName);
+  }
+
+  String get shortWindowLabel => switch (canonicalWindow) {
         'weekly' => 'Weekly limit',
         '5h' => '5h limit',
         _ => displayName.isNotEmpty ? displayName : window,
@@ -260,17 +293,35 @@ class AccountQuotaSnapshot {
 
   factory AccountQuotaSnapshot.fromJson(Map<String, dynamic> json, {DateTime? fetchedAt}) {
     final effectiveFetchedAt = fetchedAt ?? clock.now();
-    final response = (json['response'] as Map<String, dynamic>?) ?? json;
-    final groups = response['groups'] as List? ?? const [];
-    return AccountQuotaSnapshot(
-      groups: [
-        for (final group in groups.whereType<Map<String, dynamic>>())
+    final summary = (json['summary'] as Map<String, dynamic>?) ?? json;
+    final response = (summary['response'] as Map<String, dynamic>?) ?? summary;
+    final rawGroups = response['groups'] as List? ?? const [];
+    final parsedGroups = <QuotaSummaryGroup>[
+      for (final group in rawGroups.whereType<Map<String, dynamic>>())
+        QuotaSummaryGroup.fromJson(
+          group,
+          requireFraction: true,
+          now: effectiveFetchedAt,
+        ),
+    ];
+    if (parsedGroups.isEmpty) {
+      final rawBuckets = response['buckets'] as List?;
+      if (rawBuckets != null && rawBuckets.isNotEmpty) {
+        parsedGroups.add(
           QuotaSummaryGroup.fromJson(
-            group,
+            {
+              'displayName': 'Models',
+              'description': response['description']?.toString() ?? '',
+              'buckets': rawBuckets,
+            },
             requireFraction: true,
             now: effectiveFetchedAt,
           ),
-      ],
+        );
+      }
+    }
+    return AccountQuotaSnapshot(
+      groups: parsedGroups,
       fetchedAt: effectiveFetchedAt,
     );
   }

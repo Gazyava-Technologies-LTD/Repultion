@@ -8,6 +8,7 @@ pub mod diag_log;
 pub mod error;
 pub mod server;
 pub mod service;
+pub mod sound;
 pub mod ssh_remote;
 pub mod voice;
 
@@ -765,6 +766,20 @@ pub unsafe extern "C" fn agy_core_voice_mode_set_speed(payload_json: *const c_ch
             .and_then(|s| s.voice_mode_set_speed(payload.speed).map_err(|e| e.to_string()))
         {
             Ok(state) => ok_json(state),
+            Err(e) => err_json(e),
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn agy_core_play_notification_sound(
+    kind: *const c_char,
+    volume: f64,
+) -> *mut c_char {
+    ffi_boundary("agy_core_play_notification_sound", err_json, || {
+        let k = read_c_str(kind);
+        match get_service() {
+            Ok(s) => ok_json(s.play_notification_sound(k.trim(), volume)),
             Err(e) => err_json(e),
         }
     })

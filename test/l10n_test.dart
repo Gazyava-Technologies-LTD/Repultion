@@ -1,4 +1,4 @@
-import 'package:agy_client/core/models/settings.dart';
+import 'package:agy_client/core/models.dart';
 import 'package:agy_client/l10n/lv.dart';
 import 'package:agy_client/l10n/ru.dart';
 import 'package:agy_client/l10n/strings.dart';
@@ -140,5 +140,30 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
+  });
+
+  test('stopwatch duration and token labels localize units for ru, lv, and en', () {
+    const dur = Duration(hours: 7, minutes: 35, seconds: 38);
+    expect(formatStopwatchDuration(dur, language: 'en'), '7h 35m 38s');
+    expect(formatStopwatchDuration(dur, language: 'ru'), '7ч 35м 38с');
+    expect(formatStopwatchDuration(dur, language: 'lv'), '7h 35min 38s');
+
+    const usage = StepTokenUsage(
+      inputTokens: 1200000,
+      outputTokens: 4500,
+      llmCalls: 3,
+    );
+    expect(usage.compactLabelFor('en'), '1.2M in · 4.5k out · 3 calls');
+    expect(usage.compactLabelFor('ru'), '1.2M вх · 4.5k исх · 3 вызова');
+    expect(usage.compactLabelFor('lv'), '1.2M iev · 4.5k izv · 3 izs.');
+
+    expect(
+      translate('ru', 'Total worked ({0} turns): {1}', [5, '1ч 02м 03с']),
+      'Всего в работе (5 ходов): 1ч 02м 03с',
+    );
+    expect(
+      translate('ru', 'Full turn ({0} LLM calls):', [2]),
+      'Полный ход (2 вызова LLM):',
+    );
   });
 }

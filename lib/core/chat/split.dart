@@ -20,6 +20,7 @@ class SplitChatController {
     required this._rpc,
     required this._readSplitSelectedModel,
     required this._callOpenSplitConversation,
+    this._loadSplitGeneratorMetadata,
   });
 
   final NotifyChanges _notify;
@@ -35,8 +36,18 @@ class SplitChatController {
   final ModelOption? Function() _readSplitSelectedModel;
   final Future<void> Function(String, {bool isSideQuestion})
   _callOpenSplitConversation;
+  final Future<void> Function(String)? _loadSplitGeneratorMetadata;
 
   void selectSplitModel(ModelOption model) {
+    final cid = _state.splitCascadeId;
+    if (cid != null && cid.isNotEmpty) {
+      _state.pickModelForConversation(cid, model);
+      _notify({
+        ChangeSlice.splitConversation,
+        if (_state.activeCascadeId == cid) ChangeSlice.mainConversation,
+      });
+      return;
+    }
     _state.splitModelOverride = model;
     _notify({ChangeSlice.splitConversation});
   }
@@ -49,10 +60,21 @@ class SplitChatController {
     final context = _session.serverContext;
     final revision = ++_state.splitSelectionRevision;
     final switching = _state.splitCascadeId != cascadeId;
+    final hydratedSteps = switching && _state.activeCascadeId != cascadeId
+        ? _state.conversationCache
+              .get(cascadeId, serverContext: context)
+              ?.steps
+        : null;
+    final restoredFromCache =
+        hydratedSteps != null && hydratedSteps.isNotEmpty;
     _state.optimisticSplitStep = null;
     _state.splitCascadeId = cascadeId;
     _state.splitIsSideQuestion = isSideQuestion;
     _state.splitStepsByIndex.clear();
+    if (restoredFromCache) {
+      _state.splitStepsByIndex.addAll(hydratedSteps);
+      _state.observeStepsModel(cascadeId, _state.splitStepsByIndex.values);
+    }
     _state.invalidateSteps(split: true);
     if (switching) _releaseInactiveCaches();
     _notify({ChangeSlice.splitConversation}, shellVisible: true);
@@ -64,21 +86,46 @@ class SplitChatController {
         !_session.disposed &&
         context == _session.serverContext &&
         _state.splitSelectionRevision == revision;
+    final preLoad = restoredFromCache
+        ? Map<int, ChatStep>.of(_state.splitStepsByIndex)
+        : null;
     try {
       final rawSteps = await _history.readTrajectoryHistory(
         cascadeId,
         isCurrent: isCurrent,
+        joinPrefetch: switching,
       );
       if (!isCurrent()) {
         return;
       }
       final hadPendingTurns =
           _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
-      final observedTurn = _history.mergeTrajectoryHistory(
-        _state.splitStepsByIndex,
-        rawSteps,
-        cascadeId: cascadeId,
-      );
+      final bool observedTurn;
+      if (preLoad != null) {
+        final allowPrune =
+            _state.stateFor(cascadeId).idle &&
+            _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty != true;
+        observedTurn = _history
+            .reconcileCachedTrajectoryHistory(
+              _state.splitStepsByIndex,
+              rawSteps,
+              cascadeId: cascadeId,
+              preLoad: preLoad,
+              isCloud: _state.isCloudConversation(cascadeId),
+              allowPruneTrailing: allowPrune,
+            )
+            .observedTurn;
+      } else {
+        observedTurn = _history.mergeTrajectoryHistory(
+          _state.splitStepsByIndex,
+          rawSteps,
+          cascadeId: cascadeId,
+        );
+      }
+      _state.observeStepsModel(cascadeId, _state.splitStepsByIndex.values);
+      if (_loadSplitGeneratorMetadata != null) {
+        unawaited(_loadSplitGeneratorMetadata(cascadeId));
+      }
       if (observedTurn) {
         final observedTurns = _queue.observedPendingTurns(
           cascadeId,
@@ -124,6 +171,7 @@ class SplitChatController {
     final closing = _state.splitCascadeId != null;
     _state.splitCascadeId = null;
     _state.splitIsSideQuestion = false;
+    _state.splitModelOverride = null;
     _state.splitStepsByIndex.clear();
     _state.invalidateSteps(split: true);
     if (notify) {
@@ -168,8 +216,9 @@ class SplitChatController {
     final selection = _state.splitSelectionRevision;
     final account = _state.conversationAccountRevision;
     try {
-      final selModel = _readSplitSelectedModel();
       final parentId = _state.activeCascadeId;
+      final selModel =
+          _state.splitModelOverride ?? _state.modelForConversation(parentId);
       final parentSummary = parentId != null ? _state.summaryFor(parentId) : null;
       final lastStepIndex = _state.activeStepsByIndex.isNotEmpty
           ? _state.activeStepsByIndex.keys.last
@@ -227,6 +276,12 @@ class SplitChatController {
       if (newId == null || newId.isEmpty) {
         throw StateError('No side question was created');
       }
+      _state.seedConversationModel(
+        newId,
+        selModel,
+        sourceCascadeId: parentId,
+      );
+      _state.splitModelOverride = null;
       _state.recordTrajectoryId(newId, extractTrajectoryId(resp));
       final label = trimmed.isNotEmpty
           ? (trimmed.length > 48 ? '${trimmed.substring(0, 48)}…' : trimmed)
@@ -235,12 +290,17 @@ class SplitChatController {
       _state.sideQuestionEntries.insert(0, (cascadeId: newId, title: label));
       if (parentId != null && parentId.isNotEmpty) {
         _state.sideQuestionParentIds[newId] = parentId;
-        if (lastStepIndex >= 0) {
-          _state.sideQuestionForkStepCounts[newId] = lastStepIndex + 1;
-        }
       }
       if (_state.splitSelectionRevision == selection) {
         await _callOpenSplitConversation(newId, isSideQuestion: true);
+        // Record the forked trajectory's actual initial step count before
+        // sending the side question; parent `lastStepIndex + 1` can be larger
+        // than the forked trajectory when language_server prunes/compacts steps.
+        if (_state.splitCascadeId == newId &&
+            _state.splitStepsByIndex.isNotEmpty) {
+          _state.sideQuestionForkStepCounts[newId] =
+              _state.splitStepsByIndex.keys.last + 1;
+        }
       } else {
         _notify({ChangeSlice.splitConversation});
       }

@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../l10n/messages.dart';
 import '../agy_ffi.dart';
 import '../controllers/settings.dart';
+import '../models/parsing.dart' show fileUriToPath;
 import '../session.dart';
 
 final RegExp _kControlCharRe = RegExp(r'[\x00-\x1f\x7f]');
@@ -113,12 +114,18 @@ Future<bool> launchSafeExternalUri(
   bool? isWindows,
   bool? isMacOS,
 }) {
-  final trimmed = rawPath.trim();
+  final win = isWindows ?? Platform.isWindows;
+  final mac = isMacOS ?? Platform.isMacOS;
+  var trimmed = rawPath.trim();
   if (trimmed.isEmpty || _kControlCharRe.hasMatch(trimmed)) {
     return null;
   }
-  final win = isWindows ?? Platform.isWindows;
-  final mac = isMacOS ?? Platform.isMacOS;
+  if (trimmed.toLowerCase().startsWith('file:')) {
+    trimmed = fileUriToPath(trimmed, windows: win).trim();
+    if (trimmed.isEmpty || _kControlCharRe.hasMatch(trimmed)) {
+      return null;
+    }
+  }
   final pathCtx = win ? p.windows : p.posix;
   final absPath =
       pathCtx.isAbsolute(trimmed) && (!win || !pathCtx.isRootRelative(trimmed))
@@ -130,7 +137,10 @@ Future<bool> launchSafeExternalUri(
   if (win) {
     return (
       executable: 'explorer.exe',
-      arguments: [if (isDirectory) absPath else '/select,$absPath'],
+      // Pass `/select,` as its own argv entry so Dart's Win32 quoting wraps only
+      // paths with spaces instead of turning the switch into `"/select,D:\..."`
+      // (which Explorer fails to parse and falls back to Documents).
+      arguments: isDirectory ? [absPath] : ['/select,', absPath],
     );
   }
   if (mac) {
@@ -143,6 +153,40 @@ Future<bool> launchSafeExternalUri(
     executable: 'xdg-open',
     arguments: [isDirectory ? absPath : pathCtx.dirname(absPath)],
   );
+}
+
+const MethodChannel _nativeShellChannel = MethodChannel('agy_client/tray');
+
+/// Reveals [rawPath] in the OS file manager. On Windows, uses native
+/// `SHOpenFolderAndSelectItems` / `ShellExecuteW` via the runner channel so
+/// paths with spaces, commas, `&`, or Unicode never fall back to Documents.
+Future<void> revealPathInFileManager(
+  String rawPath, {
+  bool isDirectory = false,
+  ProcessStarter? starter,
+}) async {
+  final cmd = buildRevealInFileManagerCommand(
+    rawPath,
+    isDirectory: isDirectory,
+  );
+  if (cmd == null) return;
+  if (starter == null &&
+      debugExternalProcessStarter == null &&
+      Platform.isWindows) {
+    final targetPath = isDirectory ? cmd.arguments.first : cmd.arguments.last;
+    try {
+      final ok = await _nativeShellChannel.invokeMethod<bool>(
+        'revealInFileManager',
+        {'path': targetPath, 'isDirectory': isDirectory},
+      );
+      if (ok == true) return;
+    } on MissingPluginException {
+      // ignore-silent-catch: fall back to explorer.exe without Windows runner host.
+    } on PlatformException {
+      // ignore-silent-catch: fall back to explorer.exe on channel errors.
+    }
+  }
+  await startDetachedProcess(cmd.executable, cmd.arguments, starter: starter);
 }
 
 @visibleForTesting
@@ -245,6 +289,7 @@ Future<void> startDetachedProcess(
 typedef SystemNotificationSender = Future<void> Function({
   required String title,
   required String body,
+  bool silent,
 });
 
 class DesktopService {
@@ -307,36 +352,73 @@ class DesktopService {
     _notify({}, shellVisible: true);
   }
 
+  void _playSound({required bool isPermission}) {
+    if (!_session.settings.notifySound &&
+        !_settings.geminiUserSettings.enableSoundsForSpecialEvents) {
+      return;
+    }
+    final volume = (_settings.geminiUserSettings.agentSoundVolume / 100.0)
+        .clamp(0.0, 1.0);
+    if (volume <= 0.0) return;
+    final kind = isPermission ? 'actionRequired' : 'cascadeDone';
+    unawaited(() async {
+      final outcome = await _backend.playNotificationSoundAsync(
+        kind,
+        volume: volume,
+      );
+      if (!_session.disposed && outcome == SoundPlaybackResult.failed) {
+        await SystemSound.play(SystemSoundType.alert);
+      }
+    }());
+  }
+
   void triggerNotification({
     required bool isPermission,
+    String? title,
+    List<Object> titleArgs = const [],
     required String message,
+    List<Object> messageArgs = const [],
+    bool isConversationInView = false,
   }) {
     final enabled = isPermission
         ? _session.settings.notifyPermissionPrompt
         : _session.settings.notifyTaskComplete;
     if (!enabled) return;
 
-    if (_session.settings.notifySound ||
-        _settings.geminiUserSettings.enableSoundsForSpecialEvents) {
-      unawaited(SystemSound.play(SystemSoundType.alert));
-    }
     final inBackground =
         _readInTray?.call() == true || _readWindowFocused?.call() == false;
-    if (!_session.disposed && inBackground) {
-      final language = _session.settings.uiLanguage;
-      final title = isPermission
-          ? translate(language, 'Repultion — Confirmation needed')
-          : 'Repultion';
-      unawaited(_sendSystemNotification(
-        title: title,
-        body: translate(language, message),
-      ));
+    final shouldAlert = isPermission || inBackground || !isConversationInView;
+    if (!shouldAlert) return;
+
+    _playSound(isPermission: isPermission);
+
+    final language = _session.settings.uiLanguage;
+    final localizedBody = messageArgs.isEmpty
+        ? translate(language, message)
+        : translate(language, message, messageArgs);
+    if (!_session.disposed && (inBackground || !isConversationInView)) {
+      final resolvedTitle = title != null && title.isNotEmpty
+          ? (title == 'Repultion'
+                ? 'Repultion'
+                : (titleArgs.isEmpty
+                      ? translate(language, title)
+                      : translate(language, title, titleArgs)))
+          : (isPermission
+                ? translate(language, 'Repultion — Confirmation needed')
+                : 'Repultion');
+      unawaited(
+        _sendSystemNotification(
+          title: resolvedTitle,
+          body: localizedBody,
+          silent: true,
+        ),
+      );
     }
     // Match original Antigravity: do not show an intrusive top in-app banner
     // whenever an agent finishes responding while the user is already viewing
     // the window. Only surface in-app floating toasts for permission prompts.
     if (!isPermission) return;
-    _inAppNotice = message;
+    _inAppNotice = localizedBody;
     _noticeTimer?.cancel();
     _noticeTimer = Timer(const Duration(seconds: 6), () {
       if (!_session.disposed) {
@@ -350,16 +432,18 @@ class DesktopService {
   Future<void> _sendSystemNotification({
     required String title,
     required String body,
+    bool silent = true,
   }) async {
     try {
       if (defaultTargetPlatform == TargetPlatform.windows) {
         final sender = _showTrayNotification;
         if (sender != null) {
-          await sender(title: title, body: body);
+          await sender(title: title, body: body, silent: silent);
         }
       } else if (defaultTargetPlatform == TargetPlatform.linux) {
         await _startDetached('notify-send', [
           '--app-name=Repultion',
+          if (silent) ...['-h', 'boolean:suppress-sound:true'],
           '--',
           title,
           body,
@@ -380,14 +464,12 @@ class DesktopService {
   }
 
   void triggerTestNotification() {
-    if (_session.settings.notifySound ||
-        _settings.geminiUserSettings.enableSoundsForSpecialEvents) {
-      unawaited(SystemSound.play(SystemSoundType.alert));
-    }
+    _playSound(isPermission: false);
     unawaited(
       _sendSystemNotification(
         title: 'Repultion',
-        body: 'Notifications are active',
+        body: translate(_session.settings.uiLanguage, 'Notifications are active'),
+        silent: true,
       ),
     );
     _inAppNotice = 'Notifications are active';

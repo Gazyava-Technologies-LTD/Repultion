@@ -270,17 +270,48 @@ class VoiceStatus {
   };
 }
 
-/// Official Antigravity / Gemini Live prebuilt voice names.
+/// Official Antigravity 2.0 Voice Mode preset with tone description and
+/// 3 embedded audio preview samples (`voices/<name>_<1..3>.mp3`).
+class VoicePresetOption {
+  const VoicePresetOption({
+    required this.name,
+    required this.tone,
+  });
+
+  final String name;
+  final String tone;
+}
+
+const List<VoicePresetOption> kVoiceModePresets = <VoicePresetOption>[
+  VoicePresetOption(name: 'Fola', tone: 'Clear and friendly'),
+  VoicePresetOption(name: 'Arlo', tone: 'Confident and clear'),
+  VoicePresetOption(name: 'Cleo', tone: 'Warm and engaging'),
+  VoicePresetOption(name: 'Finn', tone: 'Warm and approachable'),
+  VoicePresetOption(name: 'Gero', tone: 'Clear and friendly'),
+  VoicePresetOption(name: 'Lora', tone: 'Clear and friendly'),
+  VoicePresetOption(name: 'Neno', tone: 'Deep and velvety'),
+  VoicePresetOption(name: 'Olin', tone: 'Light and precise'),
+  VoicePresetOption(name: 'Tari', tone: 'Confident and clear'),
+];
+
+bool isOfficialVoicePreset(String name) {
+  final target = name.trim().toLowerCase();
+  if (target.isEmpty) return true;
+  return kVoiceModePresets.any((p) => p.name.toLowerCase() == target);
+}
+
+/// Official Antigravity 2.0 prebuilt voice choices (`(value, displayName)`).
 const List<(String, String)> kVoiceModeVoices = <(String, String)>[
-  ('', 'Default (Kore)'),
-  ('Kore', 'Kore'),
-  ('Aoede', 'Aoede'),
-  ('Charon', 'Charon'),
-  ('Puck', 'Puck'),
-  ('Fenrir', 'Fenrir'),
-  ('Leda', 'Leda'),
-  ('Orus', 'Orus'),
-  ('Zephyr', 'Zephyr'),
+  ('', 'Default (Fola)'),
+  ('Fola', 'Fola'),
+  ('Arlo', 'Arlo'),
+  ('Cleo', 'Cleo'),
+  ('Finn', 'Finn'),
+  ('Gero', 'Gero'),
+  ('Lora', 'Lora'),
+  ('Neno', 'Neno'),
+  ('Olin', 'Olin'),
+  ('Tari', 'Tari'),
 ];
 
 const List<double> kVoiceModeSpeeds = <double>[1.0, 1.25, 1.5];

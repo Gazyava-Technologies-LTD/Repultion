@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import '../../../l10n/strings.dart';
@@ -17,6 +18,31 @@ import '../../widgets/dialog_lifecycle.dart';
 import '../../widgets/file_icon.dart';
 
 import 'navigation.dart';
+
+/// Test hook allowing per-directory non-recursive file watching (the Linux
+/// behavior where `Directory.watch(recursive: true)` is unavailable) to be
+/// exercised on any host platform.
+@visibleForTesting
+bool? debugForcePerDirectoryFileWatch;
+
+/// Test hook to inspect the number of active filesystem watch subscriptions
+/// held by the current workspace tree.
+@visibleForTesting
+int debugWorkspaceTreeWatchCount(AgyController ctrl) =>
+    _WorkspaceFileTree.activeWatchCount(ctrl);
+
+/// Test hook to inject a synthetic directory change into the active workspace
+/// tree watcher without relying on OS event latency.
+@visibleForTesting
+void debugDispatchWorkspaceDirChanged(
+  AgyController ctrl,
+  String dirPath, {
+  bool flushImmediately = false,
+}) => _WorkspaceFileTree.dispatchTestDirChange(
+  ctrl,
+  dirPath,
+  flushImmediately: flushImmediately,
+);
 
 typedef _FileTreeRow = ({WorkspaceEntry? entry, String directory, int depth});
 
@@ -59,6 +85,29 @@ class _WorkspaceFileTree extends ChangeNotifier {
     return _trees[ctrl] = _WorkspaceFileTree(root, ctrl.workspaceGeneration);
   }
 
+  static int activeWatchCount(AgyController ctrl) =>
+      _trees[ctrl]?._watches.length ?? 0;
+
+  static void dispatchTestDirChange(
+    AgyController ctrl,
+    String dirPath, {
+    bool flushImmediately = false,
+  }) {
+    final tree = _trees[ctrl];
+    if (tree == null || tree._disposed) return;
+    tree._pendingChangedDirs.add(_normalizePath(dirPath));
+    if (flushImmediately) {
+      tree._watchDebounce?.cancel();
+      tree._watchDebounce = null;
+      tree._applyFsChanges(ctrl);
+    } else {
+      tree._schedulePendingFsChanges(
+        ctrl,
+        delay: const Duration(milliseconds: 400),
+      );
+    }
+  }
+
   final String rootUri;
   final int _generation;
   final _children = <String, List<WorkspaceEntry>>{};
@@ -68,7 +117,231 @@ class _WorkspaceFileTree extends ChangeNotifier {
   List<WorkspaceEntry>? _rowsRoot;
   List<_FileTreeRow>? _rows;
   bool refreshing = false;
+  bool _rootLoadInFlight = false;
   bool _disposed = false;
+  bool _watching = false;
+  int _watchEpoch = 0;
+  final Map<String, StreamSubscription<FileSystemEvent>> _watches = {};
+  final Set<String> _startingWatchKeys = {};
+  Timer? _watchDebounce;
+  final _pendingChangedDirs = <String>{};
+
+  static bool get _usePerDirectoryWatch =>
+      debugForcePerDirectoryFileWatch ?? Platform.isLinux;
+
+  static String _normalizePath(String path) {
+    final normalized = p.normalize(path);
+    return Platform.isWindows || Platform.isMacOS
+        ? normalized.toLowerCase()
+        : normalized;
+  }
+
+  /// Watches a local workspace root (and each expanded directory on Linux,
+  /// where recursive watching is unsupported) so created, deleted and renamed
+  /// entries appear without the manual Refresh button. Remote (SSH/Cloud)
+  /// roots keep the manual refresh because the client has no local FS view.
+  void ensureWatching(AgyController ctrl) {
+    if (_disposed || !isCurrent(ctrl)) return;
+    if (ctrl.activeRemote != null ||
+        ctrl.isCloudMode ||
+        !rootUri.startsWith('file:')) {
+      stopWatching();
+      return;
+    }
+    _watching = true;
+    _syncWatches(ctrl);
+  }
+
+  void _syncWatches(AgyController ctrl) {
+    if (!_watching || _disposed || !isCurrent(ctrl)) return;
+    if (ctrl.activeRemote != null ||
+        ctrl.isCloudMode ||
+        !rootUri.startsWith('file:')) {
+      stopWatching();
+      return;
+    }
+    final desired = <String, String>{};
+    void addUri(String uri) {
+      if (!uri.startsWith('file:')) return;
+      final String dirPath;
+      try {
+        dirPath = fileUriToPath(uri);
+      } catch (_) {
+        return;
+      }
+      if (dirPath.isEmpty) return;
+      desired[_normalizePath(dirPath)] = dirPath;
+    }
+
+    addUri(rootUri);
+    if (_usePerDirectoryWatch) {
+      for (final uri in _expanded) {
+        addUri(uri);
+      }
+    }
+
+    for (final key in _watches.keys.toList()) {
+      if (!desired.containsKey(key)) {
+        unawaited(_watches.remove(key)?.cancel());
+      }
+    }
+    _startingWatchKeys.removeWhere((key) => !desired.containsKey(key));
+
+    final epoch = _watchEpoch;
+    final recursive = !_usePerDirectoryWatch;
+    for (final entry in desired.entries) {
+      if (_watches.containsKey(entry.key) ||
+          _startingWatchKeys.contains(entry.key)) {
+        continue;
+      }
+      _startingWatchKeys.add(entry.key);
+      unawaited(
+        _startWatchForPath(
+          ctrl,
+          key: entry.key,
+          dirPath: entry.value,
+          recursive: recursive,
+          epoch: epoch,
+        ),
+      );
+    }
+  }
+
+  Future<void> _startWatchForPath(
+    AgyController ctrl, {
+    required String key,
+    required String dirPath,
+    required bool recursive,
+    required int epoch,
+  }) async {
+    try {
+      final dir = Directory(dirPath);
+      final exists = await dir.exists();
+      if (!exists ||
+          _disposed ||
+          !_watching ||
+          epoch != _watchEpoch ||
+          !_startingWatchKeys.contains(key) ||
+          _watches.containsKey(key) ||
+          !isCurrent(ctrl)) {
+        return;
+      }
+      _watches[key] = dir
+          .watch(recursive: recursive)
+          .listen(
+            (event) => _onFsEvent(ctrl, event),
+            onError: (Object error, StackTrace stack) {
+              reportCaughtError('WORKSPACE_TREE_WATCH', error, stack, 'DEBUG');
+              unawaited(_watches.remove(key)?.cancel());
+            },
+            cancelOnError: true,
+          );
+    } on FileSystemException catch (error, stack) {
+      reportCaughtError('WORKSPACE_TREE_WATCH', error, stack, 'DEBUG');
+    } finally {
+      _startingWatchKeys.remove(key);
+    }
+  }
+
+  void stopWatching() {
+    _stopWatching();
+  }
+
+  void _stopWatching() {
+    _watching = false;
+    _watchEpoch++;
+    _watchDebounce?.cancel();
+    _watchDebounce = null;
+    _pendingChangedDirs.clear();
+    _startingWatchKeys.clear();
+    for (final sub in _watches.values) {
+      unawaited(sub.cancel());
+    }
+    _watches.clear();
+  }
+
+  void _onFsEvent(AgyController ctrl, FileSystemEvent event) {
+    if (_disposed) return;
+    // Content edits do not change the tree; only structure changes matter.
+    if (event is FileSystemModifyEvent) return;
+    final segments = p.split(event.path);
+    if (segments.contains('.git')) return;
+    _pendingChangedDirs.add(_normalizePath(p.dirname(event.path)));
+    if (event is FileSystemMoveEvent && event.destination != null) {
+      _pendingChangedDirs.add(
+        _normalizePath(p.dirname(event.destination!)),
+      );
+    }
+    _schedulePendingFsChanges(ctrl, delay: const Duration(milliseconds: 400));
+  }
+
+  void _schedulePendingFsChanges(
+    AgyController ctrl, {
+    Duration delay = Duration.zero,
+  }) {
+    if (_disposed || _pendingChangedDirs.isEmpty) return;
+    _watchDebounce?.cancel();
+    _watchDebounce = Timer(delay, () {
+      _watchDebounce = null;
+      _applyFsChanges(ctrl);
+    });
+  }
+
+  void _applyFsChanges(AgyController ctrl) {
+    if (_disposed || !isCurrent(ctrl)) {
+      _pendingChangedDirs.clear();
+      return;
+    }
+    if (refreshing) {
+      // Preserve pending changes until refresh() completes.
+      return;
+    }
+    final changed = Set<String>.of(_pendingChangedDirs);
+    _pendingChangedDirs.clear();
+    final trackedUris = <String>{
+      rootUri,
+      ..._children.keys,
+      ..._expanded,
+      ..._requests.keys,
+    };
+    for (final uri in trackedUris) {
+      final String path;
+      try {
+        path = _normalizePath(fileUriToPath(uri));
+      } catch (_) {
+        continue;
+      }
+      if (!changed.contains(path)) continue;
+      if (uri == rootUri && ctrl.currentDirUri == rootUri) {
+        if (isLoading(rootUri) || _rootLoadInFlight) {
+          _pendingChangedDirs.add(path);
+        } else {
+          unawaited(_reloadRoot(ctrl));
+        }
+      } else if (_children.containsKey(uri) ||
+          _expanded.contains(uri) ||
+          isLoading(uri)) {
+        if (isLoading(uri)) {
+          _pendingChangedDirs.add(path);
+        } else {
+          unawaited(load(ctrl, uri, force: true));
+        }
+      }
+    }
+  }
+
+  Future<void> _reloadRoot(AgyController ctrl) async {
+    if (_rootLoadInFlight || _disposed || !isCurrent(ctrl)) return;
+    _rootLoadInFlight = true;
+    try {
+      await ctrl.loadDirectory(rootUri);
+    } finally {
+      _rootLoadInFlight = false;
+      if (!_disposed && isCurrent(ctrl) && _pendingChangedDirs.isNotEmpty) {
+        _schedulePendingFsChanges(ctrl);
+      }
+    }
+  }
 
   void _clear() {
     _children.clear();
@@ -80,6 +353,7 @@ class _WorkspaceFileTree extends ChangeNotifier {
   }
 
   void _evictAndDispose() {
+    _stopWatching();
     _clear();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_disposed) dispose();
@@ -95,6 +369,7 @@ class _WorkspaceFileTree extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _stopWatching();
     _clear();
     super.dispose();
   }
@@ -194,15 +469,20 @@ class _WorkspaceFileTree extends ChangeNotifier {
       if (cached != null) _children[entry.uri] = cached;
       load(ctrl, entry.uri);
     }
+    _syncWatches(ctrl);
     rows(ctrl);
     notifyListeners();
   }
 
-  Future<void> load(AgyController ctrl, String directory) async {
+  Future<void> load(
+    AgyController ctrl,
+    String directory, {
+    bool force = false,
+  }) async {
     if (!isCurrent(ctrl) ||
         ctrl.isInTray ||
         !ctrl.serverStatus.isRunning ||
-        _children.containsKey(directory) ||
+        (!force && _children.containsKey(directory)) ||
         isLoading(directory)) {
       return;
     }
@@ -239,7 +519,12 @@ class _WorkspaceFileTree extends ChangeNotifier {
     } finally {
       if (_requests[directory] == request) {
         _requests.remove(directory);
-        if (isCurrent(ctrl)) notifyListeners();
+        if (isCurrent(ctrl)) {
+          notifyListeners();
+          if (_pendingChangedDirs.isNotEmpty) {
+            _schedulePendingFsChanges(ctrl);
+          }
+        }
       }
     }
   }
@@ -253,12 +538,18 @@ class _WorkspaceFileTree extends ChangeNotifier {
     _rows = null;
     _rowsRoot = null;
     refreshing = true;
+    _syncWatches(ctrl);
     notifyListeners();
     try {
       await ctrl.loadDirectory(rootUri);
     } finally {
       refreshing = false;
-      if (isCurrent(ctrl)) notifyListeners();
+      if (isCurrent(ctrl)) {
+        notifyListeners();
+        if (_pendingChangedDirs.isNotEmpty) {
+          _schedulePendingFsChanges(ctrl);
+        }
+      }
     }
   }
 }
@@ -293,7 +584,11 @@ class InspectorFilesTab extends StatelessWidget {
       }
       return ListenableBuilder(
         listenable: tree,
-        builder: (context, _) => _buildContent(context, tree),
+        builder: (context, _) => _TreeWatchScope(
+          tree: tree,
+          ctrl: ctrl,
+          child: _buildContent(context, tree),
+        ),
       );
     },
   );
@@ -302,27 +597,288 @@ class InspectorFilesTab extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final searchScope = state.currentFileSearchScope(ctrl);
     final searchRequest = state.workspaceSearchRequest;
+    final artifacts = _collectArtifacts();
+
+    void focusQuickOpen() {
+      if (!state.showFilesSidebar ||
+          !state.showFilesSidebarNarrow ||
+          !state.filesWorkspaceExpanded) {
+        state.updatePanel(() {
+          state.showFilesSidebar = true;
+          state.showFilesSidebarNarrow = true;
+          state.filesWorkspaceExpanded = true;
+        });
+      }
+      if (state.workspaceGrepMode) {
+        state.updatePanel(() {
+          state.workspaceGrepMode = false;
+          state.resetWorkspaceSearch();
+        });
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (state.mounted) state.searchFocusNode.requestFocus();
+      });
+    }
+
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyP, control: true):
+            focusQuickOpen,
+      },
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final wide = constraints.maxWidth >= 480;
+          final hasOpenedFile = ctrl.openedFileUri != null;
+          final showNarrowSidebar =
+              state.showFilesSidebarNarrow || state.searchFocusNode.hasFocus;
+
+          final sidebar = KeyedSubtree(
+            key: state.filesSidebarKey,
+            child: _buildFilesSidebar(
+              context,
+              tree: tree,
+              artifacts: artifacts,
+              searchRequest: searchRequest,
+              searchScope: searchScope,
+            ),
+          );
+
+          final mainArea = Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (state.openFileTabs.isNotEmpty) _fileTabs(context),
+              Expanded(
+                child: hasOpenedFile
+                    ? _editorPaneBody(
+                        context,
+                        showSidebarToggle: true,
+                        isWideLayout: wide,
+                      )
+                    : _emptyEditorCenter(
+                        context,
+                        tree: tree,
+                        onOpenFileShortcut: focusQuickOpen,
+                      ),
+              ),
+            ],
+          );
+
+          if (wide) {
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: mainArea),
+                if (state.showFilesSidebar) ...[
+                  VerticalDivider(
+                    width: 1,
+                    thickness: 1,
+                    color: scheme.outlineVariant.withValues(alpha: 0.45),
+                  ),
+                  SizedBox(width: 224, child: sidebar),
+                ],
+              ],
+            );
+          }
+
+          if (!hasOpenedFile) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (state.openFileTabs.isNotEmpty) _fileTabs(context),
+                Expanded(child: sidebar),
+              ],
+            );
+          }
+
+          if (!showNarrowSidebar) {
+            return mainArea;
+          }
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(flex: 4, child: sidebar),
+              Divider(
+                height: 1,
+                color: scheme.outlineVariant.withValues(alpha: 0.55),
+              ),
+              Expanded(flex: 6, child: mainArea),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  List<ChatStep> _collectArtifacts() {
+    final seen = <String>{};
+    final out = <ChatStep>[];
+    for (final s in ctrl.activeSteps.reversed) {
+      final uri = s.fileUri;
+      if (!s.isArtifact || uri == null || uri.isEmpty) continue;
+      final key = reviewPathKey(fileUriToPath(uri));
+      if (seen.add(key)) out.add(s);
+    }
+    return out;
+  }
+
+  Widget _emptyEditorCenter(
+    BuildContext context, {
+    required _WorkspaceFileTree? tree,
+    required VoidCallback onOpenFileShortcut,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.description_outlined,
+              size: 28,
+              color: scheme.onSurfaceVariant.withValues(alpha: 0.65),
+            ),
+            const SizedBox(height: 10),
+            FilledButton.tonalIcon(
+              onPressed: tree != null ? onOpenFileShortcut : state.pickFolder,
+              icon: Icon(
+                tree != null ? Icons.search_rounded : Icons.folder_open_outlined,
+                size: 16,
+              ),
+              label: Text(
+                tree != null
+                    ? context.tr('Open File (Ctrl+P)')
+                    : context.tr('Open folder'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFilesSidebar(
+    BuildContext context, {
+    required _WorkspaceFileTree? tree,
+    required List<ChatStep> artifacts,
+    required int searchRequest,
+    required (AgyController, int, String?, String?) searchScope,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
+      padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _directoryToolbar(context, tree),
-          const SizedBox(height: 4),
-          _searchBar(context),
-          const SizedBox(height: 4),
-          if (state.workspaceGrepMode &&
-              (state.grepSearching || state.grepHits.isNotEmpty)) ...[
-            _grepResults(context, searchRequest, searchScope),
-            Divider(height: 1, color: scheme.outlineVariant),
-          ],
-          _directoryEntries(context, tree),
-          if (ctrl.openedFileUri != null) ...[
-            Divider(
-              height: 1,
-              color: scheme.outlineVariant.withValues(alpha: 0.65),
+          if (artifacts.isNotEmpty) ...[
+            InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: () => state.updatePanel(
+                () => state.filesArtifactsExpanded =
+                    !state.filesArtifactsExpanded,
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+                child: Row(
+                  children: [
+                    Icon(
+                      state.filesArtifactsExpanded
+                          ? Icons.keyboard_arrow_down_rounded
+                          : Icons.keyboard_arrow_right_rounded,
+                      size: 15,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        context.tr('Artifacts'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      '${artifacts.length}',
+                      style: textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
-            _editorPane(context),
+            if (state.filesArtifactsExpanded)
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 130),
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: artifacts.length,
+                  itemBuilder: (context, idx) {
+                    final art = artifacts[idx];
+                    final uri = art.fileUri!;
+                    final selected = uri == ctrl.openedFileUri;
+                    return Material(
+                      color: selected
+                          ? scheme.secondaryContainer
+                          : Colors.transparent,
+                      borderRadius: ExpressiveShape.radius(
+                        ExpressiveShape.small,
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: () => ctrl.openFile(uri),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          child: Row(
+                            spacing: 6,
+                            children: [
+                              AgyFileIcon(uri, size: 14),
+                              Expanded(
+                                child: Text(
+                                  art.text.isNotEmpty
+                                      ? art.text
+                                      : p.basename(fileUriToPath(uri)),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: selected
+                                        ? scheme.onSecondaryContainer
+                                        : scheme.onSurface,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            Divider(
+              height: 10,
+              color: scheme.outlineVariant.withValues(alpha: 0.45),
+            ),
+          ],
+          _directoryToolbar(context, tree),
+          if (state.filesWorkspaceExpanded) ...[
+            const SizedBox(height: 4),
+            _searchBar(context),
+            const SizedBox(height: 4),
+            if (state.workspaceGrepMode &&
+                (state.grepSearching || state.grepHits.isNotEmpty)) ...[
+              _grepResults(context, searchRequest, searchScope),
+              Divider(height: 1, color: scheme.outlineVariant),
+            ],
+            _directoryEntries(context, tree),
           ],
         ],
       ),
@@ -340,7 +896,7 @@ class InspectorFilesTab extends StatelessWidget {
             focusNode: state.searchFocusNode,
             hintText: state.workspaceGrepMode
                 ? context.tr('Grep text across workspace…')
-                : context.tr('Search files…'),
+                : context.tr('Filter files…'),
             icon: state.workspaceGrepMode
                 ? Icons.manage_search_rounded
                 : Icons.search_rounded,
@@ -442,24 +998,50 @@ class InspectorFilesTab extends StatelessWidget {
     final theme = Theme.of(context);
     final rootPath = tree == null ? '' : fileUriToPath(tree.rootUri);
     final name = p.basename(rootPath);
+    final compactIconStyle = IconButton.styleFrom(
+      visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.zero,
+      minimumSize: const Size(24, 24),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
     return Row(
       spacing: 2,
       children: [
-        const SizedBox(width: 4),
-        if (tree != null)
-          AgyFileIcon(rootPath, isDirectory: true, expanded: true),
-        const SizedBox(width: 4),
         Expanded(
-          child: Tooltip(
-            message: tree == null ? context.tr('Workspace') : rootPath,
-            excludeFromSemantics: true,
-            child: Text(
-              name.isEmpty ? context.tr('Workspace') : name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: theme.colorScheme.onSurface,
-                fontWeight: FontWeight.w600,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: () => state.updatePanel(
+              () => state.filesWorkspaceExpanded =
+                  !state.filesWorkspaceExpanded,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+              child: Row(
+                children: [
+                  Icon(
+                    state.filesWorkspaceExpanded
+                        ? Icons.keyboard_arrow_down_rounded
+                        : Icons.keyboard_arrow_right_rounded,
+                    size: 15,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 2),
+                  Expanded(
+                    child: Tooltip(
+                      message: tree == null ? context.tr('Workspace') : rootPath,
+                      excludeFromSemantics: true,
+                      child: Text(
+                        name.isEmpty ? context.tr('Workspace') : name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: theme.colorScheme.onSurface,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -467,13 +1049,15 @@ class InspectorFilesTab extends StatelessWidget {
         if (ctrl.canNavigateFileBack || ctrl.canNavigateFileForward) ...[
           IconButton(
             tooltip: context.tr('Previous file'),
-            iconSize: 16,
+            iconSize: 15,
+            style: compactIconStyle,
             onPressed: ctrl.canNavigateFileBack ? ctrl.navigateFileBack : null,
             icon: const Icon(Icons.arrow_back_rounded),
           ),
           IconButton(
             tooltip: context.tr('Next file'),
-            iconSize: 16,
+            iconSize: 15,
+            style: compactIconStyle,
             onPressed: ctrl.canNavigateFileForward
                 ? ctrl.navigateFileForward
                 : null,
@@ -482,7 +1066,8 @@ class InspectorFilesTab extends StatelessWidget {
         ],
         IconButton(
           tooltip: context.tr('Refresh workspace files'),
-          iconSize: 16,
+          iconSize: 15,
+          style: compactIconStyle,
           onPressed:
               tree != null && ctrl.serverStatus.isRunning && !tree.refreshing
               ? () => tree.refresh(ctrl)
@@ -491,7 +1076,8 @@ class InspectorFilesTab extends StatelessWidget {
         ),
         IconButton(
           tooltip: context.tr('Open folder'),
-          iconSize: 16,
+          iconSize: 15,
+          style: compactIconStyle,
           onPressed: state.pickFolder,
           icon: const Icon(Icons.folder_open_outlined),
         ),
@@ -534,8 +1120,33 @@ class InspectorFilesTab extends StatelessWidget {
         ),
       );
     }
-    final rows = tree.rows(ctrl);
+    final allRows = tree.rows(ctrl);
+    final localFilter = state.workspaceGrepMode
+        ? ''
+        : state.searchCtrl.text.trim().toLowerCase();
+    final rows = localFilter.isEmpty
+        ? allRows
+        : allRows
+              .where(
+                (r) =>
+                    r.entry != null &&
+                    r.entry!.name.toLowerCase().contains(localFilter),
+              )
+              .toList();
     if (rows.isEmpty) {
+      if (localFilter.isNotEmpty) {
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Text(
+              context.tr('No matching files'),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        );
+      }
       return Center(child: _directoryStatus(context, tree, tree.rootUri));
     }
     return ListView.builder(
@@ -689,43 +1300,47 @@ class InspectorFilesTab extends StatelessWidget {
     );
   }
 
-  Widget _editorPane(BuildContext context) {
+  Widget _editorPaneBody(
+    BuildContext context, {
+    required bool showSidebarToggle,
+    required bool isWideLayout,
+  }) {
     final scheme = Theme.of(context).colorScheme;
-    return Expanded(
-      flex: 6,
-      child: Column(
-        children: [
-          if (state.openFileTabs.length > 1) _fileTabs(context),
-          _editorToolbar(context),
-          if (ctrl.openedFileReadOnlyEncoding)
-            Padding(
-              padding: EdgeInsets.all(8),
-              child: Text(context.tr('Not UTF-8, editing disabled')),
-            ),
-          if (ctrl.openedFileConflict != null)
-            TextButton.icon(
-              onPressed: () => state.compareFileConflict(ctrl),
-              icon: const Icon(Icons.warning_amber_rounded, size: 16),
-              label: Text(context.tr('File changed on disk · Compare')),
-            ),
-          if (state.fileFindOpen) _findBar(context),
-          Expanded(
-            child: Row(
-              children: [
-                Expanded(child: _fileContent(context)),
-                if (state.splitFileUri != null &&
-                    state.splitFileUri != ctrl.openedFileUri) ...[
-                  VerticalDivider(
-                    width: 1,
-                    color: scheme.outlineVariant.withValues(alpha: 0.35),
-                  ),
-                  Expanded(child: _splitFile(context)),
-                ],
-              ],
-            ),
+    return Column(
+      children: [
+        _editorToolbar(
+          context,
+          showSidebarToggle: showSidebarToggle,
+          isWideLayout: isWideLayout,
+        ),
+        if (ctrl.openedFileReadOnlyEncoding)
+          Padding(
+            padding: const EdgeInsets.all(8),
+            child: Text(context.tr('Not UTF-8, editing disabled')),
           ),
-        ],
-      ),
+        if (ctrl.openedFileConflict != null)
+          TextButton.icon(
+            onPressed: () => state.compareFileConflict(ctrl),
+            icon: const Icon(Icons.warning_amber_rounded, size: 16),
+            label: Text(context.tr('File changed on disk · Compare')),
+          ),
+        if (state.fileFindOpen) _findBar(context),
+        Expanded(
+          child: Row(
+            children: [
+              Expanded(child: _fileContent(context)),
+              if (state.splitFileUri != null &&
+                  state.splitFileUri != ctrl.openedFileUri) ...[
+                VerticalDivider(
+                  width: 1,
+                  color: scheme.outlineVariant.withValues(alpha: 0.35),
+                ),
+                Expanded(child: _splitFile(context)),
+              ],
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -872,7 +1487,11 @@ class InspectorFilesTab extends StatelessWidget {
     );
   }
 
-  Widget _editorToolbar(BuildContext context) {
+  Widget _editorToolbar(
+    BuildContext context, {
+    bool showSidebarToggle = false,
+    bool isWideLayout = true,
+  }) {
     final theme = Theme.of(context);
     final filePath = fileUriToPath(ctrl.openedFileUri!);
     final fileName = Tooltip(
@@ -912,7 +1531,11 @@ class InspectorFilesTab extends StatelessWidget {
             ],
           )
         : fileName;
-    final actions = _editorActions(context);
+    final actions = _editorActions(
+      context,
+      showSidebarToggle: showSidebarToggle,
+      isWideLayout: isWideLayout,
+    );
     return Container(
       decoration: BoxDecoration(
         border: Border(
@@ -948,14 +1571,40 @@ class InspectorFilesTab extends StatelessWidget {
     );
   }
 
-  Widget _editorActions(BuildContext context) {
+  Widget _editorActions(
+    BuildContext context, {
+    bool showSidebarToggle = false,
+    bool isWideLayout = true,
+  }) {
     final scheme = Theme.of(context).colorScheme;
+    final sidebarActive = isWideLayout
+        ? state.showFilesSidebar
+        : (state.showFilesSidebarNarrow || state.searchFocusNode.hasFocus);
     return Wrap(
       alignment: WrapAlignment.end,
       spacing: 2,
       runSpacing: 2,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
+        if (showSidebarToggle)
+          IconButton(
+            tooltip: sidebarActive
+                ? context.tr('Hide file sidebar')
+                : context.tr('Show file sidebar'),
+            visualDensity: VisualDensity.compact,
+            iconSize: 16,
+            onPressed: () => state.updatePanel(() {
+              if (isWideLayout) {
+                state.showFilesSidebar = !state.showFilesSidebar;
+              } else {
+                state.showFilesSidebarNarrow = !state.showFilesSidebarNarrow;
+              }
+            }),
+            icon: Icon(
+              Icons.view_sidebar_outlined,
+              color: sidebarActive ? scheme.primary : null,
+            ),
+          ),
         if (ctrl.openedFileKind == FilePreviewKind.markdown ||
             ctrl.openedFileKind == FilePreviewKind.notebook) ...[
           TextButton(
@@ -1395,4 +2044,46 @@ class InspectorFilesTab extends StatelessWidget {
       ],
     );
   }
+}
+
+/// Keeps the workspace file watcher alive only while the Files tab is shown.
+class _TreeWatchScope extends StatefulWidget {
+  const _TreeWatchScope({
+    required this.tree,
+    required this.ctrl,
+    required this.child,
+  });
+
+  final _WorkspaceFileTree tree;
+  final AgyController ctrl;
+  final Widget child;
+
+  @override
+  State<_TreeWatchScope> createState() => _TreeWatchScopeState();
+}
+
+class _TreeWatchScopeState extends State<_TreeWatchScope> {
+  @override
+  void initState() {
+    super.initState();
+    widget.tree.ensureWatching(widget.ctrl);
+  }
+
+  @override
+  void didUpdateWidget(covariant _TreeWatchScope oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.tree, widget.tree)) {
+      oldWidget.tree.stopWatching();
+    }
+    widget.tree.ensureWatching(widget.ctrl);
+  }
+
+  @override
+  void dispose() {
+    widget.tree.stopWatching();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

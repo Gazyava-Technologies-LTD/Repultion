@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../models.dart';
 import '../session.dart';
+import 'cache.dart';
 
 Object? _normalizeJson(Object? value) {
   if (value is Map) {
@@ -133,10 +134,40 @@ bool runStatusIsActive(String status) {
       !runStatusIsIdle(status);
 }
 
+/// Returns true when a Cloud snapshot step lags behind a fresher step already
+/// received via `StreamAgentStateUpdates`.
+bool isCloudStepRegression(ChatStep existing, ChatStep incoming) {
+  if (ChatStep.isTerminalStepStatus(existing.status) &&
+      !ChatStep.isTerminalStepStatus(incoming.status)) {
+    return true;
+  }
+  if (existing.kind != incoming.kind) return false;
+  if (existing.completedAt != null && incoming.completedAt == null) {
+    return true;
+  }
+  final existingText = existing.text.trim();
+  final incomingText = incoming.text.trim();
+  if (existingText.isNotEmpty && incomingText.length < existingText.length) {
+    return true;
+  }
+  final existingThinking = existing.thinking.trim();
+  final incomingThinking = incoming.thinking.trim();
+  if (existingThinking.isNotEmpty &&
+      incomingThinking.length < existingThinking.length) {
+    return true;
+  }
+  return false;
+}
+
 class ConversationState {
+  static List<ModelOption> _emptyModels() => const [];
+
   ConversationState({
     required this._readActiveAccount,
     required this._readSelectedModelOption,
+    List<ModelOption> Function()? readModels,
+    List<ModelOption> Function({required bool isRemote})? readScopedModels,
+    ModelOption? Function({required bool isRemote})? readScopedDefaultModel,
     required this._readSplitSteps,
     required this._readActiveSteps,
     required this._readSettings,
@@ -144,10 +175,16 @@ class ConversationState {
     required this._readActiveConversationSummary,
     required this._readActiveRunStatus,
     required this._readIsCloudMode,
-  });
+  }) : _readModels = readModels ?? _emptyModels,
+       _scopedModelsReader = readScopedModels,
+       _scopedDefaultModelReader = readScopedDefaultModel;
 
   final AccountProfile Function() _readActiveAccount;
   final ModelOption? Function() _readSelectedModelOption;
+  final List<ModelOption> Function() _readModels;
+  final List<ModelOption> Function({required bool isRemote})? _scopedModelsReader;
+  final ModelOption? Function({required bool isRemote})?
+  _scopedDefaultModelReader;
   final List<ChatStep> Function() _readSplitSteps;
   final List<ChatStep> Function() _readActiveSteps;
   final ClientSettings Function() _readSettings;
@@ -220,7 +257,55 @@ class ConversationState {
 
   ChatStep? optimisticSplitStep;
 
+  /// One-shot model override used only when starting a split/side-question
+  /// conversation before it has a `cascadeId`.
   ModelOption? splitModelOverride;
+
+  /// Per-conversation resolved/selected model (mirrors Antigravity 2.0
+  /// `modelSelection.byConversation`).
+  final Map<String, ModelOption> conversationModels = {};
+
+  /// Raw model hints observed from trajectory steps / generator metadata before
+  /// the full model list finished loading, resolved lazily once models arrive.
+  final Map<
+    String,
+    ({Object? modelEnum, Object? alias, String? modelName, String? label})
+  >
+  conversationModelHints = {};
+
+  /// Highest step index present when the user explicitly picked a model in a
+  /// conversation, so historical metadata from earlier steps cannot overwrite
+  /// an explicit pick until a new turn advances past it.
+  final Map<String, int> conversationModelPickSteps = {};
+
+  /// Latest `userInput` step index when the user explicitly picked a model in a
+  /// conversation. Additional steps or metadata from the same in-flight turn
+  /// update only [runningModelLabels] and do not clear the manual pick until a
+  /// new user turn starts.
+  final Map<String, int> conversationModelPickUserSteps = {};
+
+  /// Display label of the model actively executing the current turn per
+  /// conversation (decoupled from the picker so switching models mid-turn does
+  /// not misreport the running turn's model).
+  final Map<String, String> runningModelLabels = {};
+
+  /// Per-conversation executor model chosen for Orchestrator `planExecute` mode
+  /// (`''` key stores the draft selection before a conversation ID exists).
+  final Map<String, ModelOption> conversationOrchestratorExecutors = {};
+
+  /// Per-conversation model selector locks (`reason` + optional pinned `modelLabel`),
+  /// mirroring Antigravity 2.0's `modelSelectorLock`.
+  final Map<String, ({String reason, String? modelLabel})> modelSelectorLocks =
+      {};
+
+  /// Active model mode preset ID per conversation (or `''` for draft).
+  final Map<String, String> conversationModelModes = {};
+
+  /// Per-conversation Best of N toggle (`''` key is the new draft).
+  final Set<String> bestOfNEnabledConversations = {};
+
+  /// Per-conversation selected models for Best of N comparison runs.
+  final Map<String, List<ModelOption>> bestOfNModelsByConversation = {};
 
   final List<({String cascadeId, String title})> sideQuestionEntries = [];
   final Map<String, String> sideQuestionParentIds = {};
@@ -282,6 +367,9 @@ class ConversationState {
   final SplayTreeMap<int, ChatStep> activeStepsByIndex =
       SplayTreeMap<int, ChatStep>();
 
+  final ConversationSnapshotCache conversationCache =
+      ConversationSnapshotCache();
+
   ChatStep? optimisticUserStep;
 
   List<ChatStep>? _activeStepsCache;
@@ -297,6 +385,47 @@ class ConversationState {
   final Map<String, ({int maxStep, StepTokenUsage usage})> genCallUsage = {};
   final Map<String, ({String status, bool idle})> conversationRunStates = {};
   final Set<String> inferredNotFullyIdleRunIds = {};
+  final Set<String> userCancelledCascadeIds = {};
+  final Map<String, int> lastNotifiedCompletionStepCount = {};
+  final Set<String> notifiedWaitingStepKeys = {};
+  final Set<String> initialSeededWaitingStepKeys = {};
+
+  void markInitialWaitingStep(String key) {
+    initialSeededWaitingStepKeys.add(key);
+    if (initialSeededWaitingStepKeys.length > 512) {
+      initialSeededWaitingStepKeys.remove(initialSeededWaitingStepKeys.first);
+    }
+  }
+
+  bool claimWaitingStepNotification(String key) {
+    if (initialSeededWaitingStepKeys.contains(key)) return false;
+    if (!notifiedWaitingStepKeys.add(key)) return false;
+    if (notifiedWaitingStepKeys.length > 512) {
+      notifiedWaitingStepKeys.remove(notifiedWaitingStepKeys.first);
+    }
+    return true;
+  }
+  final Set<String> activeTrackedNotFullyIdleIds = {};
+  final Set<String> seededSummaryStreamIds = {};
+  List<BackgroundTaskItem?> activeBackgroundTaskSlots = const [];
+  bool activeHasLiveBackgroundTasksUpdate = false;
+  List<BackgroundTaskItem?> activeAccumulatedBackgroundTaskSlots = const [];
+
+  List<BackgroundTaskItem> get activeBackgroundTasksRaw => [
+    for (final item in activeBackgroundTaskSlots) ?item,
+  ];
+  set activeBackgroundTasksRaw(List<BackgroundTaskItem> items) {
+    activeBackgroundTaskSlots = List<BackgroundTaskItem?>.from(items);
+  }
+
+  List<BackgroundTaskItem> get activeAccumulatedBackgroundTasks => [
+    for (final item in activeAccumulatedBackgroundTaskSlots) ?item,
+  ];
+  set activeAccumulatedBackgroundTasks(List<BackgroundTaskItem> items) {
+    activeAccumulatedBackgroundTaskSlots = List<BackgroundTaskItem?>.from(
+      items,
+    );
+  }
   bool activeOpenElsewhere = false;
   bool openElsewhereDismissed = false;
 
@@ -311,8 +440,843 @@ class ConversationState {
       .where((p) => !p.isInternalProject)
       .toList(growable: false);
 
-  ModelOption? get splitSelectedModel =>
-      splitModelOverride ?? _readSelectedModelOption();
+  static bool _isValidModelValue(Object? value) {
+    if (value == null) return false;
+    if (value is num) return value != 0;
+    final s = value.toString().trim();
+    if (s.isEmpty) return false;
+    final upper = s.toUpperCase();
+    return upper != 'MODEL_UNSPECIFIED' &&
+        upper != '0' &&
+        upper != 'UNSPECIFIED';
+  }
+
+  List<ModelOption> _modelsForCascade(String? cascadeId) {
+    final isRemote = cascadeId != null && cascadeId.isNotEmpty
+        ? isCloudConversation(cascadeId)
+        : activeIsCloud;
+    return _scopedModelsReader?.call(isRemote: isRemote) ?? _readModels();
+  }
+
+  ModelOption? _defaultModelForCascade(String? cascadeId) {
+    final isRemote = cascadeId != null && cascadeId.isNotEmpty
+        ? isCloudConversation(cascadeId)
+        : activeIsCloud;
+    return _scopedDefaultModelReader?.call(isRemote: isRemote) ??
+        _readSelectedModelOption();
+  }
+
+  ModelOption? _resolveFreshModelOption(
+    ModelOption option, {
+    List<ModelOption>? scopedModels,
+    bool requireMembership = false,
+  }) {
+    final models = scopedModels ?? _readModels();
+    if (models.isEmpty) return option;
+    final hasEnabledReplacement = models.any((m) => !m.disabled);
+    ModelOption? accept(ModelOption candidate) {
+      if (candidate.disabled && hasEnabledReplacement) return null;
+      return candidate;
+    }
+
+    for (final m in models) {
+      if (m.id == option.id) return accept(m);
+    }
+    if (option.isCustom) {
+      final optName = option.customModelInfoOverride?['modelName']
+          ?.toString()
+          .trim();
+      for (final m in models) {
+        if (!m.isCustom) continue;
+        if (m.label == option.label ||
+            (optName != null &&
+                optName.isNotEmpty &&
+                m.customModelInfoOverride?['modelName']?.toString().trim() ==
+                    optName)) {
+          return accept(m);
+        }
+      }
+      return requireMembership ? null : (hasEnabledReplacement ? null : option);
+    }
+    if (option.modelEnum != null) {
+      for (final m in models) {
+        if (m.isCustom) continue;
+        if (m.modelEnum == option.modelEnum ||
+            (m.modelEnum != null &&
+                m.modelEnum.toString() == option.modelEnum.toString())) {
+          return accept(m);
+        }
+      }
+    }
+    if (option.alias != null) {
+      for (final m in models) {
+        if (m.isCustom) continue;
+        if (m.alias == option.alias ||
+            (m.alias != null && m.alias.toString() == option.alias.toString())) {
+          return accept(m);
+        }
+      }
+    }
+    for (final m in models) {
+      if (m.label == option.label) return accept(m);
+    }
+    return requireMembership ? null : option;
+  }
+
+  ModelOption? _matchCustomModelOption(
+    List<ModelOption> models, {
+    String? modelName,
+    String? displayLabel,
+  }) {
+    final cleanLabel = displayLabel?.trim() ?? '';
+    final cleanName = modelName?.trim() ?? '';
+    if (cleanLabel.isEmpty && cleanName.isEmpty) return null;
+    final customModels = models.where((m) => m.isCustom).toList();
+    if (customModels.isEmpty) return null;
+    if (cleanLabel.isNotEmpty) {
+      for (final m in customModels) {
+        if (m.label == cleanLabel || m.id == 'custom:$cleanLabel') return m;
+      }
+      final lowerLabel = cleanLabel.toLowerCase();
+      for (final m in customModels) {
+        if (m.label.toLowerCase() == lowerLabel ||
+            m.id.toLowerCase() == 'custom:$lowerLabel') {
+          return m;
+        }
+      }
+    }
+    if (cleanName.isNotEmpty) {
+      for (final m in customModels) {
+        final ovName = m.customModelInfoOverride?['modelName']
+            ?.toString()
+            .trim();
+        final ovChat = m.customModelInfoOverride?['chatModelName']
+            ?.toString()
+            .trim();
+        if (m.id == cleanName ||
+            m.label == cleanName ||
+            ovName == cleanName ||
+            ovChat == cleanName) {
+          return m;
+        }
+      }
+      final lowerName = cleanName.toLowerCase();
+      for (final m in customModels) {
+        final ovName =
+            m.customModelInfoOverride?['modelName']
+                ?.toString()
+                .trim()
+                .toLowerCase() ??
+            '';
+        final ovChat =
+            m.customModelInfoOverride?['chatModelName']
+                ?.toString()
+                .trim()
+                .toLowerCase() ??
+            '';
+        if (m.id.toLowerCase() == lowerName ||
+            m.label.toLowerCase() == lowerName ||
+            ovName == lowerName ||
+            ovChat == lowerName) {
+          return m;
+        }
+      }
+    }
+    return null;
+  }
+
+  ModelOption? matchModelOption({
+    Object? modelEnum,
+    Object? alias,
+    String? modelName,
+    String? displayLabel,
+    bool preferCustom = false,
+    List<ModelOption>? scopedModels,
+  }) {
+    final models = scopedModels ?? _readModels();
+    if (models.isEmpty) return null;
+    if (preferCustom ||
+        (modelName != null && modelName.trim().isNotEmpty) ||
+        (displayLabel != null && displayLabel.trim().isNotEmpty)) {
+      final customMatch = _matchCustomModelOption(
+        models,
+        modelName: modelName,
+        displayLabel: displayLabel,
+      );
+      if (customMatch != null) return customMatch;
+    }
+    if (_isValidModelValue(modelEnum)) {
+      final enumStr = modelEnum.toString().trim();
+      for (final m in models) {
+        if (m.isCustom) continue;
+        if (m.modelEnum == modelEnum ||
+            (m.modelEnum != null && m.modelEnum.toString() == enumStr) ||
+            m.id == enumStr) {
+          return m;
+        }
+      }
+    }
+    if (_isValidModelValue(alias)) {
+      final aliasStr = alias.toString().trim();
+      for (final m in models) {
+        if (m.isCustom) continue;
+        if (m.alias == alias ||
+            (m.alias != null && m.alias.toString() == aliasStr) ||
+            m.id == aliasStr) {
+          return m;
+        }
+      }
+    }
+    final cleanName = modelName?.trim() ?? '';
+    if (cleanName.isNotEmpty) {
+      for (final m in models) {
+        if (m.id == cleanName || m.label == cleanName) return m;
+      }
+      final lower = cleanName.toLowerCase();
+      for (final m in models) {
+        if (m.id.toLowerCase() == lower || m.label.toLowerCase() == lower) {
+          return m;
+        }
+      }
+    }
+    final cleanLabel = displayLabel?.trim() ?? '';
+    if (cleanLabel.isNotEmpty) {
+      for (final m in models) {
+        if (m.label == cleanLabel) return m;
+      }
+      final lower = cleanLabel.toLowerCase();
+      for (final m in models) {
+        if (m.label.toLowerCase() == lower) return m;
+      }
+    }
+    return null;
+  }
+
+  ModelOption? _lookupConversationModel(
+    String cascadeId, {
+    List<ModelOption>? scopedModels,
+    bool requireMembership = false,
+  }) {
+    final stored = conversationModels[cascadeId];
+    if (stored != null) {
+      return _resolveFreshModelOption(
+        stored,
+        scopedModels: scopedModels,
+        requireMembership: requireMembership,
+      );
+    }
+    final hint = conversationModelHints[cascadeId];
+    if (hint != null) {
+      final matched = matchModelOption(
+        modelEnum: hint.modelEnum,
+        alias: hint.alias,
+        modelName: hint.modelName,
+        displayLabel: hint.label,
+        scopedModels: scopedModels,
+      );
+      if (matched != null) {
+        conversationModels[cascadeId] = matched;
+        conversationModelHints.remove(cascadeId);
+        return matched;
+      }
+    }
+    return null;
+  }
+
+  /// Resolves the model picker selection for [cascadeId], falling back to
+  /// [fallbackCascadeId] (e.g. a side-question's parent) and then to the
+  /// scope's default model (local or remote override).
+  ModelOption? modelForConversation(
+    String? cascadeId, {
+    String? fallbackCascadeId,
+  }) {
+    final scopedModels = _modelsForCascade(cascadeId);
+    final isRemoteScope =
+        (cascadeId != null && cascadeId.isNotEmpty
+            ? isCloudConversation(cascadeId)
+            : activeIsCloud) &&
+        scopedModels.isNotEmpty;
+    if (cascadeId != null && cascadeId.isNotEmpty) {
+      final own = _lookupConversationModel(
+        cascadeId,
+        scopedModels: scopedModels,
+        requireMembership: isRemoteScope,
+      );
+      if (own != null) return own;
+    }
+    if (fallbackCascadeId != null && fallbackCascadeId.isNotEmpty) {
+      final parent = _lookupConversationModel(
+        fallbackCascadeId,
+        scopedModels: scopedModels,
+        requireMembership: isRemoteScope,
+      );
+      if (parent != null) return parent;
+    }
+    return _defaultModelForCascade(cascadeId);
+  }
+
+  ModelOption? get activeSelectedModelOption =>
+      modelForConversation(activeCascadeId);
+
+  ModelOption? get splitSelectedModel {
+    final cid = splitCascadeId;
+    if (cid != null && cid.isNotEmpty) {
+      final parentId = splitIsSideQuestion ? sideQuestionParentIds[cid] : null;
+      return modelForConversation(cid, fallbackCascadeId: parentId);
+    }
+    return splitModelOverride ?? modelForConversation(activeCascadeId);
+  }
+
+  int _currentStepWatermarkFor(String cascadeId) {
+    if (cascadeId == activeCascadeId && activeStepsByIndex.isNotEmpty) {
+      return activeStepsByIndex.keys.last;
+    }
+    if (cascadeId == splitCascadeId && splitStepsByIndex.isNotEmpty) {
+      return splitStepsByIndex.keys.last;
+    }
+    final summaryCount = summaryFor(cascadeId)?.stepCount ?? 0;
+    return summaryCount > 0 ? summaryCount - 1 : -1;
+  }
+
+  int _currentUserStepWatermarkFor(String cascadeId) {
+    Iterable<ChatStep>? steps;
+    if (cascadeId == activeCascadeId && activeStepsByIndex.isNotEmpty) {
+      steps = activeStepsByIndex.values;
+    } else if (cascadeId == splitCascadeId && splitStepsByIndex.isNotEmpty) {
+      steps = splitStepsByIndex.values;
+    }
+    var maxUser = -1;
+    if (steps != null) {
+      for (final step in steps) {
+        if (step.kind == ChatStepKind.userInput && step.index > maxUser) {
+          maxUser = step.index;
+        }
+      }
+    }
+    return maxUser;
+  }
+
+  void pickModelForConversation(
+    String cascadeId,
+    ModelOption model, {
+    int? atStep,
+  }) {
+    if (cascadeId.isEmpty) return;
+    conversationModels[cascadeId] = model;
+    conversationModelHints.remove(cascadeId);
+    conversationModelPickSteps[cascadeId] =
+        atStep ?? _currentStepWatermarkFor(cascadeId);
+    conversationModelPickUserSteps[cascadeId] = _currentUserStepWatermarkFor(
+      cascadeId,
+    );
+  }
+
+  void seedConversationModel(
+    String cascadeId,
+    ModelOption? model, {
+    String? sourceCascadeId,
+  }) {
+    if (cascadeId.isEmpty || conversationModels.containsKey(cascadeId)) return;
+    final resolved =
+        model ??
+        (sourceCascadeId != null && sourceCascadeId.isNotEmpty
+            ? _lookupConversationModel(sourceCascadeId)
+            : null);
+    if (resolved != null) {
+      conversationModels[cascadeId] = resolved;
+      conversationModelHints.remove(cascadeId);
+    }
+  }
+
+  void recordRunningModel(String cascadeId, String label) {
+    final trimmed = label.trim();
+    if (cascadeId.isEmpty || trimmed.isEmpty) return;
+    runningModelLabels[cascadeId] = trimmed;
+  }
+
+  void clearRunningModel(String cascadeId) {
+    runningModelLabels.remove(cascadeId);
+  }
+
+  bool observeTrajectoryModel(
+    String cascadeId, {
+    ModelOption? option,
+    Object? modelEnum,
+    Object? alias,
+    String? modelName,
+    String? label,
+    bool preferCustom = false,
+    int? stepWatermark,
+    int? userStepWatermark,
+    bool updateRunningLabel = false,
+  }) {
+    if (cascadeId.isEmpty) return false;
+    final resolved =
+        option ??
+        matchModelOption(
+          modelEnum: modelEnum,
+          alias: alias,
+          modelName: modelName,
+          displayLabel: label,
+          preferCustom: preferCustom,
+          scopedModels: _modelsForCascade(cascadeId),
+        );
+    final effectiveLabel = (resolved?.label ?? label ?? modelName ?? '').trim();
+    var changed = false;
+
+    if (updateRunningLabel && effectiveLabel.isNotEmpty) {
+      if (runningModelLabels[cascadeId] != effectiveLabel) {
+        runningModelLabels[cascadeId] = effectiveLabel;
+        changed = true;
+      }
+    }
+
+    final pickAt = conversationModelPickSteps[cascadeId];
+    if (pickAt != null) {
+      final pickUserAt = conversationModelPickUserSteps[cascadeId];
+      final hasNewUserTurn =
+          pickUserAt != null &&
+          userStepWatermark != null &&
+          userStepWatermark > pickUserAt &&
+          stepWatermark != null &&
+          stepWatermark > userStepWatermark;
+      if (!hasNewUserTurn) {
+        return changed;
+      }
+      conversationModelPickSteps.remove(cascadeId);
+      conversationModelPickUserSteps.remove(cascadeId);
+    }
+
+    if (resolved != null) {
+      final prev = conversationModels[cascadeId];
+      if (prev == null || prev.id != resolved.id || prev.label != resolved.label) {
+        conversationModels[cascadeId] = resolved;
+        conversationModelHints.remove(cascadeId);
+        changed = true;
+      }
+    } else if (!conversationModels.containsKey(cascadeId) &&
+        (_isValidModelValue(modelEnum) ||
+            _isValidModelValue(alias) ||
+            (modelName != null && modelName.trim().isNotEmpty) ||
+            (label != null && label.trim().isNotEmpty))) {
+      conversationModelHints[cascadeId] = (
+        modelEnum: _isValidModelValue(modelEnum) ? modelEnum : null,
+        alias: _isValidModelValue(alias) ? alias : null,
+        modelName: modelName?.trim().isNotEmpty == true ? modelName!.trim() : null,
+        label: label?.trim().isNotEmpty == true ? label!.trim() : null,
+      );
+    }
+    return changed;
+  }
+
+  bool observeStepsModel(String cascadeId, Iterable<ChatStep> steps) {
+    if (cascadeId.isEmpty) return false;
+    var lastUserIndex = -1;
+    ChatStep? latestModelStep;
+    for (final step in steps) {
+      if (step.index < 0) continue;
+      if (step.kind == ChatStepKind.userInput) {
+        if (step.index > lastUserIndex) lastUserIndex = step.index;
+        continue;
+      }
+      if (step.modelLabel.trim().isNotEmpty || _extractStepModelInfo(step) != null) {
+        if (latestModelStep == null || step.index >= latestModelStep.index) {
+          latestModelStep = step;
+        }
+      }
+    }
+    if (latestModelStep == null) return false;
+    final info = _extractStepModelInfo(latestModelStep);
+    final label = latestModelStep.modelLabel.trim().isNotEmpty
+        ? latestModelStep.modelLabel.trim()
+        : info?.label;
+    final inCurrentTurn = latestModelStep.index > lastUserIndex;
+    final isRunning = !stateFor(cascadeId).idle || latestModelStep.isRunning;
+    return observeTrajectoryModel(
+      cascadeId,
+      modelEnum: info?.modelEnum,
+      alias: info?.alias,
+      modelName: info?.modelName,
+      label: label,
+      stepWatermark: latestModelStep.index,
+      userStepWatermark: lastUserIndex,
+      updateRunningLabel: inCurrentTurn && isRunning,
+    );
+  }
+
+  static ({Object? modelEnum, Object? alias, String? modelName, String? label})?
+  _extractStepModelInfo(ChatStep step) {
+    final meta = step.raw['metadata'];
+    if (meta is! Map) return null;
+    final info = meta['modelInfo'] ?? meta['model_info'];
+    if (info is! Map) return null;
+    final modelEnum = info['model'] ?? info['modelEnum'] ?? info['model_enum'];
+    final alias = info['alias'];
+    final modelName = (info['modelName'] ?? info['model_name'] ?? info['modelId'] ?? info['model_id'])
+        ?.toString()
+        .trim();
+    final label = (info['displayName'] ?? info['display_name'] ?? info['label'])
+        ?.toString()
+        .trim();
+    if (!_isValidModelValue(modelEnum) &&
+        !_isValidModelValue(alias) &&
+        (modelName == null || modelName.isEmpty) &&
+        (label == null || label.isEmpty)) {
+      return null;
+    }
+    return (
+      modelEnum: _isValidModelValue(modelEnum) ? modelEnum : null,
+      alias: _isValidModelValue(alias) ? alias : null,
+      modelName: modelName != null && modelName.isNotEmpty ? modelName : null,
+      label: label != null && label.isNotEmpty ? label : null,
+    );
+  }
+
+  bool observeGeneratorMetadatasModel(
+    String cascadeId,
+    List<dynamic> list, {
+    bool isRunning = false,
+  }) {
+    if (cascadeId.isEmpty || list.isEmpty) return false;
+    Map<String, dynamic>? latestItem;
+    Object? modelEnum;
+    Object? alias;
+    String? modelName;
+    String? customLabel;
+
+    for (var i = list.length - 1; i >= 0; i--) {
+      final item = list[i];
+      if (item is! Map<String, dynamic>) continue;
+      final pc = switch (item['plannerConfig'] ?? item['planner_config']) {
+        final Map<String, dynamic> m => m,
+        _ => null,
+      };
+      final chatModel = switch (item['chatModel'] ?? item['chat_model']) {
+        final Map<String, dynamic> m => m,
+        _ => null,
+      };
+      final rawPlanModel = pc?['planModel'] ?? pc?['plan_model'];
+      final rawChatModel = chatModel?['model'];
+      final rawReq = pc?['requestedModel'] ?? pc?['requested_model'];
+      Object? reqModel;
+      Object? reqAlias;
+      if (rawReq is Map) {
+        reqModel = rawReq['model'];
+        reqAlias = rawReq['alias'];
+      } else if (rawReq != null) {
+        reqModel = rawReq;
+      }
+      final rawModelName = (pc?['modelName'] ?? pc?['model_name'])
+          ?.toString()
+          .trim();
+      final customOverride = switch (pc?['customModelInfoOverride'] ??
+          pc?['custom_model_info_override']) {
+        final Map<String, dynamic> m => m,
+        _ => null,
+      };
+      final customDisplay =
+          (customOverride?['displayName'] ??
+                  customOverride?['display_name'] ??
+                  customOverride?['chatModelName'] ??
+                  customOverride?['chat_model_name'])
+              ?.toString()
+              .trim();
+      final customModelName =
+          (customOverride?['modelName'] ?? customOverride?['model_name'])
+              ?.toString()
+              .trim();
+
+      final hasPlanModel = _isValidModelValue(rawPlanModel);
+      final hasChatModel = _isValidModelValue(rawChatModel);
+      final hasReqModel = _isValidModelValue(reqModel);
+      final hasReqAlias = _isValidModelValue(reqAlias);
+      final hasName =
+          (rawModelName != null && rawModelName.isNotEmpty) ||
+          (customModelName != null && customModelName.isNotEmpty);
+      final hasCustom = customDisplay != null && customDisplay.isNotEmpty;
+
+      if (!hasPlanModel &&
+          !hasChatModel &&
+          !hasReqModel &&
+          !hasReqAlias &&
+          !hasName &&
+          !hasCustom) {
+        continue;
+      }
+      latestItem = item;
+      modelEnum = hasPlanModel
+          ? rawPlanModel
+          : (hasChatModel ? rawChatModel : (hasReqModel ? reqModel : null));
+      alias = hasReqAlias ? reqAlias : null;
+      modelName = (rawModelName != null && rawModelName.isNotEmpty)
+          ? rawModelName
+          : (customModelName != null && customModelName.isNotEmpty
+                ? customModelName
+                : null);
+      customLabel = hasCustom ? customDisplay : null;
+      break;
+    }
+
+    if (latestItem == null) return false;
+
+    int? stepWatermark;
+    final rawSteps = latestItem['stepIndices'] ?? latestItem['step_indices'];
+    if (rawSteps is List) {
+      for (final rawIdx in rawSteps) {
+        final idx = switch (rawIdx) {
+          final num n when n.isFinite => n.toInt(),
+          final Object o => int.tryParse(o.toString()),
+          null => null,
+        };
+        if (idx != null && (stepWatermark == null || idx > stepWatermark)) {
+          stepWatermark = idx;
+        }
+      }
+    }
+
+    return observeTrajectoryModel(
+      cascadeId,
+      modelEnum: modelEnum,
+      alias: alias,
+      modelName: modelName,
+      label: customLabel,
+      preferCustom: customLabel != null && customLabel.isNotEmpty,
+      stepWatermark: stepWatermark,
+      updateRunningLabel: isRunning,
+    );
+  }
+
+  /// Resolves the display label of the model currently executing [cascadeId].
+  String? runningModelLabelFor(
+    String? cascadeId, {
+    Iterable<ChatStep>? steps,
+  }) {
+    if (cascadeId == null || cascadeId.isEmpty) return null;
+    final recorded = runningModelLabels[cascadeId]?.trim() ?? '';
+    if (recorded.isNotEmpty) return recorded;
+    if (steps != null) {
+      var lastUserIndex = -1;
+      ChatStep? currentTurnStep;
+      for (final s in steps) {
+        if (s.index < 0) continue;
+        if (s.kind == ChatStepKind.userInput) {
+          if (s.index > lastUserIndex) lastUserIndex = s.index;
+          continue;
+        }
+        if (s.modelLabel.trim().isNotEmpty &&
+            s.index > lastUserIndex &&
+            (currentTurnStep == null || s.index >= currentTurnStep.index)) {
+          currentTurnStep = s;
+        }
+      }
+      if (currentTurnStep != null) {
+        return currentTurnStep.modelLabel.trim();
+      }
+    }
+    final fallback = modelForConversation(cascadeId)?.label.trim() ?? '';
+    return fallback.isNotEmpty ? fallback : null;
+  }
+
+  void clearConversationModelState(String cascadeId) {
+    conversationModels.remove(cascadeId);
+    conversationModelHints.remove(cascadeId);
+    conversationModelPickSteps.remove(cascadeId);
+    conversationModelPickUserSteps.remove(cascadeId);
+    runningModelLabels.remove(cascadeId);
+    conversationOrchestratorExecutors.remove(cascadeId);
+    modelSelectorLocks.remove(cascadeId);
+    conversationModelModes.remove(cascadeId);
+    bestOfNEnabledConversations.remove(cascadeId);
+    bestOfNModelsByConversation.remove(cascadeId);
+  }
+
+  void clearAllConversationModelStates() {
+    conversationModels.clear();
+    conversationModelHints.clear();
+    conversationModelPickSteps.clear();
+    conversationModelPickUserSteps.clear();
+    runningModelLabels.clear();
+    conversationOrchestratorExecutors.clear();
+    modelSelectorLocks.clear();
+    conversationModelModes.clear();
+    bestOfNEnabledConversations.clear();
+    bestOfNModelsByConversation.clear();
+    splitModelOverride = null;
+  }
+
+  bool isBestOfNEnabledFor(String? cascadeId) =>
+      bestOfNEnabledConversations.contains((cascadeId ?? '').trim());
+
+  List<ModelOption> bestOfNModelsFor(String? cascadeId) {
+    final key = (cascadeId ?? '').trim();
+    final stored = bestOfNModelsByConversation[key];
+    if (stored == null || stored.isEmpty) return const [];
+    final scoped = _modelsForCascade(cascadeId);
+    return List<ModelOption>.unmodifiable([
+      for (final m in stored)
+        _resolveFreshModelOption(m, scopedModels: scoped) ?? m,
+    ]);
+  }
+
+  void setBestOfNEnabled(
+    String? cascadeId,
+    bool enabled,
+    List<ModelOption> availableModels,
+  ) {
+    final key = (cascadeId ?? '').trim();
+    if (!enabled) {
+      bestOfNEnabledConversations.remove(key);
+      return;
+    }
+    bestOfNEnabledConversations.add(key);
+    final existing = bestOfNModelsByConversation[key];
+    if (existing == null || existing.length < 2) {
+      final eligible = availableModels
+          .where((m) => !m.disabled)
+          .take(2)
+          .toList();
+      if (eligible.isNotEmpty) {
+        bestOfNModelsByConversation[key] = eligible;
+      }
+    }
+  }
+
+  void toggleBestOfNModel(String? cascadeId, ModelOption model) {
+    final key = (cascadeId ?? '').trim();
+    final current = List<ModelOption>.of(
+      bestOfNModelsByConversation[key] ?? const [],
+    );
+    final idx = current.indexWhere((m) => m.id == model.id);
+    if (idx >= 0) {
+      if (current.length > 1) {
+        current.removeAt(idx);
+      }
+    } else if (current.length < 4) {
+      current.add(model);
+    }
+    bestOfNModelsByConversation[key] = current;
+  }
+
+  void handleCustomModelUpdated(
+    ModelOption updated, {
+    String? oldLabel,
+  }) {
+    final oldId = oldLabel != null && oldLabel.trim().isNotEmpty
+        ? 'custom:${oldLabel.trim()}'
+        : updated.id;
+    for (final key in conversationModels.keys.toList()) {
+      final existing = conversationModels[key];
+      if (existing != null &&
+          (existing.id == oldId ||
+              existing.id == updated.id ||
+              (existing.isCustom && existing.label == oldLabel))) {
+        conversationModels[key] = updated;
+      }
+    }
+  }
+
+  void handleCustomModelRemoved(String label) {
+    final targetId = 'custom:${label.trim()}';
+    conversationModels.removeWhere(
+      (_, m) => m.id == targetId || (m.isCustom && m.label == label.trim()),
+    );
+  }
+
+  ModelOption? orchestratorExecutorFor(String? cascadeId) {
+    final key = (cascadeId ?? '').trim();
+    final stored = conversationOrchestratorExecutors[key];
+    if (stored == null) return null;
+    return _resolveFreshModelOption(
+      stored,
+      scopedModels: _modelsForCascade(cascadeId),
+    );
+  }
+
+  void setOrchestratorExecutor(String? cascadeId, ModelOption? executor) {
+    final key = (cascadeId ?? '').trim();
+    if (executor == null) {
+      conversationOrchestratorExecutors.remove(key);
+    } else {
+      conversationOrchestratorExecutors[key] = executor;
+    }
+  }
+
+  void promoteDraftOrchestratorExecutor(String cascadeId) {
+    if (cascadeId.isEmpty) return;
+    final draft = conversationOrchestratorExecutors.remove('');
+    if (draft != null &&
+        !conversationOrchestratorExecutors.containsKey(cascadeId)) {
+      conversationOrchestratorExecutors[cascadeId] = draft;
+    }
+    final draftMode = conversationModelModes.remove('');
+    if (draftMode != null && !conversationModelModes.containsKey(cascadeId)) {
+      conversationModelModes[cascadeId] = draftMode;
+    }
+  }
+
+  ({String reason, String? modelLabel})? modelSelectorLockFor(
+    String? cascadeId,
+  ) {
+    if (cascadeId != null && cascadeId.isNotEmpty) {
+      final specific = modelSelectorLocks[cascadeId];
+      if (specific != null) return specific;
+    }
+    return modelSelectorLocks[''];
+  }
+
+  void setModelSelectorLock(
+    String? cascadeId, {
+    required String reason,
+    String? modelLabel,
+  }) {
+    final key = (cascadeId ?? '').trim();
+    final trimmed = reason.trim();
+    if (trimmed.isEmpty) {
+      modelSelectorLocks.remove(key);
+    } else {
+      modelSelectorLocks[key] = (
+        reason: trimmed,
+        modelLabel: modelLabel?.trim().isNotEmpty == true
+            ? modelLabel!.trim()
+            : null,
+      );
+    }
+  }
+
+  void clearModelSelectorLock(String? cascadeId) {
+    modelSelectorLocks.remove((cascadeId ?? '').trim());
+  }
+
+  String? activeModelModeIdFor(
+    String? cascadeId,
+    List<ModelModeOption> modes,
+  ) {
+    if (modes.isEmpty) return null;
+    final key = (cascadeId ?? '').trim();
+    final selected = modelForConversation(cascadeId);
+    final explicit = conversationModelModes[key];
+    if (explicit != null) {
+      final matched = modes.where((m) => m.id == explicit).firstOrNull;
+      if (matched != null &&
+          (matched.defaultModelId.isEmpty ||
+              selected == null ||
+              selected.id == matched.defaultModelId ||
+              selected.modelEnum?.toString() == matched.defaultModelId)) {
+        return matched.id;
+      }
+    }
+    if (selected != null) {
+      for (final m in modes) {
+        if (m.defaultModelId.isNotEmpty &&
+            (selected.id == m.defaultModelId ||
+                selected.modelEnum?.toString() == m.defaultModelId ||
+                selected.label == m.defaultModelId)) {
+          return m.id;
+        }
+      }
+    }
+    return null;
+  }
 
   List<({String cascadeId, String title})> get sideQuestions =>
       List.unmodifiable(sideQuestionEntries);
@@ -423,14 +1387,112 @@ class ConversationState {
   (String?, ({String status, bool idle})) get splitSummaryState =>
       (listedSummary(splitCascadeId)?.title, stateFor(splitCascadeId));
 
-  int get activeBackgroundTaskCount =>
-      _readActiveConversationSummary()?.backgroundTaskCount ?? 0;
+  /// Currently running background tasks for the active conversation.
+  List<BackgroundTaskItem> get activeRunningBackgroundTasks {
+    if (activeHasLiveBackgroundTasksUpdate) {
+      return activeBackgroundTasksRaw
+          .where((t) => t.isRunning)
+          .toList(growable: false);
+    }
+    return [
+      for (final step in activeStepsByIndex.values)
+        if (step.kind == ChatStepKind.runCommand && step.isRunning)
+          BackgroundTaskItem.fromStep(step),
+    ];
+  }
+
+  /// Combined list of background tasks (running + recorded) for the active
+  /// conversation, deduplicated by id/stepIndex with running entries first.
+  List<BackgroundTaskItem> get activeBackgroundTasks {
+    final byId = <String, BackgroundTaskItem>{};
+    final stepKeys = <int, String>{};
+
+    void upsert(BackgroundTaskItem item, {required bool preferNew}) {
+      String? existingKey;
+      if (byId.containsKey(item.id)) {
+        existingKey = item.id;
+      } else if (item.stepIndex >= 0 && stepKeys.containsKey(item.stepIndex)) {
+        existingKey = stepKeys[item.stepIndex];
+      }
+      if (existingKey == null) {
+        byId[item.id] = item;
+        if (item.stepIndex >= 0) stepKeys[item.stepIndex] = item.id;
+        return;
+      }
+      final prev = byId[existingKey]!;
+      if (preferNew) {
+        byId[existingKey] = item.copyWith(
+          label: item.label.trim().isNotEmpty ? item.label : prev.label,
+          command: item.command.trim().isNotEmpty ? item.command : prev.command,
+          logUri: item.logUri.trim().isNotEmpty ? item.logUri : prev.logUri,
+          inlineOutput: item.inlineOutput.isNotEmpty
+              ? item.inlineOutput
+              : prev.inlineOutput,
+          stepIndex: item.stepIndex >= 0 ? item.stepIndex : prev.stepIndex,
+          toolName: item.toolName.isNotEmpty ? item.toolName : prev.toolName,
+          exitCode: item.exitCode ?? prev.exitCode,
+        );
+      } else {
+        byId[existingKey] = prev.copyWith(
+          label: prev.label.trim().isNotEmpty ? prev.label : item.label,
+          command: prev.command.trim().isNotEmpty ? prev.command : item.command,
+          logUri: prev.logUri.trim().isNotEmpty ? prev.logUri : item.logUri,
+          inlineOutput: prev.inlineOutput.isNotEmpty
+              ? prev.inlineOutput
+              : item.inlineOutput,
+          stepIndex: prev.stepIndex >= 0 ? prev.stepIndex : item.stepIndex,
+          toolName: prev.toolName.isNotEmpty ? prev.toolName : item.toolName,
+          exitCode: prev.exitCode ?? item.exitCode,
+        );
+      }
+    }
+
+    for (final t in activeBackgroundTasksRaw) {
+      upsert(t, preferNew: true);
+    }
+    for (final t in activeAccumulatedBackgroundTasks) {
+      upsert(t, preferNew: false);
+    }
+    for (final step in activeStepsByIndex.values) {
+      if (step.kind == ChatStepKind.runCommand ||
+          step.rawType.toUpperCase().contains('SCHEDULE')) {
+        upsert(BackgroundTaskItem.fromStep(step), preferNew: false);
+      }
+    }
+
+    final list = byId.values.toList();
+    list.sort((a, b) {
+      if (a.isRunning != b.isRunning) return a.isRunning ? -1 : 1;
+      if (a.stepIndex != b.stepIndex && a.stepIndex >= 0 && b.stepIndex >= 0) {
+        return b.stepIndex.compareTo(a.stepIndex);
+      }
+      return 0;
+    });
+    return List.unmodifiable(list);
+  }
+
+  void clearActiveBackgroundTasks() {
+    activeBackgroundTaskSlots = const [];
+    activeHasLiveBackgroundTasksUpdate = false;
+    activeAccumulatedBackgroundTaskSlots = const [];
+  }
+
+  int get activeBackgroundTaskCount {
+    if (activeHasLiveBackgroundTasksUpdate) {
+      return activeBackgroundTasksRaw.where((t) => t.isRunning).length;
+    }
+    return _readActiveConversationSummary()?.backgroundTaskCount ?? 0;
+  }
 
   bool get activeHasRunningSubagents =>
       _readActiveConversationSummary()?.hasRunningSubagents ?? false;
 
   bool get activeWaitingForInteraction =>
       _readActiveRunStatus().contains('WAITING');
+
+  bool get splitWaitingForInteraction =>
+      stateFor(splitCascadeId).status.toUpperCase().contains('WAITING') ||
+      splitStepsByIndex.values.any((s) => s.waitingForInteraction);
 
   bool isCloudConversation(String id) {
     if (sessionCloudConversations.containsKey(id)) return true;
@@ -1035,6 +2097,14 @@ class ConversationState {
     messageFeedback.clear();
     conversationRunStates.clear();
     inferredNotFullyIdleRunIds.clear();
+    userCancelledCascadeIds.clear();
+    lastNotifiedCompletionStepCount.clear();
+    notifiedWaitingStepKeys.clear();
+    initialSeededWaitingStepKeys.clear();
+    activeTrackedNotFullyIdleIds.clear();
+    seededSummaryStreamIds.clear();
+    runningModelLabels.clear();
+    clearActiveBackgroundTasks();
     activeExecutionStatus = '';
     activeOpenElsewhere = false;
     openElsewhereDismissed = false;

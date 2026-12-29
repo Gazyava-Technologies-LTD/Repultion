@@ -1,5 +1,26 @@
 import '../../l10n/messages.dart';
 
+String _resolvePlanBadge(
+  String planName, {
+  required bool isPro,
+  bool fallbackToPlanName = false,
+}) {
+  final lower = planName.toLowerCase();
+  if (lower.contains('ultra')) return 'ULTRA';
+  if (lower.contains('free') ||
+      lower.contains('standard') ||
+      lower.contains('starter')) {
+    return '';
+  }
+  if (lower.contains('pro')) return 'PRO';
+  if (lower.contains('plus')) return 'PLUS';
+  if (lower.contains('enterprise')) return 'ENT';
+  if (lower.contains('team')) return 'TEAM';
+  if (isPro) return 'PRO';
+  if (fallbackToPlanName && planName.isNotEmpty) return planName;
+  return '';
+}
+
 class AccountProfile {
   const AccountProfile({
     required this.id,
@@ -30,16 +51,8 @@ class AccountProfile {
     return id == 'default' ? translate(language, 'Default account') : id;
   }
 
-  String get planBadge {
-    final lower = planName.toLowerCase();
-    if (lower.contains('ultra')) return 'ULTRA';
-    if (lower.contains('free') || lower.contains('standard')) return '';
-    if (isPro || lower.contains('pro')) return 'PRO';
-    if (lower.contains('enterprise')) return 'ENT';
-    if (lower.contains('team')) return 'TEAM';
-    if (planName.isNotEmpty) return planName;
-    return '';
-  }
+  String get planBadge =>
+      _resolvePlanBadge(planName, isPro: isPro, fallbackToPlanName: true);
 
   AccountProfile copyWith({
     String? email,
@@ -131,15 +144,7 @@ class AuthStatus {
   final bool isPro;
   final String? failureSummary;
 
-  String get planBadge {
-    final lower = planName.toLowerCase();
-    if (lower.contains('ultra')) return 'ULTRA';
-    if (lower.contains('free') || lower.contains('standard')) return '';
-    if (isPro || lower.contains('pro')) return 'PRO';
-    if (lower.contains('enterprise')) return 'ENT';
-    if (lower.contains('team')) return 'TEAM';
-    return '';
-  }
+  String get planBadge => _resolvePlanBadge(planName, isPro: isPro);
 
   factory AuthStatus.fromAuthResult(
     Map<String, dynamic> raw, {

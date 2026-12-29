@@ -127,6 +127,8 @@ class _FakeShell with ShellNavigation {
   @override
   void openInspectorTab(InspectorTab tab) {}
   @override
+  void openBackgroundTask(String? taskId) {}
+  @override
   void openReviewForFile(String uri) {}
   @override
   void openCustomization(String dirOrId) {}
@@ -563,9 +565,10 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Show 3 more'));
+    await tester.tap(find.text('Show 13 more'));
     await tester.pumpAndSettle();
     expect(find.text('Chat 17'), findsOneWidget);
+    expect(find.text('Show less'), findsOneWidget);
 
     await tester.pumpWidget(
       _app(
@@ -576,7 +579,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Chat 17'), findsNothing);
-    expect(find.text('Show 3 more'), findsOneWidget);
+    expect(find.text('Show 13 more'), findsOneWidget);
   });
 
   testWidgets('R1-3-13: GeneralSettings command allowlist dialog merges against latest items', (
@@ -772,7 +775,25 @@ void main() {
 
     await tester.pumpWidget(buildSidebar([proj]));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Show 3 more'));
+    await tester.tap(find.text('Show 13 more'));
+    await tester.pumpAndSettle();
+    expect(find.text('Chat 17'), findsOneWidget);
+    expect(find.text('Show less'), findsOneWidget);
+
+    // Collapsing the project clears expanded state so re-expanding starts at 5.
+    await tester.tap(find.text('Alpha'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(buildSidebar([proj]));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Alpha'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(buildSidebar([proj]));
+    await tester.pumpAndSettle();
+    expect(find.text('Chat 17'), findsNothing);
+    expect(find.text('Show 13 more'), findsOneWidget);
+
+    // Expand again and confirm stale project removal also resets it.
+    await tester.tap(find.text('Show 13 more'));
     await tester.pumpAndSettle();
     expect(find.text('Chat 17'), findsOneWidget);
 
@@ -784,7 +805,7 @@ void main() {
     await tester.pumpWidget(buildSidebar([proj]));
     await tester.pumpAndSettle();
     expect(find.text('Chat 17'), findsNothing);
-    expect(find.text('Show 3 more'), findsOneWidget);
+    expect(find.text('Show 13 more'), findsOneWidget);
   });
 
   testWidgets('R1-3-14: BadgeChip constrains label to single line with ellipsis', (

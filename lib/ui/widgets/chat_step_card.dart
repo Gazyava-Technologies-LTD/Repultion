@@ -427,7 +427,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                                             top: 3,
                                           ),
                                           child: Tooltip(
-                                            message: 'Voice mode',
+                                            message: context.tr('Voice mode'),
                                             child: VoiceModeIcon(
                                               color: scheme.onSurfaceVariant,
                                               size: 16,
@@ -815,7 +815,9 @@ class _ChatStepCardState extends State<ChatStepCard> {
             _RelativeAgeLabel(timestamp: timestamp, style: captionStyle),
           if (turnTiming != null)
             Tooltip(
-              message: turnTiming.tooltipText,
+              message: turnTiming.tooltipTextFor(
+                Localizations.localeOf(context).languageCode,
+              ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -826,7 +828,9 @@ class _ChatStepCardState extends State<ChatStepCard> {
                   ),
                   const SizedBox(width: 3),
                   Text(
-                    turnTiming.label,
+                    turnTiming.labelFor(
+                      Localizations.localeOf(context).languageCode,
+                    ),
                     style: captionStyle?.copyWith(
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
@@ -838,9 +842,13 @@ class _ChatStepCardState extends State<ChatStepCard> {
             Text(step.modelLabel, style: captionStyle),
           if (usage != null && usage.hasData)
             Tooltip(
-              message: usage.tooltipText,
+              message: usage.tooltipTextFor(
+                Localizations.localeOf(context).languageCode,
+              ),
               child: Text(
-                usage.compactLabel,
+                usage.compactLabelFor(
+                  Localizations.localeOf(context).languageCode,
+                ),
                 style: captionStyle?.copyWith(
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
@@ -898,9 +906,9 @@ class _ChatStepCardState extends State<ChatStepCard> {
       builder: (dialogCtx) {
         final scheme = Theme.of(dialogCtx).colorScheme;
         final cacheWidth = boundedImageCachePxForDpr(
-          1920,
+          2560,
           MediaQuery.devicePixelRatioOf(dialogCtx),
-          maxPx: 2560,
+          maxPx: 4096,
         );
         return Dialog(
           backgroundColor: Colors.transparent,
@@ -952,6 +960,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                               ? Image.memory(
                                   bytes,
                                   fit: BoxFit.contain,
+                                  filterQuality: FilterQuality.medium,
                                   cacheWidth: cacheWidth,
                                   errorBuilder: (_, _, _) => const Icon(
                                     Icons.broken_image_outlined,
@@ -961,6 +970,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                               : Image.file(
                                   file!,
                                   fit: BoxFit.contain,
+                                  filterQuality: FilterQuality.medium,
                                   cacheWidth: cacheWidth,
                                   errorBuilder: (_, _, _) => const Icon(
                                     Icons.broken_image_outlined,
@@ -985,14 +995,18 @@ class _ChatStepCardState extends State<ChatStepCard> {
     PendingAttachment att, {
     double size = 120,
   }) {
+    final scheme = Theme.of(context).colorScheme;
     final bytes = att.base64Data.isNotEmpty
         ? decodeAttachmentBase64Cached(att)
         : null;
     final path = att.filePath;
-    final cacheHeight = boundedImageCachePxForDpr(
-      size,
-      MediaQuery.devicePixelRatioOf(context),
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final fileCachePx = boundedImageCachePxForDpr(
+      size * 2,
+      dpr,
+      maxPx: 512,
     );
+    final cache = bytes != null ? thumbnailCacheExtent(bytes, size, dpr) : null;
     const placeholder = Icon(Icons.broken_image_outlined);
     Widget? img;
     if (bytes != null) {
@@ -1000,8 +1014,10 @@ class _ChatStepCardState extends State<ChatStepCard> {
         bytes,
         width: size,
         height: size,
-        fit: BoxFit.cover,
-        cacheHeight: cacheHeight,
+        fit: BoxFit.contain,
+        filterQuality: FilterQuality.medium,
+        cacheWidth: cache?.cacheWidth,
+        cacheHeight: cache?.cacheHeight,
         gaplessPlayback: true,
         errorBuilder: (_, _, _) =>
             SizedBox.square(dimension: size, child: placeholder),
@@ -1014,8 +1030,11 @@ class _ChatStepCardState extends State<ChatStepCard> {
           file,
           width: size,
           height: size,
-          fit: BoxFit.cover,
-          cacheHeight: cacheHeight,
+          fit: BoxFit.contain,
+          filterQuality: FilterQuality.medium,
+          cacheWidth: fileCachePx != null && fileCachePx < 256
+              ? 256
+              : fileCachePx,
           gaplessPlayback: true,
           errorBuilder: (_, _, _) => placeholder,
         ),
@@ -1024,12 +1043,21 @@ class _ChatStepCardState extends State<ChatStepCard> {
     if (img == null) return const SizedBox.shrink();
     return Tooltip(
       message: context.tr('{0} (click to preview)', [att.name]),
-      child: ClipRRect(
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-        child: ChatImagePreview(
-          label: context.tr('Preview {0}', [att.name]),
-          onTap: () => _openImageLightbox(context, att, bytes),
-          image: img,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerLowest,
+          borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+          border: Border.all(
+            color: scheme.outlineVariant.withValues(alpha: 0.45),
+          ),
+        ),
+        child: ClipRRect(
+          borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+          child: ChatImagePreview(
+            label: context.tr('Preview {0}', [att.name]),
+            onTap: () => _openImageLightbox(context, att, bytes),
+            image: img,
+          ),
         ),
       ),
     );

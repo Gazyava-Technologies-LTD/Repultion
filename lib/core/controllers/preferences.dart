@@ -18,6 +18,8 @@ class ServerPreferences {
     required this._refreshCloudEnvironments,
     required this._refreshSlashCommands,
     required this._readSelectedModelOption,
+    this._hasRemoteModelOverride,
+    this._selectRemoteDefaultModel,
     this._clearDraftProject,
   });
 
@@ -32,6 +34,8 @@ class ServerPreferences {
   final Future<void> Function() _refreshCloudEnvironments;
   final Future<void> Function() _refreshSlashCommands;
   final ModelOption? Function() _readSelectedModelOption;
+  final bool Function()? _hasRemoteModelOverride;
+  final void Function(ModelOption)? _selectRemoteDefaultModel;
   final void Function()? _clearDraftProject;
 
   String _confirmedGlobalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
@@ -178,12 +182,42 @@ class ServerPreferences {
     }
   }
 
-  void selectModel(ModelOption option) {
-    final changed = _readSelectedModelOption()?.id != option.id;
+  void selectDefaultModel(ModelOption option) {
+    final prevGlobal = _session.settings.selectedModel;
+    final changed =
+        prevGlobal != option.id || _readSelectedModelOption()?.id != option.id;
     updateClientSettings(_session.settings.copyWith(selectedModel: option.id));
     if (changed && _session.serverStatus.isRunning) {
       unawaited(_refreshSlashCommands());
     }
+  }
+
+  void selectModel(ModelOption option) {
+    final activeId = _state.activeCascadeId;
+    if (activeId != null && activeId.isNotEmpty) {
+      final changed = _readSelectedModelOption()?.id != option.id;
+      _state.pickModelForConversation(activeId, option);
+      _notify({
+        ChangeSlice.mainConversation,
+        if (_state.splitCascadeId == activeId) ChangeSlice.splitConversation,
+      });
+      if (changed && _session.serverStatus.isRunning) {
+        unawaited(_refreshSlashCommands());
+      }
+      return;
+    }
+    if (activeId == null &&
+        _state.activeIsCloud &&
+        (_hasRemoteModelOverride?.call() ?? false)) {
+      final changed = _readSelectedModelOption()?.id != option.id;
+      _selectRemoteDefaultModel?.call(option);
+      _notify({ChangeSlice.mainConversation});
+      if (changed && _session.serverStatus.isRunning) {
+        unawaited(_refreshSlashCommands());
+      }
+      return;
+    }
+    selectDefaultModel(option);
   }
 
   Future<void> refreshCloudEnvironments() async {

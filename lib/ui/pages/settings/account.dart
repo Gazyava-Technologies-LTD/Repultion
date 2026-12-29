@@ -309,7 +309,7 @@ class AccountSettings extends StatelessWidget {
                               vertical: 1.5,
                             ),
                             decoration: BoxDecoration(
-                              color: acct.isPro
+                              color: acct.isPro || badge == 'PLUS'
                                   ? scheme.primaryContainer
                                   : scheme.surfaceContainerHighest,
                               borderRadius: BorderRadius.circular(5),
@@ -321,7 +321,7 @@ class AccountSettings extends StatelessWidget {
                               style: Theme.of(context).textTheme.labelSmall?.copyWith(
                                     fontSize: 10,
                                     fontWeight: FontWeight.w700,
-                                    color: acct.isPro
+                                    color: acct.isPro || badge == 'PLUS'
                                         ? scheme.onPrimaryContainer
                                         : scheme.onSurfaceVariant,
                                   ),

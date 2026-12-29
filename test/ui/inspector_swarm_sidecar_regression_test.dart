@@ -80,8 +80,11 @@ class _Controller extends HermeticTestController {
     String service = kLanguageServerService,
     Duration timeout = const Duration(seconds: 60),
   ]) async {
-    if (method == 'SendTerminalInput') {
-      sent.add((body['terminalId'] as String, body['input'] as String));
+    if (method == 'SendTerminalInput' && body['input'] is String) {
+      sent.add((
+        body['terminalId'] as String,
+        utf8.decode(base64Decode(body['input'] as String)),
+      ));
     }
     return method == 'ListTerminals'
         ? {

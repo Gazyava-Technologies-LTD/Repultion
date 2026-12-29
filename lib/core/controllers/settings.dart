@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 
 import '../agy_ffi.dart';
 import '../models.dart';
+import '../services/notifications.dart' show kHomeGreetingCount;
 import '../services/quota.dart';
 import '../session.dart';
 import '../update_checker.dart';
@@ -700,12 +701,16 @@ class SettingsController {
   }
 
   double? _inspectorWidth;
+  int _homeGreetingNext = 0;
+  List<CustomModelConfig> _customModels = const [];
   File? _uiPreferencesFile;
   String? _uiPreferencesTrustedRoot;
   Future<void>? _uiPreferencesWrite;
   int _uiPreferencesEpoch = 0;
 
   double? get inspectorWidth => _inspectorWidth;
+  int get homeGreetingNext => _homeGreetingNext;
+  List<CustomModelConfig> get customModels => _customModels;
 
   @visibleForTesting
   Future<void> flushUiPreferences() => _uiPreferencesWrite ?? Future.value();
@@ -788,6 +793,19 @@ class SettingsController {
     }
   }
 
+  static const int kMaxUiPreferencesBytes = 65536;
+  bool _uiPreferencesReadFailed = false;
+
+  static String _encodeUiPreferencesPayload({
+    required double? normalized,
+    required int homeGreetingNext,
+    required List<Map<String, dynamic>> customModelsJson,
+  }) => jsonEncode({
+    'inspectorWidth': ?normalized,
+    if (homeGreetingNext != 0) 'homeGreetingNext': homeGreetingNext,
+    if (customModelsJson.isNotEmpty) 'customModels': customModelsJson,
+  });
+
   void loadUiPreferences(String? dataDir, {String? homeDir}) {
     if (_session.disposed) return;
     final file = File(p.normalize(uiPreferencesFile(dataDir).absolute.path));
@@ -807,30 +825,77 @@ class SettingsController {
     _uiPreferencesFile = file;
     _uiPreferencesTrustedRoot = trustedRoot;
     double? parsed;
+    int parsedGreeting = 0;
+    var parsedCustomModels = const <CustomModelConfig>[];
+    var readFailed = false;
     try {
       _assertUiPrefsSafe(file, trustedRoot: trustedRoot);
       final fileType = FileSystemEntity.typeSync(file.path, followLinks: false);
-      if (fileType == FileSystemEntityType.file && file.lengthSync() <= 16384) {
-        final decoded = jsonDecode(file.readAsStringSync());
-        if (decoded is Map<String, dynamic>) {
-          final raw = decoded['inspectorWidth'];
-          if (raw is num && raw.isFinite && raw > 0) {
-            parsed = raw.toDouble();
+      if (fileType == FileSystemEntityType.file) {
+        if (file.lengthSync() > kMaxUiPreferencesBytes) {
+          readFailed = true;
+          _reportCaught(
+            'UI_PREFS',
+            FileSystemException(
+              'UI preferences file exceeds $kMaxUiPreferencesBytes byte limit',
+              file.path,
+            ),
+            StackTrace.current,
+            'WARN',
+          );
+        } else {
+          final decoded = jsonDecode(file.readAsStringSync());
+          if (decoded is Map<String, dynamic>) {
+            final raw = decoded['inspectorWidth'];
+            if (raw is num && raw.isFinite && raw > 0) {
+              parsed = raw.toDouble();
+            }
+            final rawGreeting = decoded['homeGreetingNext'];
+            if (rawGreeting is int && rawGreeting >= 0) {
+              parsedGreeting = rawGreeting % kHomeGreetingCount;
+            }
+            final rawCustom = decoded['customModels'];
+            if (rawCustom is List) {
+              parsedCustomModels = List<CustomModelConfig>.unmodifiable(
+                [
+                  for (final item in rawCustom)
+                    if (item is Map<String, dynamic>)
+                      CustomModelConfig.fromJson(item),
+                ].where((c) => c.label.isNotEmpty && c.modelName.isNotEmpty),
+              );
+            }
+          } else {
+            readFailed = true;
           }
         }
       }
     } catch (e, stack) {
       _reportCaught('UI_PREFS', e, stack, 'DEBUG');
+      readFailed = true;
       parsed = null;
+      parsedGreeting = 0;
+      parsedCustomModels = const [];
     }
-    if (_session.disposed || _inspectorWidth == parsed) return;
+    if (_session.disposed) return;
+    _uiPreferencesReadFailed = readFailed;
+    _homeGreetingNext = parsedGreeting;
+    final customChanged =
+        jsonEncode([for (final c in _customModels) c.toJson()]) !=
+        jsonEncode([for (final c in parsedCustomModels) c.toJson()]);
+    _customModels = parsedCustomModels;
+    if (_inspectorWidth == parsed && !customChanged) return;
     _inspectorWidth = parsed;
-    _notify({ChangeSlice.settings});
+    _notify({
+      ChangeSlice.settings,
+      if (customChanged) ChangeSlice.mainConversation,
+    });
   }
 
   static void _writeUiPreferencesSync(
     String filePath,
     double? normalized,
+    int homeGreetingNext,
+    List<Map<String, dynamic>> customModelsJson,
     String? trustedRoot,
   ) {
     final file = File(filePath);
@@ -849,8 +914,19 @@ class SettingsController {
           staged.path,
         );
       }
-      final payload = jsonEncode({'inspectorWidth': ?normalized});
-      staged.writeAsStringSync(payload, flush: true);
+      final payload = _encodeUiPreferencesPayload(
+        normalized: normalized,
+        homeGreetingNext: homeGreetingNext,
+        customModelsJson: customModelsJson,
+      );
+      final encodedBytes = utf8.encode(payload);
+      if (encodedBytes.length > kMaxUiPreferencesBytes) {
+        throw FileSystemException(
+          'UI preferences exceed $kMaxUiPreferencesBytes byte limit',
+          filePath,
+        );
+      }
+      staged.writeAsBytesSync(encodedBytes, flush: true);
       _assertUiPrefsSafe(file, trustedRoot: trustedRoot);
       staged.renameSync(file.path);
     } finally {
@@ -869,28 +945,39 @@ class SettingsController {
   static Future<void> _writeUiPreferences(
     String filePath,
     double? normalized,
+    int homeGreetingNext,
+    List<Map<String, dynamic>> customModelsJson,
     String? trustedRoot,
   ) => Isolate.run(
-    () => _writeUiPreferencesSync(filePath, normalized, trustedRoot),
+    () => _writeUiPreferencesSync(
+      filePath,
+      normalized,
+      homeGreetingNext,
+      customModelsJson,
+      trustedRoot,
+    ),
   );
 
-  void setInspectorWidth(double? width) {
-    if (_session.disposed) return;
-    final normalized =
-        width != null && width.isFinite && width > 0 ? width : null;
-    if (_inspectorWidth == normalized) return;
-    _inspectorWidth = normalized;
-    _notify({ChangeSlice.settings});
+  void _enqueueUiPreferencesWrite() {
     final file = _uiPreferencesFile;
-    if (file == null) return;
+    if (file == null || _session.disposed || _uiPreferencesReadFailed) return;
     final filePath = file.path;
     final trustedRoot = _uiPreferencesTrustedRoot;
     final epoch = _uiPreferencesEpoch;
+    final widthSnapshot = _inspectorWidth;
+    final greetingSnapshot = _homeGreetingNext;
+    final customSnapshot = [for (final c in _customModels) c.toJson()];
     final previous = _uiPreferencesWrite;
     Future<void> runWrite() async {
       if (_session.disposed || epoch != _uiPreferencesEpoch) return;
       try {
-        await _writeUiPreferences(filePath, normalized, trustedRoot);
+        await _writeUiPreferences(
+          filePath,
+          widthSnapshot,
+          greetingSnapshot,
+          customSnapshot,
+          trustedRoot,
+        );
       } catch (e, stack) {
         _reportCaught('UI_PREFS', e, stack, 'DEBUG');
       }
@@ -906,6 +993,212 @@ class SettingsController {
           }
         });
     _uiPreferencesWrite = current;
+  }
+
+  bool get uiPreferencesReadFailed => _uiPreferencesReadFailed;
+
+  @visibleForTesting
+  Future<void> Function(
+    String filePath,
+    double? normalized,
+    int homeGreetingNext,
+    List<Map<String, dynamic>> customModelsJson,
+    String? trustedRoot,
+  )?
+  debugWriteUiPreferences;
+
+  @visibleForTesting
+  void Function(File source, String backupPath)? debugBackupUiPreferences;
+
+  static String _pickUniqueBackupPath(String originalPath) {
+    final base = '$originalPath.bak';
+    if (FileSystemEntity.typeSync(base, followLinks: false) ==
+        FileSystemEntityType.notFound) {
+      return base;
+    }
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    for (var seq = 0; seq < 1000; seq++) {
+      final candidate = seq == 0 ? '$base.$stamp' : '$base.$stamp.$seq';
+      if (FileSystemEntity.typeSync(candidate, followLinks: false) ==
+          FileSystemEntityType.notFound) {
+        return candidate;
+      }
+    }
+    throw FileSystemException(
+      'Unable to allocate a unique backup path for ui_preferences.json',
+      originalPath,
+    );
+  }
+
+  /// Backs up a corrupted/oversized `ui_preferences.json` to a unique,
+  /// non-existing `.bak` file and atomically writes fresh preferences.
+  ///
+  /// Refuses to overwrite the original file or clear [uiPreferencesReadFailed]
+  /// unless BOTH the backup verification and atomic write succeed.
+  Future<bool> resetCorruptedUiPreferences() async {
+    if (_session.disposed) return false;
+    final file = _uiPreferencesFile;
+    if (file == null) return false;
+    final trustedRoot = _uiPreferencesTrustedRoot;
+    final epoch = _uiPreferencesEpoch;
+    try {
+      _assertUiPrefsSafe(file, trustedRoot: trustedRoot);
+      final sourceType = FileSystemEntity.typeSync(
+        file.path,
+        followLinks: false,
+      );
+      if (sourceType == FileSystemEntityType.file) {
+        final expectedBytes = file.lengthSync();
+        final backupPath = _pickUniqueBackupPath(file.path);
+        final backupHook = debugBackupUiPreferences;
+        if (backupHook != null) {
+          backupHook(file, backupPath);
+        } else {
+          file.copySync(backupPath);
+        }
+        final backupType = FileSystemEntity.typeSync(
+          backupPath,
+          followLinks: false,
+        );
+        if (backupType != FileSystemEntityType.file ||
+            File(backupPath).lengthSync() != expectedBytes) {
+          throw FileSystemException(
+            'Backup verification failed for ui_preferences.json',
+            backupPath,
+          );
+        }
+      } else if (sourceType != FileSystemEntityType.notFound) {
+        throw FileSystemException(
+          'Refusing to reset non-regular ui_preferences.json entry',
+          file.path,
+        );
+      }
+    } catch (e, stack) {
+      _reportCaught('UI_PREFS', e, stack, 'WARN');
+      _session.lastError =
+          'Failed to back up corrupted ui_preferences.json: $e';
+      _notify({ChangeSlice.server});
+      return false;
+    }
+
+    await flushUiPreferences();
+    if (_session.disposed || epoch != _uiPreferencesEpoch) return false;
+
+    try {
+      final writer = debugWriteUiPreferences ?? _writeUiPreferences;
+      await writer(file.path, null, 0, const [], trustedRoot);
+    } catch (e, stack) {
+      _reportCaught('UI_PREFS', e, stack, 'WARN');
+      if (!_session.disposed) {
+        _session.lastError = 'Failed to write reset ui_preferences.json: $e';
+        _notify({ChangeSlice.server});
+      }
+      return false;
+    }
+    if (_session.disposed || epoch != _uiPreferencesEpoch) return false;
+
+    _uiPreferencesReadFailed = false;
+    _inspectorWidth = null;
+    _homeGreetingNext = 0;
+    _customModels = const [];
+    _notify({
+      ChangeSlice.settings,
+      ChangeSlice.mainConversation,
+      ChangeSlice.server,
+    });
+    return true;
+  }
+
+  /// Returns the current empty-home greeting index and advances the stored
+  /// counter for the next empty draft / launch (Antigravity 2.0 `agy.homeGreeting.next`).
+  int consumeHomeGreetingIndex() {
+    final current = _homeGreetingNext % kHomeGreetingCount;
+    _homeGreetingNext = (current + 1) % kHomeGreetingCount;
+    _enqueueUiPreferencesWrite();
+    return current;
+  }
+
+  bool saveCustomModel(CustomModelConfig config, {String? oldLabel}) {
+    if (_session.disposed) return false;
+    if (_uiPreferencesReadFailed) {
+      _session.lastError =
+          'Cannot save custom models while ui_preferences.json is corrupted or exceeds ${kMaxUiPreferencesBytes ~/ 1024} KiB. Reset UI preferences to restore saving.';
+      _notify({ChangeSlice.server});
+      return false;
+    }
+    final label = config.label.trim();
+    final modelName = config.modelName.trim();
+    if (label.isEmpty || modelName.isEmpty) return false;
+    final prevKey = oldLabel?.trim();
+    final isEditing = prevKey != null && prevKey.isNotEmpty;
+    final collides = _customModels.any(
+      (existing) =>
+          existing.label == label && (!isEditing || existing.label != prevKey),
+    );
+    if (collides) {
+      _session.lastError = 'A custom model named "$label" already exists.';
+      _notify({});
+      return false;
+    }
+    final normalized = CustomModelConfig(
+      label: label,
+      modelName: modelName,
+      baseModelId: config.baseModelId.trim(),
+      thinkingLevel: config.thinkingLevel.trim(),
+    );
+    final next = <CustomModelConfig>[];
+    var replaced = false;
+    for (final existing in _customModels) {
+      if (isEditing && existing.label == prevKey) {
+        next.add(normalized);
+        replaced = true;
+      } else {
+        next.add(existing);
+      }
+    }
+    if (!replaced) next.add(normalized);
+    final payload = _encodeUiPreferencesPayload(
+      normalized: _inspectorWidth,
+      homeGreetingNext: _homeGreetingNext,
+      customModelsJson: [for (final c in next) c.toJson()],
+    );
+    if (utf8.encode(payload).length > kMaxUiPreferencesBytes) {
+      _session.lastError =
+          'Custom models exceed the ${kMaxUiPreferencesBytes ~/ 1024} KiB preferences limit.';
+      _notify({});
+      return false;
+    }
+    _customModels = List<CustomModelConfig>.unmodifiable(next);
+    _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
+    _enqueueUiPreferencesWrite();
+    return true;
+  }
+
+  void removeCustomModel(String label) {
+    if (_session.disposed) return;
+    if (_uiPreferencesReadFailed) {
+      _session.lastError =
+          'Cannot modify custom models while ui_preferences.json is corrupted or exceeds ${kMaxUiPreferencesBytes ~/ 1024} KiB. Reset UI preferences to restore saving.';
+      _notify({ChangeSlice.server});
+      return;
+    }
+    final trimmed = label.trim();
+    if (trimmed.isEmpty) return;
+    final next = _customModels.where((c) => c.label != trimmed).toList();
+    if (next.length == _customModels.length) return;
+    _customModels = List<CustomModelConfig>.unmodifiable(next);
+    _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
+    _enqueueUiPreferencesWrite();
+  }
+
+  void setInspectorWidth(double? width) {
+    if (_session.disposed) return;
+    final normalized =
+        width != null && width.isFinite && width > 0 ? width : null;
+    if (_inspectorWidth == normalized) return;
+    _inspectorWidth = normalized;
+    _notify({ChangeSlice.settings});
+    _enqueueUiPreferencesWrite();
   }
 
   void stopWatching() {

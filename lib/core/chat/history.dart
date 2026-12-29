@@ -6,6 +6,8 @@ import 'package:path/path.dart' as p;
 
 import '../agy_ffi.dart';
 import '../models.dart';
+import '../services/desktop.dart';
+import '../services/notifications.dart';
 import '../session.dart';
 import 'queue.dart';
 import 'state.dart';
@@ -19,6 +21,7 @@ class ConversationHistory {
     required this._reportCaught,
     required this._readActiveConversationSummary,
     required this._notify,
+    this._desktop,
   });
 
   final ServerSession _session;
@@ -28,8 +31,82 @@ class ConversationHistory {
   final ReportCaught _reportCaught;
   final ConversationSummary? Function() _readActiveConversationSummary;
   final NotifyChanges _notify;
+  final DesktopService? _desktop;
 
   ({int request, Set<String> deleted, Set<String> updated})? _activeRefresh;
+  static const int _maxConcurrentPrefetches = 2;
+  final Map<(int, String), Future<List<dynamic>?>> _inFlightPrefetches = {};
+
+  void clearPrefetches() => _inFlightPrefetches.clear();
+
+  /// Silently pre-warms a sidebar conversation on hover by fetching its steps
+  /// (and triggering `LoadTrajectory` on cold server-side trajectories) and
+  /// storing the parsed snapshot in the LRU cache. If the user clicks the
+  /// conversation while this fetch is in flight, [readTrajectoryHistory] joins
+  /// the same request instead of issuing a duplicate RPC.
+  Future<void> prefetchConversation(String cascadeId) async {
+    if (_session.disposed ||
+        _session.switchingProfile ||
+        !_session.serverStatus.isRunning ||
+        cascadeId.isEmpty) {
+      return;
+    }
+    final context = _session.serverContext;
+    if (_state.activeCascadeId == cascadeId ||
+        _state.splitCascadeId == cascadeId ||
+        _state.failedHistoryLoads.contains(cascadeId) ||
+        _state.conversationCache.hasValid(cascadeId, serverContext: context)) {
+      return;
+    }
+    final key = (context, cascadeId);
+    if (_inFlightPrefetches.containsKey(key) ||
+        _inFlightPrefetches.length >= _maxConcurrentPrefetches) {
+      return;
+    }
+    bool isStillValid() =>
+        !_session.disposed &&
+        !_session.switchingProfile &&
+        _session.serverStatus.isRunning &&
+        _session.serverContext == context;
+
+    Future<List<dynamic>?> run() async {
+      try {
+        final rawSteps = await _fetchTrajectorySteps(
+          cascadeId,
+          isCurrent: isStillValid,
+        );
+        if (!isStillValid() || rawSteps.isEmpty) return rawSteps;
+        // Skip caching if the user already opened this conversation while we
+        // were fetching (selectConversation will handle it directly).
+        if (_state.activeCascadeId != cascadeId) {
+          final parsed = <int, ChatStep>{};
+          for (var i = 0; i < rawSteps.length; i++) {
+            final item = rawSteps[i];
+            if (item is Map<String, dynamic>) {
+              parsed[i] = ChatStep.fromJson(i, item);
+            }
+          }
+          if (parsed.isNotEmpty) {
+            _state.conversationCache.putStepsOnly(
+              cascadeId,
+              serverContext: context,
+              steps: parsed,
+            );
+          }
+        }
+        return rawSteps;
+      } catch (e) {
+        _reportCaught('PREFETCH_CONVERSATION', e, null, 'DEBUG');
+        return null;
+      } finally {
+        _inFlightPrefetches.remove(key);
+      }
+    }
+
+    final future = run();
+    _inFlightPrefetches[key] = future;
+    await future;
+  }
 
   Future<void> refreshConversations() async {
     if (!_session.serverStatus.isRunning) return;
@@ -52,6 +129,43 @@ class ConversationHistory {
         'excludeSubtrajectories': true,
       });
       if (!current()) return;
+
+      // Launch the remaining independent discovery RPCs (disk search + local
+      // and cloud project listings) concurrently so slow cloud/disk calls
+      // overlap instead of stacking sequentially.
+      final searchFuture =
+          _rpc('SearchConversations', {'query': '', 'limit': 200}).then<
+            Map<String, dynamic>?
+          >(
+            (resp) => resp,
+            onError: (Object e) {
+              if (current()) _reportCaught('CLOUD_SUMMARIES', e, null, 'DEBUG');
+              return null;
+            },
+          );
+      final localProjectsFuture = _rpc('ListProjects').then<
+        Map<String, dynamic>?
+      >(
+        (resp) => resp,
+        onError: (Object e) {
+          if (current()) _reportCaught('PROJECTS', e);
+          return null;
+        },
+      );
+      final cloudProjectsFuture =
+          _rpc(
+            'ListProjects',
+            {'backend': 'BACKEND_TYPE_REMOTE_AICODE'},
+            kLanguageServerService,
+            const Duration(seconds: 8),
+          ).then<Map<String, dynamic>?>(
+            (resp) => resp,
+            onError: (Object e) {
+              if (current()) _reportCaught('CLOUD_PROJECTS', e, null, 'DEBUG');
+              return null;
+            },
+          );
+
       final summaries = resp['trajectorySummaries'];
       final hiddenIds = <String>{
         ..._state.hiddenConversationIds,
@@ -135,13 +249,15 @@ class ConversationHistory {
         });
       }
 
-      // Load full conversation index (all historical on-disk conversations + workspaceName).
-      try {
-        final searchResp = await _rpc('SearchConversations', {
-          'query': '',
-          'limit': 200,
-        });
-        if (!current()) return;
+      final (searchResp, localListResp, cloudListResp) = await (
+        searchFuture,
+        localProjectsFuture,
+        cloudProjectsFuture,
+      ).wait;
+      if (!current()) return;
+
+      // Merge full conversation index (historical on-disk chats + workspaceName).
+      if (searchResp != null) {
         final results = searchResp['results'] as List<dynamic>? ?? const [];
         for (final r in results.whereType<Map<String, dynamic>>()) {
           final item = ConversationSummary.fromSearchResult(r);
@@ -176,46 +292,28 @@ class ConversationHistory {
             );
           }
         }
-      } catch (e) {
-        _reportCaught('CLOUD_SUMMARIES', e, null, 'DEBUG');
       }
 
       // Also load projects from Antigravity 2.0 Hub (both local and Cloud)
       // and link conversations by project ID or exact workspace.
-      if (!current()) return;
       try {
         final localIds = <String>{};
         final cloudIds = <String>{};
-        var localListed = false;
-        var cloudListed = false;
-        try {
-          final listResp = await _rpc('ListProjects');
-          if (!current()) return;
+        final localListed = localListResp != null;
+        final cloudListed = cloudListResp != null;
+        if (localListResp != null) {
           for (final e
-              in (listResp['projectIds'] as List<dynamic>? ?? const [])) {
+              in (localListResp['projectIds'] as List<dynamic>? ?? const [])) {
             final s = e.toString();
             if (s.isNotEmpty) localIds.add(s);
           }
-          localListed = true;
-        } catch (e) {
-          _reportCaught('PROJECTS', e);
         }
-        try {
-          final cloudListResp = await _rpc(
-            'ListProjects',
-            {'backend': 'BACKEND_TYPE_REMOTE_AICODE'},
-            kLanguageServerService,
-            const Duration(seconds: 8),
-          );
-          if (!current()) return;
+        if (cloudListResp != null) {
           for (final e
               in (cloudListResp['projectIds'] as List<dynamic>? ?? const [])) {
             final s = e.toString();
             if (s.isNotEmpty) cloudIds.add(s);
           }
-          cloudListed = true;
-        } catch (e) {
-          _reportCaught('CLOUD_PROJECTS', e, null, 'DEBUG');
         }
 
         final ids = {...localIds, ...cloudIds}.toList();
@@ -498,26 +596,132 @@ class ConversationHistory {
     }
   }
 
-  Future<List<dynamic>> readTrajectoryHistory(
+  Future<List<dynamic>> _fetchTrajectorySteps(
     String cascadeId, {
     required bool Function() isCurrent,
   }) async {
     final params = {'cascadeId': cascadeId};
     var response = await _rpc('GetCascadeTrajectorySteps', params);
+    if (!isCurrent()) return const [];
     _state.recordTrajectoryId(cascadeId, extractTrajectoryId(response));
     var steps = response['steps'] as List<dynamic>? ?? const [];
     if (steps.isEmpty && isCurrent()) {
-      try {
-        await _rpc('LoadTrajectory', params);
-        if (!isCurrent()) return const [];
-        response = await _rpc('GetCascadeTrajectorySteps', params);
-        _state.recordTrajectoryId(cascadeId, extractTrajectoryId(response));
-        steps = response['steps'] as List<dynamic>? ?? const [];
-      } catch (e) {
-        _reportCaught('LOAD_TRAJECTORY', e);
-      }
+      await _rpc('LoadTrajectory', params);
+      if (!isCurrent()) return const [];
+      response = await _rpc('GetCascadeTrajectorySteps', params);
+      if (!isCurrent()) return const [];
+      _state.recordTrajectoryId(cascadeId, extractTrajectoryId(response));
+      steps = response['steps'] as List<dynamic>? ?? const [];
     }
     return steps;
+  }
+
+  Future<List<dynamic>> readTrajectoryHistory(
+    String cascadeId, {
+    required bool Function() isCurrent,
+    bool joinPrefetch = false,
+  }) async {
+    if (joinPrefetch) {
+      final inFlight = _inFlightPrefetches[(_session.serverContext, cascadeId)];
+      if (inFlight != null) {
+        final prefetched = await inFlight;
+        if (!isCurrent()) return const [];
+        if (prefetched != null) return prefetched;
+      }
+    }
+    return _fetchTrajectorySteps(cascadeId, isCurrent: isCurrent);
+  }
+
+  /// Reconciles server [rawSteps] into [steps] when [steps] was hydrated from
+  /// the LRU cache prior to awaiting [readTrajectoryHistory]. Only indices that
+  /// were not updated by live stream frames since [preLoad] are touched.
+  ({bool changed, bool observedTurn}) reconcileCachedTrajectoryHistory(
+    SplayTreeMap<int, ChatStep> steps,
+    List<dynamic> rawSteps, {
+    required String cascadeId,
+    required Map<int, ChatStep> preLoad,
+    required bool isCloud,
+    required bool allowPruneTrailing,
+  }) {
+    final split = identical(steps, _state.splitStepsByIndex);
+    assert(identical(steps, _state.activeStepsByIndex) || split);
+    final matchesPane =
+        cascadeId == (split ? _state.splitCascadeId : _state.activeCascadeId);
+    var changed = false;
+    for (var index = 0; index < rawSteps.length; index++) {
+      final item = rawSteps[index];
+      if (item is! Map<String, dynamic>) continue;
+      final existing = steps[index];
+      final prev = preLoad[index];
+      // Do not clobber a step that already received a fresher stream update.
+      if (!identical(existing, prev)) continue;
+      if (prev != null && jsonEquals(prev.raw, item)) continue;
+
+      final resolved = _state.resolveIncomingStep(
+        cascadeId,
+        index,
+        item,
+        existingStep: prev,
+      );
+      ChatStep step;
+      if (resolved == null) {
+        if (prev != null) continue;
+        final sanitized = Map<String, dynamic>.of(item)
+          ..remove('requestedInteraction')
+          ..remove('requested_interaction');
+        if ((sanitized['status']?.toString() ?? '')
+            .toUpperCase()
+            .contains('WAITING')) {
+          sanitized['status'] = '';
+        }
+        step = ChatStep.fromJson(index, sanitized, interactionResumed: true);
+      } else {
+        step = resolved;
+      }
+      if (isCloud && prev != null && isCloudStepRegression(prev, step)) {
+        continue;
+      }
+      if (step.kind == ChatStepKind.userInput) {
+        _queue.recordObservedUserStep(cascadeId, step);
+        if (matchesPane) {
+          step = _queue.confirmUserStep(step, split: split);
+        }
+      }
+      steps[index] = step;
+      changed = true;
+    }
+
+    if (allowPruneTrailing && !isCloud) {
+      final staleTrailing = [
+        for (final idx in steps.keys)
+          if (idx >= rawSteps.length &&
+              preLoad.containsKey(idx) &&
+              identical(steps[idx], preLoad[idx]))
+            idx,
+      ];
+      if (staleTrailing.isNotEmpty) {
+        final staleSet = staleTrailing.toSet();
+        for (final idx in staleTrailing) {
+          steps.remove(idx);
+        }
+        if (!split) {
+          _state.stepTokenUsage.removeWhere((idx, _) => staleSet.contains(idx));
+          _state.genCallUsage.removeWhere(
+            (_, rec) => staleSet.contains(rec.maxStep),
+          );
+        }
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      _state.invalidateSteps(split: split);
+    }
+    _queue.recordKnownSteps(cascadeId, steps);
+    return (
+      changed: changed,
+      observedTurn: _queue.hasObservedPendingTurn(cascadeId, steps.values),
+    );
   }
 
   bool mergeTrajectoryHistory(
@@ -709,6 +913,7 @@ class ConversationHistory {
       final removedIds = <String>{};
       var changed = false;
 
+      final isInitialSeed = _state.seededSummaryStreamIds.add(streamId);
       if (updates is Map<String, dynamic>) {
         updates.forEach((id, val) {
           if (val is Map<String, dynamic>) {
@@ -766,6 +971,96 @@ class ConversationHistory {
                 }
               }
             }
+            // Mirror Antigravity Cgb: notify background completion only on a
+            // true notFullyIdle/running -> fully idle transition (skipping
+            // initial stream seed, hidden/subagent/side-question items,
+            // cancellations, and conversations still running background tasks).
+            final isSideQuestion =
+                _state.sideQuestionEntries.any((e) => e.cascadeId == id) ||
+                _state.sideQuestionParentIds.containsKey(id);
+            final eligibleForCompletionNotify =
+                !parsed.isHiddenFromSidebar &&
+                !parsed.isSubagent &&
+                !isSideQuestion;
+            if (eligibleForCompletionNotify) {
+              final busyNow =
+                  parsed.notFullyIdle ||
+                  parsed.isRunning ||
+                  parsed.isWaitingForUser ||
+                  parsed.backgroundTaskCount > 0 ||
+                  parsed.hasRunningSubagents;
+              if (busyNow) {
+                final wasAlreadyTrackedBusy = _state
+                    .activeTrackedNotFullyIdleIds
+                    .contains(id);
+                _state.activeTrackedNotFullyIdleIds.add(id);
+                if (!wasAlreadyTrackedBusy &&
+                    parsed.isRunning &&
+                    !parsed.status.toUpperCase().contains('CANCEL')) {
+                  _state.userCancelledCascadeIds.remove(id);
+                }
+              } else if (_state.activeTrackedNotFullyIdleIds.remove(id) &&
+                  !isInitialSeed) {
+                final userCancelled = _state.userCancelledCascadeIds.contains(
+                  id,
+                );
+                final termUpper =
+                    parsed.latestExecutorTerminationReason.toUpperCase();
+                final cancelledByReason =
+                    termUpper.contains('USER_CANCELED') ||
+                    termUpper.contains('USER_CANCELLED');
+                final lastNotified =
+                    _state.lastNotifiedCompletionStepCount[id];
+                final isDuplicate =
+                    lastNotified != null && parsed.stepCount <= lastNotified;
+                if (!userCancelled && !cancelledByReason && !isDuplicate) {
+                  _state.lastNotifiedCompletionStepCount[id] = parsed.stepCount;
+                  final isActive = id == _state.activeCascadeId;
+                  final copy = formatAgentFinishedNotification(parsed.title);
+                  _desktop?.triggerNotification(
+                    isPermission: false,
+                    title: copy.title,
+                    titleArgs: copy.titleArgs,
+                    message: copy.body,
+                    messageArgs: copy.bodyArgs,
+                    isConversationInView: isActive,
+                  );
+                }
+              }
+              final rawWaiting = val['waitingSteps'];
+              if (rawWaiting is List && rawWaiting.isNotEmpty) {
+                final isActive = id == _state.activeCascadeId;
+                final isSplit = id == _state.splitCascadeId;
+                for (final entry in rawWaiting) {
+                  if (entry is! Map<String, dynamic>) continue;
+                  final stepIdx = (entry['stepIndex'] as num?)?.toInt() ?? 0;
+                  final stepRaw = entry['step'];
+                  final stepMap = stepRaw is Map<String, dynamic>
+                      ? stepRaw
+                      : entry;
+                  final dedupeKey = waitingStepNotificationKey(
+                    id,
+                    stepIdx,
+                    stepMap,
+                  );
+                  if (isInitialSeed) {
+                    _state.markInitialWaitingStep(dedupeKey);
+                    continue;
+                  }
+                  if (isActive || isSplit) continue;
+                  if (!_state.claimWaitingStepNotification(dedupeKey)) continue;
+                  final copy = formatWaitingStepNotification(stepMap);
+                  _desktop?.triggerNotification(
+                    isPermission: true,
+                    title: copy.title,
+                    titleArgs: copy.titleArgs,
+                    message: copy.body,
+                    messageArgs: copy.bodyArgs,
+                    isConversationInView: false,
+                  );
+                }
+              }
+            }
             if (parsed.parentConversationId.isNotEmpty) {
               _state.sideQuestionParentIds[id] = parsed.parentConversationId;
             }
@@ -800,6 +1095,7 @@ class ConversationHistory {
 
       for (final d in deletes) {
         final id = d.toString();
+        _state.conversationCache.remove(id);
         _state.trajectoryIdsByCascadeId.remove(id);
         _state.unresolvedTrajectoryIds.remove(id);
         _state.hiddenConversationIds.remove(id);

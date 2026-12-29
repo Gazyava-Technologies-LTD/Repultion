@@ -26,6 +26,18 @@ class ModelPickerButton extends StatefulWidget {
     this.refreshingQuota = false,
     this.emptyLabel = 'Loading models…',
     this.onEmptyTap,
+    this.modelModes = const [],
+    this.activeModelModeId,
+    this.onSelectModelMode,
+    this.lockReason,
+    this.lockedModelLabel,
+    this.orchestratorExecutor,
+    this.onSelectOrchestratorExecutor,
+    this.showBestOfNToggle = false,
+    this.bestOfNEnabled = false,
+    this.bestOfNModels = const [],
+    this.onToggleBestOfN,
+    this.onToggleBestOfNModel,
   });
 
   final List<ModelOption> models;
@@ -37,6 +49,18 @@ class ModelPickerButton extends StatefulWidget {
   final bool refreshingQuota;
   final String emptyLabel;
   final VoidCallback? onEmptyTap;
+  final List<ModelModeOption> modelModes;
+  final String? activeModelModeId;
+  final ValueChanged<ModelModeOption>? onSelectModelMode;
+  final String? lockReason;
+  final String? lockedModelLabel;
+  final ModelOption? orchestratorExecutor;
+  final ValueChanged<ModelOption?>? onSelectOrchestratorExecutor;
+  final bool showBestOfNToggle;
+  final bool bestOfNEnabled;
+  final List<ModelOption> bestOfNModels;
+  final ValueChanged<bool>? onToggleBestOfN;
+  final ValueChanged<ModelOption>? onToggleBestOfNModel;
 
   final bool compact;
 
@@ -106,7 +130,11 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
     }
   }
 
+  bool get _isLocked =>
+      widget.lockReason != null && widget.lockReason!.trim().isNotEmpty;
+
   void _togglePopover() {
+    if (_isLocked) return;
     if (widget.models.isEmpty && !_portalCtrl.isShowing) return;
     if (_portalCtrl.isShowing) {
       _closePopover();
@@ -141,8 +169,143 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final sel = widget.selected;
-    final family = sel?.familyName ?? context.tr(widget.emptyLabel);
-    final variant = sel?.variantLabel ?? '';
+    final locked = _isLocked;
+    final lockedLabel = widget.lockedModelLabel?.trim() ?? '';
+    final bestOfNActive = !locked && widget.bestOfNEnabled;
+    final family = bestOfNActive
+        ? context.tr('Best of N ({0})', [widget.bestOfNModels.length])
+        : (locked && lockedLabel.isNotEmpty
+              ? lockedLabel
+              : (sel?.familyName ?? context.tr(widget.emptyLabel)));
+    final variant = (bestOfNActive || (locked && lockedLabel.isNotEmpty))
+        ? ''
+        : (sel?.variantLabel ?? '');
+    final tooltipText = locked
+        ? widget.lockReason!.trim()
+        : (bestOfNActive
+              ? widget.bestOfNModels.map((m) => m.label).join(' · ')
+              : (sel?.label ?? family));
+
+    Widget trigger = Material(
+      color: _portalCtrl.isShowing
+          ? scheme.surfaceContainerHigh
+          : Colors.transparent,
+      borderRadius: BorderRadius.circular(8),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: locked
+            ? null
+            : ((widget.models.isEmpty && !_portalCtrl.isShowing)
+                  ? (widget.onEmptyTap ?? widget.onRefreshQuota)
+                  : _togglePopover),
+        child: widget.compact
+            ? Tooltip(
+                message: tooltipText,
+                child: SizedBox.square(
+                  dimension: 32,
+                  child: Center(
+                    child: locked
+                        ? Icon(
+                            Icons.lock_outline_rounded,
+                            size: 15,
+                            color: scheme.onSurfaceVariant,
+                          )
+                        : (sel == null
+                              ? Icon(
+                                  Icons.auto_awesome_rounded,
+                                  size: 16,
+                                  color: scheme.primary,
+                                )
+                              : ModelProviderGlyph(
+                                  familyName: sel.familyName,
+                                  provider: sel.provider,
+                                  size: 16,
+                                )),
+                  ),
+                ),
+              )
+            : Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (bestOfNActive) ...[
+                      Icon(
+                        Icons.compare_arrows_rounded,
+                        size: 16,
+                        color: scheme.primary,
+                      ),
+                      const SizedBox(width: 6),
+                    ] else if (sel != null) ...[
+                      ModelProviderGlyph(
+                        familyName: sel.familyName,
+                        provider: sel.provider,
+                        size: 16,
+                      ),
+                      const SizedBox(width: 7),
+                    ] else ...[
+                      Icon(
+                        Icons.auto_awesome_rounded,
+                        size: 15,
+                        color: scheme.primary,
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    Flexible(
+                      flex: 2,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 160),
+                        child: Text(
+                          family,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(
+                                fontWeight: FontWeight.w600,
+                                color: locked
+                                    ? scheme.onSurfaceVariant
+                                    : scheme.onSurface,
+                              ),
+                        ),
+                      ),
+                    ),
+                    if (variant.isNotEmpty) ...[
+                      const SizedBox(width: 5),
+                      Flexible(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 76),
+                          child: Text(
+                            variant,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelMedium
+                                ?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(width: 2),
+                    Icon(
+                      locked
+                          ? Icons.lock_outline_rounded
+                          : (_portalCtrl.isShowing
+                                ? Icons.keyboard_arrow_up_rounded
+                                : Icons.keyboard_arrow_down_rounded),
+                      size: locked ? 14 : 16,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ],
+                ),
+              ),
+      ),
+    );
+
+    if (locked && !widget.compact) {
+      trigger = Tooltip(message: tooltipText, child: trigger);
+    }
 
     return OverlayPortal.overlayChildLayoutBuilder(
       controller: _portalCtrl,
@@ -150,103 +313,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
         onDismiss: _closePopover,
         child: _buildOverlay(context, layoutInfo),
       ),
-      child: Material(
-        color: _portalCtrl.isShowing
-            ? scheme.surfaceContainerHigh
-            : Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: (widget.models.isEmpty && !_portalCtrl.isShowing)
-              ? (widget.onEmptyTap ?? widget.onRefreshQuota)
-              : _togglePopover,
-          child: widget.compact
-              ? Tooltip(
-                  message: sel?.label ?? family,
-                  child: SizedBox.square(
-                    dimension: 32,
-                    child: Center(
-                      child: sel == null
-                          ? Icon(
-                              Icons.auto_awesome_rounded,
-                              size: 16,
-                              color: scheme.primary,
-                            )
-                          : ModelProviderGlyph(
-                              familyName: sel.familyName,
-                              provider: sel.provider,
-                              size: 16,
-                            ),
-                    ),
-                  ),
-                )
-              : Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 8,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (sel != null) ...[
-                        ModelProviderGlyph(
-                          familyName: sel.familyName,
-                          provider: sel.provider,
-                          size: 16,
-                        ),
-                        const SizedBox(width: 7),
-                      ] else ...[
-                        Icon(
-                          Icons.auto_awesome_rounded,
-                          size: 15,
-                          color: scheme.primary,
-                        ),
-                        const SizedBox(width: 6),
-                      ],
-                      Flexible(
-                        flex: 2,
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 160),
-                          child: Text(
-                            family,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.labelMedium
-                                ?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                  color: scheme.onSurface,
-                                ),
-                          ),
-                        ),
-                      ),
-                      if (variant.isNotEmpty) ...[
-                        const SizedBox(width: 5),
-                        Flexible(
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 76),
-                            child: Text(
-                              variant,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.labelMedium
-                                  ?.copyWith(color: scheme.onSurfaceVariant),
-                            ),
-                          ),
-                        ),
-                      ],
-                      const SizedBox(width: 2),
-                      Icon(
-                        _portalCtrl.isShowing
-                            ? Icons.keyboard_arrow_up_rounded
-                            : Icons.keyboard_arrow_down_rounded,
-                        size: 16,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ],
-                  ),
-                ),
-        ),
-      ),
+      child: trigger,
     );
   }
 
@@ -452,7 +519,34 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if ((widget.showBestOfNToggle || widget.bestOfNEnabled) &&
+                      widget.onToggleBestOfN != null &&
+                      widget.models.where((m) => !m.disabled).length >= 2) ...[
+                    _buildBestOfNToggleRow(context),
+                    Divider(
+                      height: 10,
+                      color: scheme.outlineVariant.withValues(alpha: 0.4),
+                    ),
+                  ],
+                  if (!widget.bestOfNEnabled &&
+                      widget.modelModes.isNotEmpty &&
+                      widget.onSelectModelMode != null) ...[
+                    _buildModelModesBar(context),
+                    Divider(
+                      height: 10,
+                      color: scheme.outlineVariant.withValues(alpha: 0.4),
+                    ),
+                  ],
                   for (final group in groups) _buildFamilyRow(context, group),
+                  if (!widget.bestOfNEnabled &&
+                      widget.selected?.isOrchestrator == true &&
+                      widget.onSelectOrchestratorExecutor != null) ...[
+                    Divider(
+                      height: 12,
+                      color: scheme.outlineVariant.withValues(alpha: 0.4),
+                    ),
+                    _buildOrchestratorExecutorPicker(context),
+                  ],
                 ],
               ),
             );
@@ -513,16 +607,229 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
     );
   }
 
+  Widget _buildBestOfNToggleRow(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final enabled = widget.bestOfNEnabled;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 2, 4, 2),
+      child: Material(
+        color: enabled
+            ? scheme.secondaryContainer.withValues(alpha: 0.65)
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(8),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: const ValueKey('best_of_n_toggle'),
+          onTap: () => widget.onToggleBestOfN?.call(!enabled),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.compare_arrows_rounded,
+                  size: 15,
+                  color: enabled
+                      ? scheme.onSecondaryContainer
+                      : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Tooltip(
+                    message: context.tr('Compare responses from multiple models'),
+                    child: Text(
+                      enabled
+                          ? context.tr('Best of N ({0})', [
+                              widget.bestOfNModels.length,
+                            ])
+                          : context.tr('Best of N'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.labelMedium?.copyWith(
+                        color: enabled
+                            ? scheme.onSecondaryContainer
+                            : scheme.onSurface,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+                Icon(
+                  enabled
+                      ? Icons.check_circle_rounded
+                      : Icons.radio_button_unchecked_rounded,
+                  size: 16,
+                  color: enabled ? scheme.primary : scheme.onSurfaceVariant,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildModelModesBar(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Padding(
+      key: const ValueKey('model_modes_bar'),
+      padding: const EdgeInsets.fromLTRB(4, 2, 4, 4),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          for (final mode in widget.modelModes)
+            () {
+              final active = widget.activeModelModeId == mode.id;
+              final chip = Material(
+                color: active
+                    ? scheme.secondaryContainer
+                    : scheme.surfaceContainerHighest.withValues(alpha: 0.65),
+                shape: const StadiumBorder(),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  key: ValueKey('model_mode_${mode.id}'),
+                  onTap: () {
+                    widget.onSelectModelMode?.call(mode);
+                    _closePopover();
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    child: Text(
+                      mode.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.labelSmall?.copyWith(
+                        color: active
+                            ? scheme.onSecondaryContainer
+                            : scheme.onSurface,
+                        fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ),
+              );
+              return mode.description.isNotEmpty
+                  ? Tooltip(message: mode.description, child: chip)
+                  : chip;
+            }(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOrchestratorExecutorPicker(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final candidates = widget.models
+        .where((m) => !m.disabled && !m.isOrchestrator)
+        .toList();
+    if (candidates.isEmpty) return const SizedBox.shrink();
+    final current = widget.orchestratorExecutor;
+    return Padding(
+      key: const ValueKey('orchestrator_executor_section'),
+      padding: const EdgeInsets.fromLTRB(6, 2, 6, 4),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Tooltip(
+            message: context.tr('Executor model for plan & execute orchestration'),
+            child: Text(
+              context.tr('Executor model'),
+              style: textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            children: [
+              _executorChip(
+                context,
+                label: context.tr('Auto'),
+                selected: current == null,
+                onTap: () {
+                  widget.onSelectOrchestratorExecutor?.call(null);
+                  _closePopover();
+                },
+              ),
+              for (final candidate in candidates.take(6))
+                _executorChip(
+                  context,
+                  label: candidate.label,
+                  selected: current?.id == candidate.id,
+                  onTap: () {
+                    widget.onSelectOrchestratorExecutor?.call(candidate);
+                    _closePopover();
+                  },
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _executorChip(
+    BuildContext context, {
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: selected
+          ? scheme.secondaryContainer
+          : scheme.surfaceContainerHighest.withValues(alpha: 0.6),
+      shape: const StadiumBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: selected
+                  ? scheme.onSecondaryContainer
+                  : scheme.onSurfaceVariant,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildFamilyRow(BuildContext context, ModelFamilyGroup group) {
     final scheme = Theme.of(context).colorScheme;
-    final isSelectedFamily = widget.selected?.familyName == group.familyName;
+    final bestOfN = widget.bestOfNEnabled && widget.onToggleBestOfNModel != null;
+    final bestOfNIds = bestOfN
+        ? {for (final m in widget.bestOfNModels) m.id}
+        : const <String>{};
+    final isSelectedFamily = bestOfN
+        ? group.variants.any((v) => bestOfNIds.contains(v.id))
+        : widget.selected?.familyName == group.familyName;
     final isExpanded =
         _expandedFamily == group.familyName && group.variants.length > 1;
     final disabled =
         group.variants.length == 1 && group.variants.first.disabled;
-    final activeVariant = isSelectedFamily
-        ? widget.selected!
-        : group.defaultVariant;
+    final activeVariant = bestOfN
+        ? (group.variants
+                  .where((v) => bestOfNIds.contains(v.id))
+                  .firstOrNull ??
+              group.defaultVariant)
+        : (isSelectedFamily ? widget.selected! : group.defaultVariant);
 
     return MouseRegion(
       onEnter: (_) {
@@ -550,8 +857,12 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                       ? null
                       : () {
                           if (group.variants.length <= 1) {
-                            _closePopover();
-                            widget.onSelected(group.variants.first);
+                            if (bestOfN) {
+                              widget.onToggleBestOfNModel!(group.variants.first);
+                            } else {
+                              _closePopover();
+                              widget.onSelected(group.variants.first);
+                            }
                           } else {
                             setState(() {
                               _expandedFamily =
@@ -632,12 +943,18 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                               _effortPill(
                                 context,
                                 option: v,
-                                selected: widget.selected?.id == v.id,
+                                selected: bestOfN
+                                    ? bestOfNIds.contains(v.id)
+                                    : widget.selected?.id == v.id,
                                 onTap: v.disabled
                                     ? null
                                     : () {
-                                        _closePopover();
-                                        widget.onSelected(v);
+                                        if (bestOfN) {
+                                          widget.onToggleBestOfNModel!(v);
+                                        } else {
+                                          _closePopover();
+                                          widget.onSelected(v);
+                                        }
                                       },
                               ),
                           ],

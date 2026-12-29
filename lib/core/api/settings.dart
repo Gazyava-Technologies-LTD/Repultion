@@ -65,6 +65,13 @@ mixin SettingsApi {
   void setInspectorWidth(double? width) =>
       settingsController.setInspectorWidth(width);
 
+  int get homeGreetingNext => settingsController.homeGreetingNext;
+
+  int consumeHomeGreetingIndex() =>
+      settingsController.consumeHomeGreetingIndex();
+
+  List<CustomModelConfig> get customModels => settingsController.customModels;
+
   String? get cloudUnavailableReason =>
       serverPreferences.cloudUnavailableReason;
 
@@ -92,6 +99,9 @@ mixin SettingsApi {
 
   void selectModel(ModelOption option) => serverPreferences.selectModel(option);
 
+  void selectDefaultModel(ModelOption option) =>
+      serverPreferences.selectDefaultModel(option);
+
   Future<void> refreshCloudEnvironments() =>
       serverPreferences.refreshCloudEnvironments();
 
@@ -109,6 +119,22 @@ mixin SettingsApi {
 
   String? get installingBackendVersion =>
       backendUpdates.installingBackendVersion;
+
+  String? get deletingBackendVersion => backendUpdates.deletingBackendVersion;
+
+  bool get isDeletingBackend => backendUpdates.isDeletingBackend;
+
+  bool canDeleteBackendVersion(InstalledBackendVersion installed) =>
+      backendUpdates.canDeleteBackendVersion(installed);
+
+  List<InstalledBackendVersion> get deletableManagedBackends =>
+      backendUpdates.deletableManagedBackends;
+
+  Future<bool> deleteManagedBackendVersion(String version) =>
+      backendUpdates.deleteManagedBackendVersion(version);
+
+  Future<int> deleteUnusedManagedBackends() =>
+      backendUpdates.deleteUnusedManagedBackends();
 
   String get backendInstallStage => backendUpdates.backendInstallStage;
 

@@ -27,10 +27,8 @@ class FilePreviews {
   void clear() {}
 
   Future<void> _revealInFileManager(String fsPath) async {
-    final cmd = buildRevealInFileManagerCommand(fsPath, isDirectory: false);
-    if (cmd == null) return;
     try {
-      await startDetachedProcess(cmd.executable, cmd.arguments);
+      await revealPathInFileManager(fsPath, isDirectory: false);
     } catch (e) {
       reportCaughtError('REVEAL_FILE', e);
     }

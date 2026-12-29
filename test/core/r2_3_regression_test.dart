@@ -388,8 +388,8 @@ void main() {
       );
       expect(rootRelReveal, isNotNull);
       expect(
-        rootRelReveal!.arguments.single,
-        '/select,${p.windows.normalize(p.windows.absolute(r'\foo\bar.txt'))}',
+        rootRelReveal!.arguments,
+        ['/select,', p.windows.normalize(p.windows.absolute(r'\foo\bar.txt'))],
       );
     },
   );

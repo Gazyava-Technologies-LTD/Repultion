@@ -339,6 +339,18 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
   }
 
   @override
+  void openBackgroundTask(String? taskId) {
+    setState(() {
+      section = ShellSection.chat;
+      overviewOpen = false;
+      inspectorOpen = true;
+      inspectorTab = InspectorTab.backgroundTasks;
+      inspectorPreferredSplitId = widget.controller.splitCascadeId;
+      focusedBackgroundTaskId = taskId;
+    });
+  }
+
+  @override
   void openReviewForFile(String uri) {
     setState(() {
       section = ShellSection.chat;
@@ -1132,13 +1144,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
   Future<void> revealInFileManager(String fsPath) async {
     if (fsPath.isEmpty) return;
     try {
-      if (Platform.isWindows) {
-        await startDetachedProcess('explorer.exe', [fsPath]);
-      } else if (Platform.isMacOS) {
-        await startDetachedProcess('open', [fsPath]);
-      } else {
-        await startDetachedProcess('xdg-open', [fsPath]);
-      }
+      await revealPathInFileManager(fsPath, isDirectory: true);
     } catch (e) {
       reportCaughtError('REVEAL_FILE', e);
     }

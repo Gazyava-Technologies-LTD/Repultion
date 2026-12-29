@@ -24,6 +24,7 @@ import '../widgets/file_icon.dart';
 import '../widgets/plugin_chat_widgets.dart';
 import '../widgets/sidecar_panel.dart';
 import '../widgets/swarm_panel.dart';
+import 'inspector/background_tasks.dart';
 import 'inspector/diff_store.dart';
 import 'inspector/files.dart';
 import 'inspector/git.dart';
@@ -50,6 +51,7 @@ class InspectorPanel extends StatefulWidget {
     this.focusDiffUri,
     this.focusedSidecarId,
     this.focusedViewPath,
+    this.focusedBackgroundTaskId,
     this.focusedMcpApp,
     this.isExpandedWidth = false,
     this.onToggleExpandWidth,
@@ -57,6 +59,7 @@ class InspectorPanel extends StatefulWidget {
     this.onOpenPlugin,
     this.onOpenSideQuestion,
     this.onNewSideQuestion,
+    this.onOpenBackgroundTask,
     this.isTerminalVisible,
     this.debugComputeReviewDiff,
   });
@@ -68,6 +71,7 @@ class InspectorPanel extends StatefulWidget {
   final String? focusDiffUri;
   final String? focusedSidecarId;
   final String? focusedViewPath;
+  final String? focusedBackgroundTaskId;
   final FocusedMcpApp? focusedMcpApp;
   final bool isExpandedWidth;
   final VoidCallback? onToggleExpandWidth;
@@ -75,6 +79,7 @@ class InspectorPanel extends StatefulWidget {
   final ValueChanged<String>? onOpenPlugin;
   final ValueChanged<String>? onOpenSideQuestion;
   final VoidCallback? onNewSideQuestion;
+  final ValueChanged<String?>? onOpenBackgroundTask;
   final bool Function()? isTerminalVisible;
   @visibleForTesting
   final Future<ComputedDiff> Function(String, String)? debugComputeReviewDiff;
@@ -106,6 +111,9 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   @override
   void Function()? get onNewSideQuestion => widget.onNewSideQuestion;
   @override
+  void Function(String? taskId)? get onOpenBackgroundTask =>
+      widget.onOpenBackgroundTask;
+  @override
   bool Function()? get isTerminalVisible => widget.isTerminalVisible;
   @override
   AgyController get controller => widget.controller;
@@ -120,6 +128,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   bool _filenameSearching = false;
 
   (AgyController, int, String?, String?)? _fileSearchScope;
+  (AgyController, int, String?, String?, String?, String?)? _terminalScope;
 
   int _swarmSubTab = 0; // 0 = Account Cluster, 1 = Swarm Board
 
@@ -153,11 +162,10 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     super.initState();
     widget.controller.workspaceChanges.addListener(_onWorkspaceChanged);
     widget.controller.settingsChanges.addListener(_syncScopes);
-    widget.controller.conversationChanges.addListener(diffs.syncScope);
+    widget.controller.conversationChanges.addListener(_onConversationChanged);
     widget.controller.cacheEvictionSignal.addListener(_clearRenderCaches);
     _syncScopes();
     _syncOpenedFileIntoEditor(notify: false);
-    if (widget.activeTab == InspectorTab.terminal) _refreshTerminalTab();
     _focusRequestedDiff();
   }
 
@@ -167,15 +175,21 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     if (widget.controller != oldWidget.controller) {
       oldWidget.controller.workspaceChanges.removeListener(_onWorkspaceChanged);
       oldWidget.controller.settingsChanges.removeListener(_syncScopes);
-      oldWidget.controller.conversationChanges.removeListener(diffs.syncScope);
+      oldWidget.controller.conversationChanges.removeListener(
+        _onConversationChanged,
+      );
       oldWidget.controller.cacheEvictionSignal.removeListener(
         _clearRenderCaches,
       );
       widget.controller.workspaceChanges.addListener(_onWorkspaceChanged);
       widget.controller.settingsChanges.addListener(_syncScopes);
-      widget.controller.conversationChanges.addListener(diffs.syncScope);
+      widget.controller.conversationChanges.addListener(_onConversationChanged);
       widget.controller.cacheEvictionSignal.addListener(_clearRenderCaches);
     }
+    final tabChangedToTerminal =
+        widget.activeTab != oldWidget.activeTab &&
+        widget.activeTab == InspectorTab.terminal;
+    final prevTerminalScope = _terminalScope;
     _syncScopes();
     if (widget.controller != oldWidget.controller) {
       _lastSyncedFileUri = null;
@@ -191,7 +205,9 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       terminalViewRevision++;
       _fileViewRevision++;
       diffs.resetVisibleJobs();
-      if (widget.activeTab == InspectorTab.terminal) _refreshTerminalTab();
+      if (tabChangedToTerminal && prevTerminalScope == _terminalScope) {
+        _refreshTerminalTab();
+      }
     }
     if (widget.focusDiffUri != oldWidget.focusDiffUri ||
         widget.activeTab != oldWidget.activeTab) {
@@ -203,7 +219,9 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   void dispose() {
     widget.controller.workspaceChanges.removeListener(_onWorkspaceChanged);
     widget.controller.settingsChanges.removeListener(_syncScopes);
-    widget.controller.conversationChanges.removeListener(diffs.syncScope);
+    widget.controller.conversationChanges.removeListener(
+      _onConversationChanged,
+    );
     widget.controller.cacheEvictionSignal.removeListener(_clearRenderCaches);
     diffs.clear();
     editorCtrl.dispose();
@@ -213,6 +231,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     findCtrl.dispose();
     findFocusNode.dispose();
     replaceCtrl.dispose();
+    terminalSearchRequests.dispose();
     git.dispose();
     diffScrollCtrl.dispose();
     super.dispose();
@@ -232,6 +251,32 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     _syncOpenedFileIntoEditor();
   }
 
+  void _onConversationChanged() {
+    if (!mounted) return;
+    diffs.syncScope();
+    _syncTerminalScope();
+  }
+
+  (AgyController, int, String?, String?, String?, String?) _currentTerminalScope(
+    AgyController ctrl,
+  ) => (
+    ctrl,
+    ctrl.serverContext,
+    ctrl.activeRemoteId,
+    ctrl.activeCascadeId,
+    ctrl.activeConversationSummary?.projectId ?? ctrl.draftProject?.id,
+    ctrl.settings.activeWorkspaceUri,
+  );
+
+  void _syncTerminalScope() {
+    final next = _currentTerminalScope(widget.controller);
+    if (_terminalScope == next) return;
+    _terminalScope = next;
+    if (widget.activeTab == InspectorTab.terminal) {
+      _refreshTerminalTab();
+    }
+  }
+
   void _syncScopes() {
     final ctrl = widget.controller;
     git.syncScope(ctrl);
@@ -241,6 +286,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       resetWorkspaceSearch();
     }
     diffs.syncScope();
+    _syncTerminalScope();
   }
 
   void _clearRenderCaches() {
@@ -462,13 +508,8 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
         );
       }
     } else if (action == 'reveal') {
-      final cmd = buildRevealInFileManagerCommand(
-        fsPath,
-        isDirectory: entry.isDirectory,
-      );
-      if (cmd == null) return;
       try {
-        await startDetachedProcess(cmd.executable, cmd.arguments);
+        await revealPathInFileManager(fsPath, isDirectory: entry.isDirectory);
       } catch (e) {
         reportCaughtError('REVEAL_FILE', e);
       }
@@ -583,6 +624,10 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
                     this,
                     terminalViewRevision,
                   ),
+                  InspectorTab.backgroundTasks => InspectorBackgroundTasksTab(
+                    controller: ctrl,
+                    focusedTaskId: widget.focusedBackgroundTaskId,
+                  ),
                   InspectorTab.sidecars => NativeSidecarsPanel(
                     controller: ctrl,
                     focusedSidecarId: widget.focusedSidecarId,
@@ -684,6 +729,10 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       InspectorTab.diffs => (Icons.difference_outlined, context.tr('Review')),
       InspectorTab.git => (Icons.commit_rounded, 'Git'),
       InspectorTab.terminal => (Icons.terminal_rounded, context.tr('Terminal')),
+      InspectorTab.backgroundTasks => (
+        Icons.terminal_rounded,
+        context.tr('Background Task Output'),
+      ),
       InspectorTab.sidecars => (Icons.devices_other_rounded, context.tr('Sidecars')),
     };
 
@@ -1235,6 +1284,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     final fsPath = fileUriToPath(uri);
     final wsUri = ctrl.settings.activeWorkspaceUri;
     var rel = Platform.isWindows ? fsPath.replaceAll('\\', '/') : fsPath;
+    var insideWorkspace = false;
     if (wsUri != null && wsUri.isNotEmpty) {
       final wsPath = fileUriToPath(wsUri);
       final normalizedWorkspace = Platform.isWindows
@@ -1245,11 +1295,27 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
           : '$normalizedWorkspace/';
       if (reviewPathKey(rel).startsWith(reviewPathKey(prefix))) {
         rel = rel.substring(prefix.length);
+        insideWorkspace = true;
+      }
+    }
+    if (!insideWorkspace) {
+      final home =
+          Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
+      if (home != null && home.isNotEmpty) {
+        final normHome = Platform.isWindows ? home.replaceAll('\\', '/') : home;
+        final homePrefix = normHome.endsWith('/') ? normHome : '$normHome/';
+        if (reviewPathKey(rel).startsWith(reviewPathKey(homePrefix))) {
+          rel = '~/${rel.substring(homePrefix.length)}';
+        }
       }
     }
     final parts = rel.split('/').where((s) => s.isNotEmpty).toList();
     if (parts.length <= 1) return '';
-    return parts.sublist(0, parts.length - 1).join('/');
+    final dirParts = parts.sublist(0, parts.length - 1);
+    if (!insideWorkspace && dirParts.length > 3) {
+      return '${dirParts.first}/…/${dirParts.sublist(dirParts.length - 2).join('/')}';
+    }
+    return dirParts.join('/');
   }
 
   @override

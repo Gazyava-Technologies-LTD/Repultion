@@ -1,5 +1,6 @@
 import 'dart:collection' show LinkedHashMap;
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 // ignore: depend_on_referenced_packages
@@ -220,6 +221,174 @@ int? boundedImageCachePxForDpr(
     return null;
   }
   return (logicalPx * devicePixelRatio).clamp(1.0, maxPx.toDouble()).ceil();
+}
+
+/// Parses pixel dimensions from PNG, JPEG, GIF, BMP, or WebP headers without
+/// decoding the full image bitmap. Returns `null` for unsupported or malformed
+/// payloads.
+({int width, int height})? readImageDimensions(Uint8List bytes) {
+  final len = bytes.length;
+  if (len < 10) return null;
+
+  // PNG: 8-byte signature + IHDR chunk (width at 16, height at 20, BE u32).
+  if (len >= 24 &&
+      bytes[0] == 0x89 &&
+      bytes[1] == 0x50 &&
+      bytes[2] == 0x4E &&
+      bytes[3] == 0x47 &&
+      bytes[4] == 0x0D &&
+      bytes[5] == 0x0A &&
+      bytes[6] == 0x1A &&
+      bytes[7] == 0x0A &&
+      bytes[12] == 0x49 &&
+      bytes[13] == 0x48 &&
+      bytes[14] == 0x44 &&
+      bytes[15] == 0x52) {
+    final bd = ByteData.sublistView(bytes, 16, 24);
+    final w = bd.getUint32(0, Endian.big);
+    final h = bd.getUint32(4, Endian.big);
+    if (w > 0 && h > 0) return (width: w, height: h);
+    return null;
+  }
+
+  // GIF: GIF87a / GIF89a (width at 6, height at 8, LE u16).
+  if (len >= 10 &&
+      bytes[0] == 0x47 &&
+      bytes[1] == 0x49 &&
+      bytes[2] == 0x46 &&
+      bytes[3] == 0x38 &&
+      (bytes[4] == 0x37 || bytes[4] == 0x39) &&
+      bytes[5] == 0x61) {
+    final bd = ByteData.sublistView(bytes, 6, 10);
+    final w = bd.getUint16(0, Endian.little);
+    final h = bd.getUint16(2, Endian.little);
+    if (w > 0 && h > 0) return (width: w, height: h);
+    return null;
+  }
+
+  // BMP: 'BM' header (width at 18, height at 22, LE i32; negative height = top-down).
+  if (len >= 26 && bytes[0] == 0x42 && bytes[1] == 0x4D) {
+    final bd = ByteData.sublistView(bytes, 18, 26);
+    final w = bd.getInt32(0, Endian.little).abs();
+    final h = bd.getInt32(4, Endian.little).abs();
+    if (w > 0 && h > 0) return (width: w, height: h);
+    return null;
+  }
+
+  // WebP: RIFF....WEBP (VP8X / VP8L / VP8 ).
+  if (len >= 25 &&
+      bytes[0] == 0x52 &&
+      bytes[1] == 0x49 &&
+      bytes[2] == 0x46 &&
+      bytes[3] == 0x46 &&
+      bytes[8] == 0x57 &&
+      bytes[9] == 0x45 &&
+      bytes[10] == 0x42 &&
+      bytes[11] == 0x50) {
+    final c0 = bytes[12];
+    final c1 = bytes[13];
+    final c2 = bytes[14];
+    final c3 = bytes[15];
+    if (len >= 30 && c0 == 0x56 && c1 == 0x50 && c2 == 0x38 && c3 == 0x58) {
+      // VP8X: 24-bit LE (w-1) at 24..27, (h-1) at 27..30.
+      final w = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+      final h = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+      if (w > 0 && h > 0) return (width: w, height: h);
+      return null;
+    }
+    if (c0 == 0x56 && c1 == 0x50 && c2 == 0x38 && c3 == 0x4C) {
+      // VP8L: signature 0x2F at 20, packed 14-bit w-1 & h-1 at 21..25.
+      if (bytes[20] != 0x2F) return null;
+      final bits = ByteData.sublistView(bytes, 21, 25).getUint32(0, Endian.little);
+      final w = 1 + (bits & 0x3FFF);
+      final h = 1 + ((bits >> 14) & 0x3FFF);
+      if (w > 0 && h > 0) return (width: w, height: h);
+      return null;
+    }
+    if (len >= 30 && c0 == 0x56 && c1 == 0x50 && c2 == 0x38 && c3 == 0x20) {
+      // VP8 : frame tag + start code 9D 01 2A at 23..26, LE u16 dimensions at 26..30.
+      if (bytes[23] == 0x9D && bytes[24] == 0x01 && bytes[25] == 0x2A) {
+        final bd = ByteData.sublistView(bytes, 26, 30);
+        final w = bd.getUint16(0, Endian.little) & 0x3FFF;
+        final h = bd.getUint16(2, Endian.little) & 0x3FFF;
+        if (w > 0 && h > 0) return (width: w, height: h);
+      }
+      return null;
+    }
+  }
+
+  // JPEG: SOI (FF D8), scan segments until SOF marker.
+  if (len >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8) {
+    var i = 2;
+    while (i + 1 < len) {
+      if (bytes[i] != 0xFF) {
+        i++;
+        continue;
+      }
+      while (i < len && bytes[i] == 0xFF) {
+        i++;
+      }
+      if (i >= len) return null;
+      final marker = bytes[i++];
+      if (marker == 0xD9 || marker == 0xDA || marker == 0x00) return null;
+      if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;
+      if (i + 2 > len) return null;
+      final segLen = (bytes[i] << 8) | bytes[i + 1];
+      if (segLen < 2 || i + segLen > len) return null;
+      final isSof =
+          (marker >= 0xC0 && marker <= 0xC3) ||
+          (marker >= 0xC5 && marker <= 0xC7) ||
+          (marker >= 0xC9 && marker <= 0xCB) ||
+          (marker >= 0xCD && marker <= 0xCF);
+      if (isSof) {
+        if (segLen < 7) return null;
+        final h = (bytes[i + 3] << 8) | bytes[i + 4];
+        final w = (bytes[i + 5] << 8) | bytes[i + 6];
+        if (w > 0 && h > 0) return (width: w, height: h);
+        return null;
+      }
+      i += segLen;
+    }
+  }
+
+  return null;
+}
+
+/// Computes crisp, aspect-ratio-safe `cacheWidth` / `cacheHeight` hints for a
+/// thumbnail so wide screenshots and tall portraits are never decoded at ~16–48px.
+({int? cacheWidth, int? cacheHeight}) thumbnailCacheExtent(
+  Uint8List bytes,
+  double logicalSize,
+  double devicePixelRatio, {
+  int minPx = 256,
+  int maxShortSidePx = 512,
+  int maxLongSidePx = 1600,
+}) {
+  final safeDpr = devicePixelRatio.isFinite && devicePixelRatio > 0
+      ? devicePixelRatio
+      : 1.0;
+  final safeSize = logicalSize.isFinite && logicalSize > 0 ? logicalSize : 64.0;
+  final targetShort = (safeSize * safeDpr * 2)
+      .clamp(minPx.toDouble(), maxShortSidePx.toDouble())
+      .ceil();
+  final dims = readImageDimensions(bytes);
+  if (dims == null || dims.width <= 0 || dims.height <= 0) {
+    return (cacheWidth: targetShort, cacheHeight: null);
+  }
+  if (dims.width <= dims.height) {
+    final desiredW = math.min(dims.width, targetShort);
+    final scaledH = desiredW * dims.height / dims.width;
+    if (scaledH > maxLongSidePx) {
+      return (cacheWidth: null, cacheHeight: maxLongSidePx);
+    }
+    return (cacheWidth: desiredW, cacheHeight: null);
+  }
+  final desiredH = math.min(dims.height, targetShort);
+  final scaledW = desiredH * dims.width / dims.height;
+  if (scaledW > maxLongSidePx) {
+    return (cacheWidth: maxLongSidePx, cacheHeight: null);
+  }
+  return (cacheWidth: null, cacheHeight: desiredH);
 }
 
 /// Decodes a base64 image payload with a bounded LRU cache so Flutter builds

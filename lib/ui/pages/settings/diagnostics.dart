@@ -203,6 +203,26 @@ String redactSupportLogLine(String input) {
   return _redactSupportLogEmails(redacted);
 }
 
+final RegExp _languageServerVersionLogPattern = RegExp(
+  r'Language server version:\s*v?(\d+(?:\.\d+)+(?:-[A-Za-z0-9._-]+)?)',
+  caseSensitive: false,
+);
+
+/// Extracts the most recently logged `Language server version:` reported by
+/// the running `language_server` process, if present.
+@visibleForTesting
+String? extractRunningLanguageServerVersion(Iterable<String> logs) {
+  String? found;
+  for (final line in logs) {
+    final m = _languageServerVersionLogPattern.firstMatch(line);
+    if (m != null) {
+      final v = m.group(1)?.trim();
+      if (v != null && v.isNotEmpty) found = v;
+    }
+  }
+  return found;
+}
+
 String _buildSupportDiagnostics({
   required String timestamp,
   required String osInfo,
@@ -214,12 +234,22 @@ String _buildSupportDiagnostics({
   required int mcpServersCount,
   required List<String> logs,
 }) {
+  final runningVersion = extractRunningLanguageServerVersion(logs);
+  final effectiveBackendVersion = backendVersion.trim().isNotEmpty
+      ? backendVersion.trim()
+      : (runningVersion ?? '');
   final buf = StringBuffer()
     ..writeln('=== Repultion Support Diagnostics (Redacted) ===')
     ..writeln('Timestamp: $timestamp')
     ..writeln('OS: $osInfo')
     ..writeln('Server state: $serverState')
-    ..writeln('Backend version: $backendVersion')
+    ..writeln('Backend version: $effectiveBackendVersion');
+  if (runningVersion != null &&
+      runningVersion.isNotEmpty &&
+      runningVersion != effectiveBackendVersion) {
+    buf.writeln('Language server version: $runningVersion');
+  }
+  buf
     ..writeln('Execution mode: $executionMode')
     ..writeln('Models loaded: $modelsCount')
     ..writeln('Conversations: $conversationsCount')

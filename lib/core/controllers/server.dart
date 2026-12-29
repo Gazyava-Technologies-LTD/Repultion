@@ -171,6 +171,21 @@ class ServerController {
     _session.lastError = null;
     final slices = {ChangeSlice.server};
     final active = _readActiveAccount();
+    final effectiveBinary =
+        binaryPath ??
+        _session.settings.languageServerPath ??
+        _session.discoveredBinaryPath;
+    if (!_updates.acquireLeaseForBinaryPath(
+      effectiveBinary,
+      pinUntilShutdown: true,
+    )) {
+      _updates.switchingBackendPath = null;
+      if (profileSwitchRequest == _account.profileSwitchRequest) {
+        _session.switchingProfile = false;
+      }
+      _notify(slices);
+      return;
+    }
     try {
       _backend.startServerAsync(
         binaryPath: binaryPath ?? _session.settings.languageServerPath,

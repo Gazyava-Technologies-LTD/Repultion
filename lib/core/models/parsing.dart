@@ -14,14 +14,16 @@ DateTime? parseTimestamp(Object? value) {
   return null;
 }
 
+final _barePercentPattern = RegExp(r'%(?![0-9A-Fa-f]{2})');
+final _pathSepPattern = RegExp(r'[/\\]');
+final _deviceStemSepPattern = RegExp(r'[.:]');
+final _windowsDrivePathPattern = RegExp(r'^/[a-zA-Z]:(?:$|/)');
+
 /// Decodes percent-encoded URI segments while preserving literal `%` sequences
 /// (e.g. `/tmp/100%done/a.dart`) and falling back to [raw] on invalid input.
 String safeDecodeUri(String raw) {
   if (!raw.contains('%')) return raw;
-  final escaped = raw.replaceAllMapped(
-    RegExp(r'%(?![0-9A-Fa-f]{2})'),
-    (_) => '%25',
-  );
+  final escaped = raw.replaceAllMapped(_barePercentPattern, (_) => '%25');
   try {
     return Uri.decodeFull(escaped);
   } catch (_) {
@@ -62,9 +64,9 @@ bool _hasUnsafePath(String path) =>
     _hasNetworkPathPrefix(path) || path.contains('\u0000');
 
 bool _isWindowsDevicePath(String path) {
-  for (final segment in path.split(RegExp(r'[/\\]'))) {
+  for (final segment in path.split(_pathSepPattern)) {
     if (segment.isEmpty) continue;
-    final stem = segment.split(RegExp(r'[.:]')).first.trimRight();
+    final stem = segment.split(_deviceStemSepPattern).first.trimRight();
     if (_windowsDeviceName.hasMatch(stem)) {
       return true;
     }
@@ -93,7 +95,7 @@ bool isPosixFileUri(String uri) {
   }
   final decodedPath = safeDecodeUri(parsed.path);
   return decodedPath.startsWith('/') &&
-      !RegExp(r'^/[a-zA-Z]:(?:$|/)').hasMatch(decodedPath);
+      !_windowsDrivePathPattern.hasMatch(decodedPath);
 }
 
 /// Returns an empty string when the URI cannot be used as a local file path.
