@@ -1728,6 +1728,7 @@ const russian = <String, String>{
   'Updating…': 'Обновление…',
   'Usage': 'Использование',
   'Usage & Quotas': 'Использование и квоты',
+  'Upload to Agent': 'Загрузить агенту',
   'Use /swarm in chat to coordinate multiple worker agents on a shared message board.':
       'Используйте /swarm в чате для координации нескольких агентов на общей доске.',
   'Use AI Credits': 'Использовать AI Credits',

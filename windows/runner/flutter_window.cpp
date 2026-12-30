@@ -75,7 +75,131 @@ void CopyTruncatedWide(wchar_t (&dest)[N], const std::wstring& src) {
   dest[len] = L'\0';
 }
 
+std::vector<std::string> ExtractPathsFromHDrop(HDROP hdrop) {
+  std::vector<std::string> paths;
+  if (hdrop == nullptr) return paths;
+  const UINT count = DragQueryFileW(hdrop, 0xFFFFFFFF, nullptr, 0);
+  paths.reserve(count);
+  for (UINT i = 0; i < count; ++i) {
+    const UINT len = DragQueryFileW(hdrop, i, nullptr, 0);
+    if (len > 0) {
+      std::wstring buf(len + 1, L'\0');
+      DragQueryFileW(hdrop, i, buf.data(), len + 1);
+      buf.resize(len);
+      std::string utf8 = WideToUtf8(buf);
+      if (!utf8.empty()) {
+        paths.push_back(std::move(utf8));
+      }
+    }
+  }
+  return paths;
+}
+
 }  // namespace
+
+class FileDropTarget final : public IDropTarget {
+ public:
+  FileDropTarget(FlutterWindow* window, std::shared_ptr<bool> alive)
+      : window_(window), alive_(std::move(alive)) {}
+
+  // IUnknown:
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid,
+                                           void** ppv_object) override {
+    if (ppv_object == nullptr) return E_POINTER;
+    if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IDropTarget)) {
+      *ppv_object = static_cast<IDropTarget*>(this);
+      AddRef();
+      return S_OK;
+    }
+    *ppv_object = nullptr;
+    return E_NOINTERFACE;
+  }
+
+  ULONG STDMETHODCALLTYPE AddRef() override {
+    return static_cast<ULONG>(InterlockedIncrement(&ref_count_));
+  }
+
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG count = static_cast<ULONG>(InterlockedDecrement(&ref_count_));
+    if (count == 0) {
+      delete this;
+    }
+    return count;
+  }
+
+  // IDropTarget:
+  HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* data_obj, DWORD /*grf_key*/,
+                                      POINTL /*pt*/,
+                                      DWORD* pdw_effect) override {
+    accept_ = HasFiles(data_obj);
+    if (pdw_effect != nullptr) {
+      *pdw_effect = accept_ ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+    }
+    if (accept_ && alive_ && *alive_ && window_ != nullptr) {
+      window_->NotifyDragStateChanged(true);
+    }
+    return S_OK;
+  }
+
+  HRESULT STDMETHODCALLTYPE DragOver(DWORD /*grf_key*/, POINTL /*pt*/,
+                                     DWORD* pdw_effect) override {
+    if (pdw_effect != nullptr) {
+      *pdw_effect = accept_ ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+    }
+    return S_OK;
+  }
+
+  HRESULT STDMETHODCALLTYPE DragLeave() override {
+    const bool was_accept = accept_;
+    accept_ = false;
+    if (was_accept && alive_ && *alive_ && window_ != nullptr) {
+      window_->NotifyDragStateChanged(false);
+    }
+    return S_OK;
+  }
+
+  HRESULT STDMETHODCALLTYPE Drop(IDataObject* data_obj, DWORD /*grf_key*/,
+                                 POINTL /*pt*/, DWORD* pdw_effect) override {
+    const bool had_files = HasFiles(data_obj);
+    accept_ = false;
+    if (alive_ && *alive_ && window_ != nullptr) {
+      window_->NotifyDragStateChanged(false);
+    }
+    if (!had_files) {
+      if (pdw_effect != nullptr) *pdw_effect = DROPEFFECT_NONE;
+      return S_OK;
+    }
+    FORMATETC fmt = {CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM stg{};
+    if (SUCCEEDED(data_obj->GetData(&fmt, &stg))) {
+      HDROP hdrop = static_cast<HDROP>(GlobalLock(stg.hGlobal));
+      if (hdrop != nullptr) {
+        const auto paths = ExtractPathsFromHDrop(hdrop);
+        GlobalUnlock(stg.hGlobal);
+        if (!paths.empty() && alive_ && *alive_ && window_ != nullptr) {
+          window_->NotifyFilesDropped(paths);
+        }
+      }
+      ReleaseStgMedium(&stg);
+      if (pdw_effect != nullptr) *pdw_effect = DROPEFFECT_COPY;
+      return S_OK;
+    }
+    if (pdw_effect != nullptr) *pdw_effect = DROPEFFECT_NONE;
+    return S_OK;
+  }
+
+ private:
+  static bool HasFiles(IDataObject* data_obj) {
+    if (data_obj == nullptr) return false;
+    FORMATETC fmt = {CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    return data_obj->QueryGetData(&fmt) == S_OK;
+  }
+
+  volatile LONG ref_count_ = 1;
+  FlutterWindow* window_;
+  std::shared_ptr<bool> alive_;
+  bool accept_ = false;
+};
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -101,13 +225,12 @@ bool FlutterWindow::OnCreate() {
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   // Enable native Explorer file/folder drag-and-drop into the window.
+  alive_ = std::make_shared<bool>(true);
   drop_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
           flutter_controller_->engine()->messenger(), "agy_client/drop",
           &flutter::StandardMethodCodec::GetInstance());
-  DragAcceptFiles(GetHandle(), TRUE);
-
-  alive_ = std::make_shared<bool>(true);
+  RegisterNativeDropTarget();
 
   // Native Windows System Tray integration (minimize to tray on close).
   tray_channel_ =
@@ -275,6 +398,61 @@ bool FlutterWindow::OnCreate() {
   return true;
 }
 
+void FlutterWindow::RegisterNativeDropTarget() {
+  HWND target_hwnd =
+      (flutter_controller_ && flutter_controller_->view())
+          ? flutter_controller_->view()->GetNativeWindow()
+          : GetHandle();
+  if (target_hwnd == nullptr) {
+    target_hwnd = GetHandle();
+  }
+  if (target_hwnd == nullptr) return;
+  auto* target = new FileDropTarget(this, alive_);
+  if (SUCCEEDED(RegisterDragDrop(target_hwnd, target))) {
+    drop_target_ = target;
+    drop_target_hwnd_ = target_hwnd;
+  } else {
+    target->Release();
+    if (GetHandle() != nullptr) {
+      DragAcceptFiles(GetHandle(), TRUE);
+    }
+  }
+}
+
+void FlutterWindow::UnregisterNativeDropTarget() {
+  if (drop_target_hwnd_ != nullptr) {
+    RevokeDragDrop(drop_target_hwnd_);
+    drop_target_hwnd_ = nullptr;
+  }
+  if (drop_target_ != nullptr) {
+    drop_target_->Release();
+    drop_target_ = nullptr;
+  }
+  is_dragging_files_ = false;
+}
+
+void FlutterWindow::NotifyDragStateChanged(bool dragging) {
+  if (is_dragging_files_ == dragging) return;
+  is_dragging_files_ = dragging;
+  if (drop_channel_) {
+    drop_channel_->InvokeMethod(
+        "onDragStateChanged",
+        std::make_unique<flutter::EncodableValue>(dragging));
+  }
+}
+
+void FlutterWindow::NotifyFilesDropped(const std::vector<std::string>& paths) {
+  if (!drop_channel_ || paths.empty()) return;
+  flutter::EncodableList list;
+  list.reserve(paths.size());
+  for (const auto& p : paths) {
+    list.push_back(flutter::EncodableValue(p));
+  }
+  drop_channel_->InvokeMethod(
+      "onFilesDropped",
+      std::make_unique<flutter::EncodableValue>(std::move(list)));
+}
+
 void FlutterWindow::OnDestroy() {
   if (GetHandle()) {
     KillTimer(GetHandle(), kQuitFallbackTimerId);
@@ -282,6 +460,7 @@ void FlutterWindow::OnDestroy() {
   if (alive_) {
     *alive_ = false;
   }
+  UnregisterNativeDropTarget();
   RemoveTrayIcon();
   tray_channel_.reset();
   drop_channel_.reset();
@@ -523,23 +702,10 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
     case WM_DROPFILES: {
       HDROP hdrop = reinterpret_cast<HDROP>(wparam);
-      UINT count = DragQueryFileW(hdrop, 0xFFFFFFFF, nullptr, 0);
-      flutter::EncodableList paths;
-      for (UINT i = 0; i < count; ++i) {
-        UINT len = DragQueryFileW(hdrop, i, nullptr, 0);
-        if (len > 0) {
-          std::wstring buf(len + 1, L'\0');
-          DragQueryFileW(hdrop, i, buf.data(), len + 1);
-          buf.resize(len);
-          paths.push_back(flutter::EncodableValue(WideToUtf8(buf)));
-        }
-      }
+      const auto paths = ExtractPathsFromHDrop(hdrop);
       DragFinish(hdrop);
-      if (drop_channel_ && !paths.empty()) {
-        drop_channel_->InvokeMethod(
-            "onFilesDropped",
-            std::make_unique<flutter::EncodableValue>(paths));
-      }
+      NotifyDragStateChanged(false);
+      NotifyFilesDropped(paths);
       return 0;
     }
 

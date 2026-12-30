@@ -1429,6 +1429,7 @@ const latvian = <String, String>{
   'Updating…': 'Atjaunina…',
   'Usage': 'Patēriņš',
   'Usage & Quotas': 'Patēriņš un kvotas',
+  'Upload to Agent': 'Augšupielādēt aģentam',
   'Use /swarm in chat to coordinate multiple worker agents on a shared message board.': 'Izmantojiet /swarm sarunā, lai koordinētu vairāku aģentu darbu kopīgā ziņojumu dēlī.',
   'Use AI Credits': 'Izmantot MI kredītus',
   'Use disk version': 'Lietot diska versiju',

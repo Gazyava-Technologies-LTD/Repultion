@@ -1,5 +1,6 @@
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
+#include <ole2.h>
 #include <windows.h>
 
 #include <cstdint>
@@ -354,9 +355,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     return EXIT_SUCCESS;
   }
 
-  // Initialize COM, so that it is available for use in the library and/or
-  // plugins.
-  ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  // Initialize OLE/COM (STA) so OLE drag-and-drop (IDropTarget) and plugins
+  // are available on the UI thread.
+  const HRESULT ole_hr = ::OleInitialize(nullptr);
 
   flutter::DartProject project(L"data");
 
@@ -366,7 +367,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
   if (!window.Create(L"Repultion", origin, size)) {
-    ::CoUninitialize();
+    if (SUCCEEDED(ole_hr)) {
+      ::OleUninitialize();
+    }
     return EXIT_FAILURE;
   }
   single_instance.PublishWindow(window.GetHandle());
@@ -379,6 +382,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
 
   single_instance.ClearWindow();
-  ::CoUninitialize();
+  if (SUCCEEDED(ole_hr)) {
+    ::OleUninitialize();
+  }
   return EXIT_SUCCESS;
 }

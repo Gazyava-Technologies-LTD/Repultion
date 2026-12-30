@@ -13,6 +13,9 @@ struct _MyApplication {
   GtkWindow* main_window;
   GtkWidget* view;
   gulong drop_handler_id;
+  gulong drag_motion_handler_id;
+  gulong drag_leave_handler_id;
+  gboolean is_dragging_files;
   GtkWidget* active_file_dialog;
   FlMethodChannel* drop_channel;
   FlMethodChannel* file_picker_channel;
@@ -47,12 +50,54 @@ static void clear_drop_handler(MyApplication* self) {
       g_signal_handler_disconnect(self->view, self->drop_handler_id);
       self->drop_handler_id = 0;
     }
+    if (self->drag_motion_handler_id != 0) {
+      g_signal_handler_disconnect(self->view, self->drag_motion_handler_id);
+      self->drag_motion_handler_id = 0;
+    }
+    if (self->drag_leave_handler_id != 0) {
+      g_signal_handler_disconnect(self->view, self->drag_leave_handler_id);
+      self->drag_leave_handler_id = 0;
+    }
     g_object_remove_weak_pointer(G_OBJECT(self->view),
                                  reinterpret_cast<gpointer*>(&self->view));
     self->view = nullptr;
   } else {
     self->drop_handler_id = 0;
+    self->drag_motion_handler_id = 0;
+    self->drag_leave_handler_id = 0;
   }
+  self->is_dragging_files = FALSE;
+}
+
+static void notify_drag_state_changed(MyApplication* self, gboolean dragging) {
+  if (self->is_dragging_files == dragging) {
+    return;
+  }
+  self->is_dragging_files = dragging;
+  if (self->drop_channel != nullptr) {
+    g_autoptr(FlValue) val = fl_value_new_bool(dragging);
+    fl_method_channel_invoke_method(self->drop_channel, "onDragStateChanged",
+                                    val, nullptr, nullptr, nullptr);
+  }
+}
+
+static gboolean on_drag_motion(GtkWidget* /*widget*/,
+                               GdkDragContext* /*context*/,
+                               gint /*x*/,
+                               gint /*y*/,
+                               guint /*time*/,
+                               gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  notify_drag_state_changed(self, TRUE);
+  return FALSE;
+}
+
+static void on_drag_leave(GtkWidget* /*widget*/,
+                          GdkDragContext* /*context*/,
+                          guint /*time*/,
+                          gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  notify_drag_state_changed(self, FALSE);
 }
 
 static void file_picker_request_free(gpointer data, GClosure* /*closure*/) {
@@ -128,6 +173,7 @@ static void on_drag_data_received(GtkWidget* widget,
                                   guint time,
                                   gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
+  notify_drag_state_changed(self, FALSE);
   gchar** uris = gtk_selection_data_get_uris(selection_data);
   if (uris != nullptr) {
     g_autoptr(FlValue) paths = fl_value_new_list();
@@ -299,6 +345,10 @@ static void my_application_activate(GApplication* application) {
   gtk_drag_dest_add_uri_targets(self->view);
   self->drop_handler_id = g_signal_connect(
       self->view, "drag-data-received", G_CALLBACK(on_drag_data_received), self);
+  self->drag_motion_handler_id = g_signal_connect(
+      self->view, "drag-motion", G_CALLBACK(on_drag_motion), self);
+  self->drag_leave_handler_id = g_signal_connect(
+      self->view, "drag-leave", G_CALLBACK(on_drag_leave), self);
 
   if (self->file_picker_channel != nullptr) {
     fl_method_channel_set_method_call_handler(self->file_picker_channel,
