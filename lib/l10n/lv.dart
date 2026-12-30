@@ -1794,4 +1794,59 @@ const latvian = <String, String>{
   'Search project memory and chats…': 'Meklēt projekta atmiņā un tērzēšanā…',
   'Remember decision / fact': 'Atcerēties lēmumu vai faktu',
   'Memory note': 'Atmiņas piezīme',
+
+  // Quota usage statistics
+  'Reset time unavailable': 'Atjaunošanas laiks nav pieejams',
+  'Hourly usage (24h)': 'Patēriņš pa stundām (24 h)',
+  'Daily usage': 'Dienas patēriņš',
+  'Weekly usage': 'Nedēļas patēriņš',
+  'This hour': 'Šajā stundā',
+  'This week': 'Šonedēļ',
+  'Quota balance and limit burn statistics by hours, days, and weeks.':
+      'Kvotas atlikums un limitu patēriņa statistika pa stundām, dienām un nedēļām.',
+  '5h': '5 h',
+  '7d': '7 d',
+  'Refresh quota': 'Atjaunot kvotu',
+  'Full quota available · no reset needed':
+      'Pieejama pilna kvota · atjaunošana nav nepieciešama',
+  'Quota balance not loaded yet': 'Kvotas atlikums vēl nav ielādēts',
+  'Hours': 'Stundas',
+  'Days': 'Dienas',
+  'Weeks': 'Nedēļas',
+  'Average': 'Vidēji',
+  '{0}% by {1}': '{0}% līdz {1}',
+  '{0}% to same weekday': '{0}% līdz šai nedēļas dienai',
+  'Quota groups': 'Kvotu grupas',
+  'Select a model group to filter the burn chart above.':
+      'Izvēlieties modeļu grupu, lai filtrētu patēriņa grafiku augstāk.',
+  'Tracking hourly quota burn as limits refresh ({0}% used this hour).':
+      'Sekojam kvotas patēriņam pa stundām ({0}% izlietots šajā stundā).',
+  'Collecting daily baseline — {0}% burned so far today by {1}.':
+      'Vācam dienas bāzes līniju — šodien līdz {1} izlietots {0}%.',
+  'Collecting weekly baseline — {0}% burned so far this week.':
+      'Vācam nedēļas bāzes līniju — šonedēļ izlietots {0}%.',
+  'Today you are using less quota than usual by {0}.':
+      'Šodien jūs tērējat mazāk kvotas nekā parasti līdz {0}.',
+  'Today you are using more quota than usual by {0}.':
+      'Šodien jūs tērējat vairāk kvotas nekā parasti līdz {0}.',
+  'Your quota usage today is close to your usual pace by {0}.':
+      'Šodienas kvotas patēriņš ir tuvs jūsu parastajam tempam līdz {0}.',
+  'This hour your quota burn is lower than your 24h average.':
+      'Šajā stundā kvotas patēriņš ir zemāks par 24 stundu vidējo.',
+  'This hour your quota burn is higher than your 24h average.':
+      'Šajā stundā kvotas patēriņš ir augstāks par 24 stundu vidējo.',
+  'This hour your quota burn matches your 24h average.':
+      'Šajā stundā kvotas patēriņš atbilst 24 stundu vidējam.',
+  'This week you are burning less quota than your recent weekly average.':
+      'Šonedēļ jūs tērējat mazāk kvotas nekā vidēji pēdējās nedēļās.',
+  'This week you are burning more quota than your recent weekly average.':
+      'Šonedēļ jūs tērējat vairāk kvotas nekā vidēji pēdējās nedēļās.',
+  'This week your quota burn is close to your recent weekly average.':
+      'Šonedēļ kvotas patēriņš ir tuvs pēdējo nedēļu vidējam.',
+  'Previous hours': 'Iepriekšējās stundas',
+  'Current hour': 'Pašreizējā stunda',
+  'Full day': 'Visa diena',
+  'Total by {0}': 'Kopā līdz {0}',
+  'Full week': 'Visa nedēļa',
+  'To same weekday': 'Līdz šai nedēļas dienai',
 };

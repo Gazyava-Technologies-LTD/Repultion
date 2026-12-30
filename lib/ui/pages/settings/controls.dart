@@ -13,6 +13,7 @@ enum SettingsPageId {
   memrova,
   project,
   conversations,
+  usage,
   account,
 }
 

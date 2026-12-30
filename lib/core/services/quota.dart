@@ -9,6 +9,9 @@ import '../agy_ffi.dart';
 import '../cluster/workers.dart';
 import '../models.dart';
 import '../session.dart';
+import 'quota_usage_history.dart';
+
+export 'quota_usage_history.dart';
 
 typedef QuotaKey = ({String id, String email});
 
@@ -90,8 +93,13 @@ class QuotaService {
   final Map<QuotaKey, DateTime> _failedAutoProbeAt = {};
 
   final Map<QuotaKey, ({Object token, bool forced})> _quotaRequests = {};
+  final QuotaUsageHistory _usageHistory = QuotaUsageHistory();
+
   Map<String, dynamic> get quotaRaw => _quotaRaw;
   List<QuotaSummaryGroup> get quotaGroups => _quotaGroups;
+  QuotaUsageHistory get usageHistory => _usageHistory;
+  DateTime? get lastQuotaRefreshAt => _lastQuotaRefreshAt;
+  DateTime get currentQuotaTime => _quotaNow();
 
   bool get _hasPersistedCache => _resolveCacheFile?.call() != null;
 
@@ -174,6 +182,10 @@ class QuotaService {
       if (activeSnapshot != null && _quotaGroups.isEmpty) {
         _quotaGroups = activeSnapshot.currentGroups(now);
       }
+      final rawHistory = decoded['usageHistory'];
+      if (rawHistory is List) {
+        _usageHistory.loadFromJsonList(rawHistory, now);
+      }
     } catch (e) {
       _reportCaught('QUOTA_CACHE_LOAD', e, null, 'DEBUG');
     }
@@ -214,6 +226,7 @@ class QuotaService {
               ...entry.value.snapshot.toJson(),
             },
         ],
+        if (!_usageHistory.isEmpty) 'usageHistory': _usageHistory.toJsonList(),
       });
       final parent = file.parent;
       if (!parent.existsSync()) {
@@ -247,7 +260,13 @@ class QuotaService {
       }
       return null;
     }
+    final previousSnapshot = _accountQuotas[key]?.snapshot;
     _accountQuotas[key] = (snapshot: snapshot, retry: false);
+    _usageHistory.recordTransition(
+      accountId: key.id,
+      previous: previousSnapshot,
+      current: snapshot,
+    );
     _dirtyAccounts.remove(key);
     _failedAutoProbeAt.remove(key);
     _lastQuotaRefreshAt = snapshot.fetchedAt;

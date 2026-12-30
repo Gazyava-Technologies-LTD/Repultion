@@ -87,6 +87,12 @@ mixin AccountApi {
 
   List<QuotaSummaryGroup> get quotaGroups => quotaService.quotaGroups;
 
+  QuotaUsageHistory get quotaUsageHistory => quotaService.usageHistory;
+
+  DateTime? get lastQuotaRefreshAt => quotaService.lastQuotaRefreshAt;
+
+  DateTime get currentQuotaTime => quotaService.currentQuotaTime;
+
   bool get refreshingQuota => quotaService.refreshingQuota;
 
   bool get refreshingAccountQuotas => quotaService.refreshingAccountQuotas;

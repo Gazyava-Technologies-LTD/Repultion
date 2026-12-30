@@ -1,0 +1,441 @@
+import 'dart:math' as math;
+
+import '../models.dart';
+
+enum QuotaUsageRange { hours, days, weeks }
+
+/// Aggregated hourly quota burn (percentage points consumed during one local
+/// hour for a specific account, quota group, and window).
+class QuotaBurnSample {
+  const QuotaBurnSample({
+    required this.hourEpochMs,
+    required this.accountId,
+    required this.groupKey,
+    required this.window,
+    required this.burnedPct,
+  });
+
+  final int hourEpochMs;
+  final String accountId;
+  final String groupKey; // 'gemini' | 'claude' | other normalized key
+  final String window; // '5h' | 'weekly'
+  final double burnedPct;
+
+  DateTime get hourLocal => DateTime.fromMillisecondsSinceEpoch(hourEpochMs);
+
+  QuotaBurnSample copyWith({double? burnedPct}) => QuotaBurnSample(
+    hourEpochMs: hourEpochMs,
+    accountId: accountId,
+    groupKey: groupKey,
+    window: window,
+    burnedPct: burnedPct ?? this.burnedPct,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'h': hourEpochMs,
+    'a': accountId,
+    'g': groupKey,
+    'w': window,
+    'p': double.parse(burnedPct.toStringAsFixed(2)),
+  };
+
+  static QuotaBurnSample? tryFromJson(Object? raw) {
+    if (raw is! Map<String, dynamic>) return null;
+    final h = (raw['h'] as num?)?.toInt();
+    final a = raw['a']?.toString() ?? '';
+    final g = raw['g']?.toString() ?? '';
+    final w = raw['w']?.toString() ?? '';
+    final p = (raw['p'] as num?)?.toDouble();
+    if (h == null || a.isEmpty || g.isEmpty || w.isEmpty) return null;
+    if (p == null || !p.isFinite || p < 0 || p > 10000) return null;
+    return QuotaBurnSample(
+      hourEpochMs: h,
+      accountId: a,
+      groupKey: g,
+      window: w,
+      burnedPct: p,
+    );
+  }
+}
+
+class QuotaChartBar {
+  const QuotaChartBar({
+    required this.label,
+    required this.fullLabel,
+    required this.totalPct,
+    required this.toCurrentCutoffPct,
+    required this.isCurrent,
+  });
+
+  final String label;
+  final String fullLabel;
+  final double totalPct;
+  final double toCurrentCutoffPct;
+  final bool isCurrent;
+}
+
+enum QuotaComparisonTrend { lower, higher, similar, collecting }
+
+class QuotaUsageChartSummary {
+  const QuotaUsageChartSummary({
+    required this.range,
+    required this.bars,
+    required this.averagePct,
+    required this.currentPct,
+    required this.peakPct,
+    required this.trend,
+    required this.hasHistoricalBaseline,
+  });
+
+  final QuotaUsageRange range;
+  final List<QuotaChartBar> bars;
+  final double averagePct;
+  final double currentPct;
+  final double peakPct;
+  final QuotaComparisonTrend trend;
+  final bool hasHistoricalBaseline;
+}
+
+/// Normalizes a quota group display name into a stable short key.
+String canonicalQuotaGroupKey(String displayName) {
+  final lower = displayName.toLowerCase();
+  if (lower.contains('gemini')) return 'gemini';
+  if (lower.contains('claude') || lower.contains('gpt')) return 'claude';
+  final slug = lower
+      .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
+      .replaceAll(RegExp(r'^_+|_+$'), '');
+  return slug.isEmpty ? 'default' : slug;
+}
+
+/// Tracks incremental quota percentage burn across refreshes in hourly buckets
+/// (retained for 35 days) and computes Hour / Day / Week chart projections.
+class QuotaUsageHistory {
+  static const Duration retention = Duration(days: 35);
+  static const int maxSamples = 4096;
+
+  final Map<(int, String, String, String), QuotaBurnSample> _buckets = {};
+
+  List<QuotaBurnSample> get samples => _buckets.values.toList()
+    ..sort((a, b) => a.hourEpochMs.compareTo(b.hourEpochMs));
+
+  bool get isEmpty => _buckets.isEmpty;
+
+  static int floorHourMs(DateTime dt) {
+    final local = dt.toLocal();
+    return DateTime(
+      local.year,
+      local.month,
+      local.day,
+      local.hour,
+    ).millisecondsSinceEpoch;
+  }
+
+  /// Records percentage burn between [previous] and [current] snapshots for
+  /// [accountId]. Returns `true` if any burn was added.
+  bool recordTransition({
+    required String accountId,
+    required AccountQuotaSnapshot? previous,
+    required AccountQuotaSnapshot current,
+  }) {
+    var changed = false;
+    final hourMs = floorHourMs(current.fetchedAt);
+
+    QuotaBucketInfo? findPrevBucket(String groupKey, String window) {
+      if (previous == null) return null;
+      for (final g in previous.groups) {
+        if (canonicalQuotaGroupKey(g.displayName) != groupKey) continue;
+        for (final b in g.buckets) {
+          if (b.canonicalWindow == window) return b;
+        }
+      }
+      return null;
+    }
+
+    for (final group in current.groups) {
+      final groupKey = canonicalQuotaGroupKey(group.displayName);
+      for (final bucket in group.buckets) {
+        final window = bucket.canonicalWindow;
+        if (window != '5h' && window != 'weekly') continue;
+        final currFrac = bucket.remainingFraction.clamp(0.0, 1.0);
+        final prevBucket = findPrevBucket(groupKey, window);
+
+        double deltaPct = 0;
+        if (prevBucket == null) {
+          // Cold start: seed current hour only if no bucket exists yet so the
+          // dashboard reflects live spent quota immediately.
+          final key = (hourMs, accountId, groupKey, window);
+          if (!_buckets.containsKey(key) && currFrac < 0.999) {
+            deltaPct = (1.0 - currFrac) * 100.0;
+          }
+        } else {
+          final prevFrac = prevBucket.remainingFraction.clamp(0.0, 1.0);
+          final resetChanged =
+              bucket.resetTime != null &&
+              prevBucket.resetTime != null &&
+              bucket.resetTime!
+                      .difference(prevBucket.resetTime!)
+                      .abs() >
+                  const Duration(minutes: 2);
+          final refilled = resetChanged || (currFrac > prevFrac + 0.02);
+          if (refilled) {
+            // Window rolled over: count only what was already burned in the new
+            // window without treating the refill jump as negative usage.
+            deltaPct = (1.0 - currFrac) * 100.0;
+          } else if (currFrac < prevFrac) {
+            deltaPct = (prevFrac - currFrac) * 100.0;
+          }
+        }
+
+        if (deltaPct >= 0.05) {
+          addBurn(
+            hourEpochMs: hourMs,
+            accountId: accountId,
+            groupKey: groupKey,
+            window: window,
+            burnedPct: deltaPct,
+          );
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      prune(current.fetchedAt);
+    }
+    return changed;
+  }
+
+  void addBurn({
+    required int hourEpochMs,
+    required String accountId,
+    required String groupKey,
+    required String window,
+    required double burnedPct,
+  }) {
+    if (!burnedPct.isFinite || burnedPct <= 0) return;
+    final key = (hourEpochMs, accountId, groupKey, window);
+    final existing = _buckets[key];
+    final nextPct = ((existing?.burnedPct ?? 0.0) + burnedPct).clamp(0.0, 10000.0);
+    _buckets[key] = QuotaBurnSample(
+      hourEpochMs: hourEpochMs,
+      accountId: accountId,
+      groupKey: groupKey,
+      window: window,
+      burnedPct: nextPct,
+    );
+  }
+
+  void prune(DateTime now) {
+    final cutoffMs = now.toLocal().subtract(retention).millisecondsSinceEpoch;
+    _buckets.removeWhere((key, _) => key.$1 < cutoffMs);
+    if (_buckets.length > maxSamples) {
+      final sortedKeys = _buckets.keys.toList()
+        ..sort((a, b) => a.$1.compareTo(b.$1));
+      final dropCount = _buckets.length - maxSamples;
+      for (var i = 0; i < dropCount; i++) {
+        _buckets.remove(sortedKeys[i]);
+      }
+    }
+  }
+
+  void loadFromJsonList(List<dynamic> rawList, DateTime now) {
+    for (final raw in rawList) {
+      final sample = QuotaBurnSample.tryFromJson(raw);
+      if (sample == null) continue;
+      final key = (
+        sample.hourEpochMs,
+        sample.accountId,
+        sample.groupKey,
+        sample.window,
+      );
+      final existing = _buckets[key];
+      if (existing == null || sample.burnedPct > existing.burnedPct) {
+        _buckets[key] = sample;
+      }
+    }
+    prune(now);
+  }
+
+  List<Map<String, dynamic>> toJsonList() => [
+    for (final s in samples) s.toJson(),
+  ];
+
+  /// Builds chart bars + baseline comparison matching the Battery-style usage
+  /// view for [range] (`hours`, `days`, `weeks`).
+  QuotaUsageChartSummary buildChart({
+    required QuotaUsageRange range,
+    required DateTime now,
+    required String window,
+    String? accountId,
+    String? groupKey,
+    List<String> weekdayLabels = const ['M', 'T', 'W', 'T', 'F', 'S', 'S'],
+    String weekPrefix = 'W',
+  }) {
+    final localNow = now.toLocal();
+    final filtered = _buckets.values.where((s) {
+      if (s.window != window) return false;
+      if (accountId != null &&
+          accountId.isNotEmpty &&
+          s.accountId != accountId) {
+        return false;
+      }
+      if (groupKey != null && groupKey.isNotEmpty && s.groupKey != groupKey) {
+        return false;
+      }
+      return true;
+    }).toList();
+
+    final byHour = <int, double>{};
+    for (final s in filtered) {
+      byHour[s.hourEpochMs] = (byHour[s.hourEpochMs] ?? 0.0) + s.burnedPct;
+    }
+
+    final bars = <QuotaChartBar>[];
+    double baselineSum = 0.0;
+    int baselineCount = 0;
+
+    switch (range) {
+      case QuotaUsageRange.hours:
+        final currentHourStart = DateTime(
+          localNow.year,
+          localNow.month,
+          localNow.day,
+          localNow.hour,
+        );
+        for (var i = 23; i >= 0; i--) {
+          final slot = currentHourStart.subtract(Duration(hours: i));
+          final val = byHour[slot.millisecondsSinceEpoch] ?? 0.0;
+          final isCurrent = i == 0;
+          final hh = slot.hour.toString().padLeft(2, '0');
+          final showLabel = i == 0 || slot.hour % 6 == 0;
+          bars.add(
+            QuotaChartBar(
+              label: showLabel ? hh : '',
+              fullLabel: '$hh:00',
+              totalPct: val,
+              toCurrentCutoffPct: val,
+              isCurrent: isCurrent,
+            ),
+          );
+          if (!isCurrent && val > 0) {
+            baselineSum += val;
+            baselineCount++;
+          }
+        }
+      case QuotaUsageRange.days:
+        final todayStart = DateTime(localNow.year, localNow.month, localNow.day);
+        final cutoffHour = localNow.hour;
+        // 7 prior days + today = 8 bars, matching the reference layout.
+        for (var d = 7; d >= 0; d--) {
+          final dayStart = todayStart.subtract(Duration(days: d));
+          var fullDay = 0.0;
+          var toCutoff = 0.0;
+          for (var h = 0; h < 24; h++) {
+            final ms = DateTime(
+              dayStart.year,
+              dayStart.month,
+              dayStart.day,
+              h,
+            ).millisecondsSinceEpoch;
+            final v = byHour[ms] ?? 0.0;
+            fullDay += v;
+            if (h <= cutoffHour) toCutoff += v;
+          }
+          final isCurrent = d == 0;
+          final wd = weekdayLabels[(dayStart.weekday - 1).clamp(0, 6)];
+          final dateLabel =
+              '$wd ${dayStart.day.toString().padLeft(2, '0')}.${dayStart.month.toString().padLeft(2, '0')}';
+          bars.add(
+            QuotaChartBar(
+              label: wd,
+              fullLabel: dateLabel,
+              totalPct: isCurrent ? toCutoff : fullDay,
+              toCurrentCutoffPct: toCutoff,
+              isCurrent: isCurrent,
+            ),
+          );
+          if (!isCurrent && fullDay > 0) {
+            baselineSum += toCutoff;
+            baselineCount++;
+          }
+        }
+      case QuotaUsageRange.weeks:
+        final todayStart = DateTime(localNow.year, localNow.month, localNow.day);
+        final thisWeekMonday = todayStart.subtract(
+          Duration(days: localNow.weekday - 1),
+        );
+        final cutoffDayOffset = localNow.weekday - 1;
+        final cutoffHour = localNow.hour;
+        for (var w = 3; w >= 0; w--) {
+          final weekStart = thisWeekMonday.subtract(Duration(days: w * 7));
+          var fullWeek = 0.0;
+          var toCutoff = 0.0;
+          for (var dayOff = 0; dayOff < 7; dayOff++) {
+            final day = weekStart.add(Duration(days: dayOff));
+            for (var h = 0; h < 24; h++) {
+              final ms = DateTime(
+                day.year,
+                day.month,
+                day.day,
+                h,
+              ).millisecondsSinceEpoch;
+              final v = byHour[ms] ?? 0.0;
+              fullWeek += v;
+              if (dayOff < cutoffDayOffset ||
+                  (dayOff == cutoffDayOffset && h <= cutoffHour)) {
+                toCutoff += v;
+              }
+            }
+          }
+          final isCurrent = w == 0;
+          final weekLabel = isCurrent
+              ? '${weekPrefix}4'
+              : '$weekPrefix${4 - w}';
+          final rangeLabel =
+              '${weekStart.day.toString().padLeft(2, '0')}.${weekStart.month.toString().padLeft(2, '0')}';
+          bars.add(
+            QuotaChartBar(
+              label: weekLabel,
+              fullLabel: '$weekLabel ($rangeLabel)',
+              totalPct: isCurrent ? toCutoff : fullWeek,
+              toCurrentCutoffPct: toCutoff,
+              isCurrent: isCurrent,
+            ),
+          );
+          if (!isCurrent && fullWeek > 0) {
+            baselineSum += toCutoff;
+            baselineCount++;
+          }
+        }
+    }
+
+    final currentPct = bars.isNotEmpty ? bars.last.toCurrentCutoffPct : 0.0;
+    final hasBaseline = baselineCount > 0;
+    final avgPct = hasBaseline ? baselineSum / baselineCount : currentPct;
+    final peakPct = bars.fold<double>(
+      0.0,
+      (acc, b) => math.max(acc, math.max(b.totalPct, b.toCurrentCutoffPct)),
+    );
+
+    final QuotaComparisonTrend trend;
+    if (!hasBaseline) {
+      trend = QuotaComparisonTrend.collecting;
+    } else if (currentPct <= avgPct * 0.92 && (avgPct - currentPct) >= 1.5) {
+      trend = QuotaComparisonTrend.lower;
+    } else if (currentPct >= avgPct * 1.08 && (currentPct - avgPct) >= 1.5) {
+      trend = QuotaComparisonTrend.higher;
+    } else {
+      trend = QuotaComparisonTrend.similar;
+    }
+
+    return QuotaUsageChartSummary(
+      range: range,
+      bars: bars,
+      averagePct: avgPct,
+      currentPct: currentPct,
+      peakPct: peakPct,
+      trend: trend,
+      hasHistoricalBaseline: hasBaseline,
+    );
+  }
+}

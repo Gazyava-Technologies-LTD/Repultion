@@ -2103,4 +2103,59 @@ const russian = <String, String>{
   'Search project memory and chats…': 'Поиск по памяти проекта и чатам…',
   'Remember decision / fact': 'Запомнить решение или факт',
   'Memory note': 'Заметка для памяти',
+
+  // Quota usage statistics
+  'Reset time unavailable': 'Время сброса недоступно',
+  'Hourly usage (24h)': 'Использование по часам (24 ч)',
+  'Daily usage': 'Использование за день',
+  'Weekly usage': 'Использование за неделю',
+  'This hour': 'За этот час',
+  'This week': 'Эта неделя',
+  'Quota balance and limit burn statistics by hours, days, and weeks.':
+      'Остаток квоты и статистика расхода лимитов по часам, дням и неделям.',
+  '5h': '5 ч',
+  '7d': '7 д',
+  'Refresh quota': 'Обновить квоту',
+  'Full quota available · no reset needed':
+      'Доступна полная квота · сброс не требуется',
+  'Quota balance not loaded yet': 'Остаток квоты ещё не загружен',
+  'Hours': 'Часы',
+  'Days': 'Дни',
+  'Weeks': 'Недели',
+  'Average': 'В среднем',
+  '{0}% by {1}': '{0}% к {1}',
+  '{0}% to same weekday': '{0}% к этому дню недели',
+  'Quota groups': 'Группы квот',
+  'Select a model group to filter the burn chart above.':
+      'Выберите группу моделей, чтобы отфильтровать график расхода выше.',
+  'Tracking hourly quota burn as limits refresh ({0}% used this hour).':
+      'Отслеживаем почасовой расход лимитов по мере обновления ({0}% за этот час).',
+  'Collecting daily baseline — {0}% burned so far today by {1}.':
+      'Собираем дневную базу — сегодня израсходовано {0}% к {1}.',
+  'Collecting weekly baseline — {0}% burned so far this week.':
+      'Собираем недельную базу — на этой неделе израсходовано {0}%.',
+  'Today you are using less quota than usual by {0}.':
+      'Сегодня вы расходуете меньше квоты, чем обычно к {0}.',
+  'Today you are using more quota than usual by {0}.':
+      'Сегодня вы расходуете больше квоты, чем обычно к {0}.',
+  'Your quota usage today is close to your usual pace by {0}.':
+      'Сегодня расход квоты близок к вашему обычному темпу к {0}.',
+  'This hour your quota burn is lower than your 24h average.':
+      'За этот час расход квоты ниже вашего среднего за 24 часа.',
+  'This hour your quota burn is higher than your 24h average.':
+      'За этот час расход квоты выше вашего среднего за 24 часа.',
+  'This hour your quota burn matches your 24h average.':
+      'За этот час расход квоты соответствует вашему среднему за 24 часа.',
+  'This week you are burning less quota than your recent weekly average.':
+      'На этой неделе вы расходуете меньше квоты, чем в среднем за прошлые недели.',
+  'This week you are burning more quota than your recent weekly average.':
+      'На этой неделе вы расходуете больше квоты, чем в среднем за прошлые недели.',
+  'This week your quota burn is close to your recent weekly average.':
+      'На этой неделе расход квоты близок к вашему среднему за прошлые недели.',
+  'Previous hours': 'Прошлые часы',
+  'Current hour': 'Текущий час',
+  'Full day': 'Весь день',
+  'Total by {0}': 'Всего за день к {0}',
+  'Full week': 'Вся неделя',
+  'To same weekday': 'К этому дню недели',
 };

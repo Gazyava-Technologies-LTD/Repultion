@@ -137,6 +137,11 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
       'разговоры чаты кастомизации настройки навыки правила сценарии '
       'conversations customizations skills rules workflows',
     );
+    final showUsageInNav = matches(
+      'patēriņš kvotas limiti statistika stundas dienas nedēļas '
+      'расход лимиты лимит квота квоты статистика сжигание часы дни недели аккумулятор '
+      'usage quota limits burn statistics hours days weeks battery',
+    );
     final showAccountInSearch =
         q.isNotEmpty &&
         matches(
@@ -160,6 +165,7 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
               if (filteredNav.isEmpty &&
                   filteredProjects.isEmpty &&
                   !showNotInProject &&
+                  !showUsageInNav &&
                   !showAccountInSearch)
                 Padding(
                   padding: const EdgeInsets.all(12),
@@ -216,19 +222,28 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
                         setState(() => _showAllProjects = !_showAllProjects),
                   ),
               ],
-              if (showNotInProject) ...[
+              if (showNotInProject || showUsageInNav) ...[
                 if (filteredNav.isNotEmpty ||
                     showAccountInSearch ||
                     filteredProjects.isNotEmpty)
                   const SizedBox(height: 12),
                 _navSectionTitle(context, context.tr('Not in Project')),
-                _leftNavItem(
-                  context,
-                  icon: Symbols.forum_rounded,
-                  label: context.tr('Conversations'),
-                  selected: widget.activePage == SettingsPageId.conversations,
-                  onTap: () => widget.onSelect(SettingsPageId.conversations),
-                ),
+                if (showNotInProject)
+                  _leftNavItem(
+                    context,
+                    icon: Symbols.forum_rounded,
+                    label: context.tr('Conversations'),
+                    selected: widget.activePage == SettingsPageId.conversations,
+                    onTap: () => widget.onSelect(SettingsPageId.conversations),
+                  ),
+                if (showUsageInNav)
+                  _leftNavItem(
+                    context,
+                    icon: Symbols.bar_chart_rounded,
+                    label: context.tr('Usage'),
+                    selected: widget.activePage == SettingsPageId.usage,
+                    onTap: () => widget.onSelect(SettingsPageId.usage),
+                  ),
               ],
             ],
           ),
