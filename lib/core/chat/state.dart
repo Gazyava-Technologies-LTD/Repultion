@@ -433,6 +433,21 @@ class ConversationState {
   ContextUsage? activeContextUsage;
 
   String activeExecutionStatus = '';
+  ActiveHookStatus? activeHook;
+  ActiveHookStatus? splitActiveHook;
+
+  bool get activeIsCheckpointCompacting =>
+      activeStepsByIndex.values.lastOrNull?.isActiveCheckpointStep == true;
+
+  bool get splitIsCheckpointCompacting =>
+      splitStepsByIndex.values.lastOrNull?.isActiveCheckpointStep == true;
+
+  bool get activeIsCompacting =>
+      activeIsCheckpointCompacting || activeHook?.isCompacting == true;
+
+  bool get splitIsCompacting =>
+      splitIsCheckpointCompacting || splitActiveHook?.isCompacting == true;
+
   List<FileDiffItem> activeDiffs = const [];
   int diffRequest = 0;
   bool busy = false;
@@ -2107,6 +2122,8 @@ class ConversationState {
     runningModelLabels.clear();
     clearActiveBackgroundTasks();
     activeExecutionStatus = '';
+    activeHook = null;
+    splitActiveHook = null;
     activeOpenElsewhere = false;
     openElsewhereDismissed = false;
     loadingConversation = false;

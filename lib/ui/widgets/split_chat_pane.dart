@@ -19,6 +19,7 @@ import '../pages/chat/voice_controls.dart';
 import 'chat_composer_shortcuts.dart';
 import 'chat_step_card.dart';
 import 'chat_timeline_view.dart';
+import 'composer_status_text.dart';
 import 'image_lightbox.dart';
 import 'model_picker_popover.dart';
 import 'plugin_chat_widgets.dart';
@@ -1477,10 +1478,12 @@ class _SplitComposerState extends State<_SplitComposer> {
                 ),
                 const SizedBox(width: 8),
                 Flexible(
-                  child: Text(
-                    context.tr('Working…'),
+                  child: ComposerStatusText(
+                    key: const ValueKey('split_composer_status_text'),
+                    fallbackText: context.tr('Working…'),
+                    activeHook: ctrl.splitActiveHook,
+                    isCheckpointCompacting: ctrl.splitIsCheckpointCompacting,
                     maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                       fontWeight: FontWeight.w500,

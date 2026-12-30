@@ -605,6 +605,8 @@ const russian = <String, String>{
   'Commit changes…': 'Закоммитить изменения…',
   'Commit message…': 'Сообщение коммита…',
   'Compact': 'Компактный',
+  'Compacting': 'Сжатие контекста',
+  'Compacting · {0}': 'Сжатие контекста · {0}',
   'Completed': 'Завершено',
   'Component details unavailable from preview.':
       'Подробности о компонентах недоступны из превью.',

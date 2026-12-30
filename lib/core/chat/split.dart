@@ -69,6 +69,9 @@ class SplitChatController {
         hydratedSteps != null && hydratedSteps.isNotEmpty;
     _state.splitCascadeId = cascadeId;
     _state.splitIsSideQuestion = isSideQuestion;
+    if (switching) {
+      _state.splitActiveHook = null;
+    }
     _state.splitStepsByIndex.clear();
     if (restoredFromCache) {
       _state.splitStepsByIndex.addAll(hydratedSteps);
@@ -170,6 +173,7 @@ class SplitChatController {
     final closing = _state.splitCascadeId != null;
     _state.splitCascadeId = null;
     _state.splitIsSideQuestion = false;
+    _state.splitActiveHook = null;
     _state.splitModelOverride = null;
     _state.splitStepsByIndex.clear();
     _state.invalidateSteps(split: true);

@@ -329,6 +329,8 @@ const latvian = <String, String>{
   'Commit changes…': 'Fiksēt izmaiņas…',
   'Commit message…': 'Izmaiņu apraksts…',
   'Compact': 'Šaurs',
+  'Compacting': 'Konteksta saspiešana',
+  'Compacting · {0}': 'Konteksta saspiešana · {0}',
   'Completed': 'Pabeigts',
   'Component details unavailable from preview.':
       'Priekšskatījumā nav informācijas par komponentiem.',

@@ -251,6 +251,7 @@ class TrajectoryController {
       }
       final previousRun = _state.stateFor(cascadeId);
       final previousExecutionStatus = _state.activeExecutionStatus;
+      final previousHook = _state.activeHook;
       final hadPendingTurns =
           _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
       final observedTurns = _queue.observedPendingTurns(
@@ -287,6 +288,7 @@ class TrajectoryController {
           (status: summary.status, idle: true),
         );
         _state.activeExecutionStatus = '';
+        _state.activeHook = null;
         _queue.updateQueueReadiness(
           cascadeId,
           ready: true,
@@ -306,7 +308,8 @@ class TrajectoryController {
                   true);
       if (stepsChanged ||
           statusChanged ||
-          previousExecutionStatus != _state.activeExecutionStatus) {
+          previousExecutionStatus != _state.activeExecutionStatus ||
+          previousHook != _state.activeHook) {
         _notify({
           ChangeSlice.mainConversation,
           if (statusChanged && _state.splitCascadeId == cascadeId)
@@ -715,6 +718,9 @@ class TrajectoryController {
       );
       final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
       final fullyIdle = mainUpd?['fullyIdle'] ?? update['fullyIdle'];
+      _state.splitActiveHook = ActiveHookStatus.fromJson(
+        update['activeHook'] ?? update['active_hook'],
+      );
       var newUserStep = false;
       var userStepUpdated = false;
       var waitingStep = false;
@@ -808,6 +814,7 @@ class TrajectoryController {
       final state = detailed?.state;
       if (state != null) _queue.bumpAgentStateEpoch(splitId);
       if (state?.idle == true) {
+        _state.splitActiveHook = null;
         _state.clearRunningModel(splitId);
       }
       if (_state.activeCascadeId != splitId &&
@@ -890,19 +897,25 @@ class TrajectoryController {
           update['contextWindowUsage'] as Map<String, dynamic>,
         );
       }
-      if (update['executionStatus'] is Map<String, dynamic>) {
-        final es = update['executionStatus'] as Map<String, dynamic>;
+      _state.activeHook = ActiveHookStatus.fromJson(
+        update['activeHook'] ?? update['active_hook'],
+      );
+      final rawExecutionStatus =
+          update['executionStatus'] ?? update['execution_status'];
+      if (rawExecutionStatus is Map<String, dynamic>) {
+        final es = rawExecutionStatus;
         final initText = es['initialization']?.toString().trim() ?? '';
         if (initText.isNotEmpty) {
           _state.activeExecutionStatus = initText;
-        } else if (es['modelRequest'] != null) {
+        } else if (es['modelRequest'] != null || es['model_request'] != null) {
           _state.activeExecutionStatus = 'Generating response…';
-        } else if (es['toolExecution'] != null) {
+        } else if (es['toolExecution'] != null ||
+            es['tool_execution'] != null) {
           _state.activeExecutionStatus = 'Running tool…';
         } else {
           _state.activeExecutionStatus = '';
         }
-      } else if (_state.activeFullyIdle) {
+      } else {
         _state.activeExecutionStatus = '';
       }
 
@@ -1095,6 +1108,7 @@ class TrajectoryController {
         );
         if (state.idle) {
           _state.activeExecutionStatus = '';
+          _state.activeHook = null;
           _state.clearRunningModel(activeId);
           final hasPendingTurns =
               _queue.messageQueues[activeId]?.pendingTurns.isNotEmpty == true;

@@ -116,7 +116,9 @@ mixin ChatApi {
   /// Display label of the model currently executing the active conversation's
   /// live turn, or `null` when idle.
   String? get activeRunningModelLabel =>
-      (activeGenerating || activeExecutionStatus.isNotEmpty)
+      (activeGenerating ||
+              activeExecutionStatus.isNotEmpty ||
+              activeIsCompacting)
           ? conversationState.runningModelLabelFor(
               activeCascadeId,
               steps: activeSteps,
@@ -251,6 +253,20 @@ mixin ChatApi {
       conversationState.debugSessionCloudConversationCount;
 
   String get activeExecutionStatus => conversationState.activeExecutionStatus;
+
+  ActiveHookStatus? get activeHook => conversationState.activeHook;
+
+  bool get activeIsCheckpointCompacting =>
+      conversationState.activeIsCheckpointCompacting;
+
+  bool get activeIsCompacting => conversationState.activeIsCompacting;
+
+  ActiveHookStatus? get splitActiveHook => conversationState.splitActiveHook;
+
+  bool get splitIsCheckpointCompacting =>
+      conversationState.splitIsCheckpointCompacting;
+
+  bool get splitIsCompacting => conversationState.splitIsCompacting;
 
   List<FileDiffItem> get activeDiffs => conversationState.activeDiffs;
 

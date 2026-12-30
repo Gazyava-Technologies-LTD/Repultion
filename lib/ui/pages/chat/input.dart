@@ -15,6 +15,7 @@ import '../../../core/diag_reporter.dart';
 import '../../../core/models.dart';
 import '../../widgets/chat_composer_shortcuts.dart';
 import '../../widgets/composer_popovers.dart';
+import '../../widgets/composer_status_text.dart';
 import '../../widgets/create_project_dialog.dart';
 import '../../widgets/image_lightbox.dart';
 import '../../widgets/model_picker_popover.dart';
@@ -1376,6 +1377,7 @@ class ChatComposerState extends State<ChatComposer> {
         if (ctrl.activeIsRunning &&
             (ctrl.activeGenerating ||
                 ctrl.activeExecutionStatus.isNotEmpty ||
+                ctrl.activeIsCompacting ||
                 ctrl.activeHasRunningSubagents ||
                 (ctrl.activeBackgroundTaskCount > 0 &&
                     !widget.hasInlineRunningTaskLink)))
@@ -1426,10 +1428,10 @@ class ChatComposerState extends State<ChatComposer> {
     final onlyBgTasks =
         !ctrl.activeGenerating &&
         ctrl.activeExecutionStatus.isEmpty &&
+        !ctrl.activeIsCompacting &&
         ctrl.activeBackgroundTaskCount > 0;
-    final statusText = ctrl.activeExecutionStatus.isNotEmpty
-        ? context.tr(ctrl.activeExecutionStatus)
-        : (!ctrl.activeGenerating && ctrl.activeBackgroundTaskCount > 0)
+    final fallbackText =
+        (!ctrl.activeGenerating && ctrl.activeBackgroundTaskCount > 0)
         ? context.tr(
             ctrl.activeBackgroundTaskCount == 1
                 ? '{0} task running'
@@ -1464,10 +1466,13 @@ class ChatComposerState extends State<ChatComposer> {
             ),
           const SizedBox(width: 9),
           Flexible(
-            child: Text(
-              statusText,
+            child: ComposerStatusText(
+              key: const ValueKey('composer_status_text'),
+              fallbackText: fallbackText,
+              executionStatus: ctrl.activeExecutionStatus,
+              activeHook: ctrl.activeHook,
+              isCheckpointCompacting: ctrl.activeIsCheckpointCompacting,
               maxLines: showRunningModel ? 1 : 2,
-              overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant,
                 fontWeight: FontWeight.w500,
