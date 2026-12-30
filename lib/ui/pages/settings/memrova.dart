@@ -110,13 +110,22 @@ class _MemrovaSettingsState extends State<MemrovaSettings> {
   Future<void> _saveManualToken() async {
     final tok = _manualTokenCtrl.text.trim();
     if (tok.isEmpty) return;
-    await _saveEndpointAndCheck(check: false);
-    if (_urlValidationError != null) return;
-    _manualTokenCtrl.clear();
-    if (mounted) {
-      setState(() => _showManualToken = false);
+    try {
+      final normalized = normalizeMemrovaEndpoint(_urlCtrl.text);
+      setState(() => _urlValidationError = null);
+      if (_urlCtrl.text != normalized) {
+        _urlCtrl.text = normalized;
+      }
+      _manualTokenCtrl.clear();
+      if (mounted) {
+        setState(() => _showManualToken = false);
+      }
+      await _memrova.setManualToken(tok, overrideUrl: normalized);
+    } on FormatException catch (e) {
+      if (mounted) {
+        setState(() => _urlValidationError = e.message);
+      }
     }
-    await _memrova.setManualToken(tok, overrideUrl: _urlCtrl.text);
   }
 
   Future<void> _pickCliFile() async {
@@ -220,9 +229,7 @@ class _MemrovaSettingsState extends State<MemrovaSettings> {
                 'Show the Memrova inspector tab and enable context, handoff, and sync tools.',
               ),
               value: s.memrovaEnabled,
-              onChanged: (v) => _ctrl.updateClientSettings(
-                s.copyWith(memrovaEnabled: v),
-              ),
+              onChanged: (v) => unawaited(_memrova.setEnabled(v)),
             ),
             SettingsTile(
               child: Column(

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -35,27 +36,37 @@ class _MemrovaScopeSnapshot {
   final String workspaceUri;
   final String projectId;
   final String stream;
+
+  bool sameIdentity(_MemrovaScopeSnapshot other) =>
+      generation == other.generation &&
+      baseUrl == other.baseUrl &&
+      token == other.token &&
+      deviceId == other.deviceId &&
+      profileId == other.profileId &&
+      workspaceUri == other.workspaceUri &&
+      projectId == other.projectId &&
+      stream == other.stream;
 }
 
 class _PendingSyncRequest {
   _PendingSyncRequest({
-    required this.generation,
+    required this.scope,
+    required this.requireActiveWorkspaceMatch,
     required this.cascadeId,
     required this.steps,
     required this.title,
     required this.model,
     required this.force,
-    required this.workspaceUriOverride,
     required this.completers,
   });
 
-  final int generation;
+  final _MemrovaScopeSnapshot scope;
+  final bool requireActiveWorkspaceMatch;
   final String cascadeId;
   final List<ChatStep> steps;
   final String? title;
   final String? model;
   final bool force;
-  final String? workspaceUriOverride;
   final List<Completer<List<String>>> completers;
 }
 
@@ -97,8 +108,8 @@ class MemrovaController extends ChangeNotifier {
   final MemrovaGitRunner _gitRunner;
 
   bool _disposed = false;
-  bool _checkingConnection = false;
-  bool _pairing = false;
+  int _checkInFlightCount = 0;
+  int _pairingInFlightCount = 0;
   bool _loadingInspector = false;
   bool _searching = false;
   bool _syncing = false;
@@ -129,7 +140,8 @@ class MemrovaController extends ChangeNotifier {
   /// session to avoid redundant `/v1/sync/push` payloads.
   final Map<String, Set<String>> _syncedMessageIdsByStream = {};
   final Set<String> _inFlightSyncStreams = {};
-  final Map<String, _PendingSyncRequest> _pendingSyncByStream = {};
+  final Map<String, LinkedHashMap<String, _PendingSyncRequest>>
+      _pendingSyncQueuesByStream = {};
 
   ClientSettings get settings => _readSettings();
   bool get enabled => settings.memrovaEnabled;
@@ -137,8 +149,8 @@ class MemrovaController extends ChangeNotifier {
   bool get isConfigured =>
       enabled && settings.memrovaUrl.trim().isNotEmpty && hasToken;
 
-  bool get checkingConnection => _checkingConnection;
-  bool get pairing => _pairing;
+  bool get checkingConnection => _checkInFlightCount > 0;
+  bool get pairing => _pairingInFlightCount > 0;
   bool get loadingInspector => _loadingInspector;
   bool get searching => _searching;
   bool get syncing => _syncing;
@@ -207,14 +219,28 @@ class MemrovaController extends ChangeNotifier {
   }
 
   void _cancelPendingSyncs() {
-    if (_pendingSyncByStream.isEmpty) return;
-    final pending = List<_PendingSyncRequest>.of(_pendingSyncByStream.values);
-    _pendingSyncByStream.clear();
-    for (final req in pending) {
-      for (final c in req.completers) {
-        if (!c.isCompleted) c.complete(const []);
+    if (_pendingSyncQueuesByStream.isEmpty) return;
+    final queues = List<LinkedHashMap<String, _PendingSyncRequest>>.of(
+      _pendingSyncQueuesByStream.values,
+    );
+    _pendingSyncQueuesByStream.clear();
+    for (final queue in queues) {
+      for (final req in queue.values) {
+        for (final c in req.completers) {
+          if (!c.isCompleted) c.complete(const []);
+        }
       }
     }
+  }
+
+  /// Toggles Memrova integration. Disabling immediately invalidates in-flight
+  /// sync, pairing, and pending queues.
+  Future<void> setEnabled(bool value) async {
+    if (!value) {
+      invalidateScope();
+    }
+    await _updateSettings(settings.copyWith(memrovaEnabled: value));
+    _emit();
   }
 
   /// Invalidates all in-flight Memrova requests and clears session-scoped
@@ -423,40 +449,50 @@ class MemrovaController extends ChangeNotifier {
     return checkConnection(overrideUrl: normalized);
   }
 
-  /// Saves a manually supplied device token (first resetting credentials and
-  /// bindings if [overrideUrl] changes the server origin) and verifies the
-  /// connection.
+  /// Saves a manually supplied device token bound atomically to [overrideUrl]
+  /// (or the current server URL), clearing prior project bindings when the
+  /// server origin changes, and verifies the connection.
   Future<bool> setManualToken(
     String rawToken, {
     String? overrideUrl,
   }) async {
     final tok = rawToken.trim();
     if (tok.isEmpty) return false;
-    if (overrideUrl != null) {
-      await updateServerUrl(overrideUrl, check: false);
-    }
+    final targetUrl = normalizeMemrovaEndpoint(
+      overrideUrl ?? settings.memrovaUrl,
+    );
+    final originChanged =
+        _originKey(settings.memrovaUrl) != _originKey(targetUrl);
     _scopeGeneration++;
     _syncedMessageIdsByStream.clear();
     _cancelPendingSyncs();
+    _healthy = null;
     _capabilities = null;
     _projects = const [];
     _contextPacket = null;
     _handoffs = const [];
     _searchResult = null;
+    _lastError = null;
+    _lastStatusNotice = null;
     await _updateSettings(
       settings.copyWith(
         memrovaEnabled: true,
+        memrovaUrl: targetUrl,
         memrovaToken: tok,
         memrovaDeviceId: '',
+        memrovaProjectId: originChanged ? '' : settings.memrovaProjectId,
+        memrovaProjectBindings: originChanged
+            ? const {}
+            : settings.memrovaProjectBindings,
       ),
     );
     _emit();
-    return checkConnection();
+    return checkConnection(overrideUrl: targetUrl);
   }
 
   Future<bool> checkConnection({String? overrideUrl}) async {
     final generation = _scopeGeneration;
-    _checkingConnection = true;
+    _checkInFlightCount++;
     _lastError = null;
     _lastStatusNotice = null;
     _emit();
@@ -505,7 +541,7 @@ class MemrovaController extends ChangeNotifier {
       _lastError = e.toString();
       return false;
     } finally {
-      _checkingConnection = false;
+      _checkInFlightCount--;
       _emit();
     }
   }
@@ -522,16 +558,42 @@ class MemrovaController extends ChangeNotifier {
       _emit();
       return false;
     }
-    _pairing = true;
+    final startGeneration = _scopeGeneration;
+    final startSettings = settings;
+    final startUrl = startSettings.memrovaUrl;
+    final startToken = startSettings.memrovaToken;
+    final startDeviceId = startSettings.memrovaDeviceId;
+    final startEnabled = startSettings.memrovaEnabled;
+    final startProfileId = sanitizeMemrovaId(
+      _readActiveProfileId(),
+      fallback: 'default',
+    );
+
+    bool isPairingStillCurrent() {
+      if (_disposed) return false;
+      if (_scopeGeneration != startGeneration) return false;
+      final current = settings;
+      if (current.memrovaUrl != startUrl) return false;
+      if (current.memrovaToken != startToken) return false;
+      if (current.memrovaDeviceId != startDeviceId) return false;
+      if (startEnabled && !current.memrovaEnabled) return false;
+      if (sanitizeMemrovaId(_readActiveProfileId(), fallback: 'default') !=
+          startProfileId) {
+        return false;
+      }
+      return true;
+    }
+
+    _pairingInFlightCount++;
     _lastError = null;
     _lastStatusNotice = null;
     _emit();
     try {
       final effectiveUrl = normalizeMemrovaEndpoint(
-        overrideUrl ?? settings.memrovaUrl,
+        overrideUrl ?? startUrl,
       );
       final originChanged =
-          _originKey(settings.memrovaUrl) != _originKey(effectiveUrl);
+          _originKey(startUrl) != _originKey(effectiveUrl);
       final name = sanitizeMemrovaDeviceName(
         deviceName?.trim().isNotEmpty == true
             ? deviceName!
@@ -539,11 +601,13 @@ class MemrovaController extends ChangeNotifier {
       );
       final client = _client(overrideUrl: effectiveUrl, overrideToken: '');
       final grant = await client.claimPairing(code: code, deviceName: name);
+      if (!isPairingStillCurrent()) return false;
       if (grant.token.isEmpty) {
         _lastError = 'Server returned an empty device token.';
         return false;
       }
       _scopeGeneration++;
+      final postPairGen = _scopeGeneration;
       _syncedMessageIdsByStream.clear();
       _cancelPendingSyncs();
       _contextPacket = null;
@@ -561,8 +625,8 @@ class MemrovaController extends ChangeNotifier {
               : settings.memrovaProjectBindings,
         ),
       );
+      if (_disposed || postPairGen != _scopeGeneration) return false;
       _healthy = true;
-      final postPairGen = _scopeGeneration;
       final authed = _client(
         overrideUrl: effectiveUrl,
         overrideToken: grant.token,
@@ -577,13 +641,17 @@ class MemrovaController extends ChangeNotifier {
       } catch (e) {
         reportCaughtError('MEMROVA_POST_PAIR', e, null, 'DEBUG');
       }
-      _lastStatusNotice = 'Device paired successfully.';
+      if (!_disposed && postPairGen == _scopeGeneration) {
+        _lastStatusNotice = 'Device paired successfully.';
+      }
       return true;
     } catch (e) {
-      _lastError = e.toString();
+      if (isPairingStillCurrent()) {
+        _lastError = e.toString();
+      }
       return false;
     } finally {
-      _pairing = false;
+      _pairingInFlightCount--;
       _emit();
     }
   }
@@ -797,24 +865,66 @@ class MemrovaController extends ChangeNotifier {
 
     if (_inFlightSyncStreams.contains(stream)) {
       final completer = Completer<List<String>>();
-      final existing = _pendingSyncByStream[stream];
-      final completers = <Completer<List<String>>>[
-        if (existing != null) ...existing.completers,
-        completer,
-      ];
-      _pendingSyncByStream[stream] = _PendingSyncRequest(
-        generation: scope.generation,
-        cascadeId: cascadeId,
-        steps: List<ChatStep>.of(steps),
-        title: title,
-        model: model,
-        force: (existing?.force ?? false) || force,
-        workspaceUriOverride: workspaceUriOverride,
-        completers: completers,
+      final queue = _pendingSyncQueuesByStream.putIfAbsent(
+        stream,
+        () => LinkedHashMap<String, _PendingSyncRequest>(),
       );
+      final queueKey = '${scope.workspaceUri}\u0000$cascadeId';
+      final existing = queue[queueKey];
+      if (existing != null &&
+          existing.scope.sameIdentity(scope) &&
+          existing.requireActiveWorkspaceMatch == requireActiveWsMatch) {
+        queue[queueKey] = _PendingSyncRequest(
+          scope: scope,
+          requireActiveWorkspaceMatch: requireActiveWsMatch,
+          cascadeId: cascadeId,
+          steps: List<ChatStep>.of(steps),
+          title: title,
+          model: model,
+          force: existing.force || force,
+          completers: [...existing.completers, completer],
+        );
+      } else {
+        if (existing != null) {
+          for (final c in existing.completers) {
+            if (!c.isCompleted) c.complete(const []);
+          }
+        }
+        queue[queueKey] = _PendingSyncRequest(
+          scope: scope,
+          requireActiveWorkspaceMatch: requireActiveWsMatch,
+          cascadeId: cascadeId,
+          steps: List<ChatStep>.of(steps),
+          title: title,
+          model: model,
+          force: force,
+          completers: [completer],
+        );
+      }
       return completer.future;
     }
 
+    return _executeSyncWithScope(
+      scope: scope,
+      requireActiveWsMatch: requireActiveWsMatch,
+      cascadeId: cascadeId,
+      steps: List<ChatStep>.of(steps),
+      title: title,
+      model: model,
+      force: force,
+    );
+  }
+
+  Future<List<String>> _executeSyncWithScope({
+    required _MemrovaScopeSnapshot scope,
+    required bool requireActiveWsMatch,
+    required String cascadeId,
+    required List<ChatStep> steps,
+    required String? title,
+    required String? model,
+    required bool force,
+  }) async {
+    final stream = scope.stream;
     final client = _clientForScope(scope);
     _inFlightSyncStreams.add(stream);
     _syncing = true;
@@ -972,28 +1082,50 @@ class MemrovaController extends ChangeNotifier {
       _inFlightSyncStreams.remove(stream);
       _syncing = _inFlightSyncStreams.isNotEmpty;
       _emit();
-      final pending = _pendingSyncByStream.remove(stream);
-      if (pending != null) {
-        if (!_disposed && pending.generation == _scopeGeneration) {
-          unawaited(_runPendingSync(pending));
-        } else {
-          for (final c in pending.completers) {
-            if (!c.isCompleted) c.complete(const []);
-          }
-        }
+      _drainNextPendingSync(stream);
+    }
+  }
+
+  void _drainNextPendingSync(String stream) {
+    while (true) {
+      final queue = _pendingSyncQueuesByStream[stream];
+      if (queue == null || queue.isEmpty) {
+        _pendingSyncQueuesByStream.remove(stream);
+        return;
       }
+      final firstKey = queue.keys.first;
+      final req = queue.remove(firstKey)!;
+      if (queue.isEmpty) {
+        _pendingSyncQueuesByStream.remove(stream);
+      }
+      final stillValid =
+          _isScopeValid(
+            req.scope,
+            requireActiveWorkspaceMatch: req.requireActiveWorkspaceMatch,
+          ) &&
+          (req.force || settings.memrovaAutoSync) &&
+          (req.force || !isWorkspaceUnbound(req.scope.workspaceUri));
+      if (!stillValid) {
+        for (final c in req.completers) {
+          if (!c.isCompleted) c.complete(const []);
+        }
+        continue;
+      }
+      unawaited(_runPendingSync(req));
+      return;
     }
   }
 
   Future<void> _runPendingSync(_PendingSyncRequest req) async {
     try {
-      final result = await syncConversationSteps(
+      final result = await _executeSyncWithScope(
+        scope: req.scope,
+        requireActiveWsMatch: req.requireActiveWorkspaceMatch,
         cascadeId: req.cascadeId,
         steps: req.steps,
         title: req.title,
         model: req.model,
         force: req.force,
-        workspaceUriOverride: req.workspaceUriOverride,
       );
       for (final c in req.completers) {
         if (!c.isCompleted) c.complete(result);

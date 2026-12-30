@@ -1371,5 +1371,381 @@ void main() {
         expect(pushedTexts, containsAll(['Turn 1 prompt', 'Turn 1 reply']));
       },
     );
+
+    test(
+      'Round 2 P1-1a: pending sync preserves distinct CIDs (A, B, C) without dropping B or mixing IDs',
+      () async {
+        final gateA = Completer<void>();
+        var gitCalls = 0;
+        final pushedByText = <String, String>{};
+        const settings = ClientSettings(
+          activeWorkspaceUri: 'file:///repo/shared',
+          memrovaEnabled: true,
+          memrovaUrl: 'http://127.0.0.1:4190',
+          memrovaToken: 'valid_token_123456789012345678901234567890',
+          memrovaProjectBindings: {'file:///repo/shared': 'shared'},
+        );
+        final ctrl = MemrovaController(
+          readSettings: () => settings,
+          updateSettings: (_) {},
+          readHomeDir: () => '',
+          reloadMcpServers: ({String? serverName}) async {},
+          readActiveProfileId: () => 'default',
+          readActiveCascadeId: () => 'cid-a',
+          readActiveSteps: () => const [],
+          readActiveConversationTitle: () => null,
+          readActiveModelLabel: () => null,
+          httpClientFactory: () => _FakeHttpClient((method, uri, _, body) {
+            if (uri.path == '/v1/sync/pull') {
+              return (
+                statusCode: 200,
+                payload: {
+                  'stream': 'project:shared',
+                  'epoch': 'ep1',
+                  'cursor': 'c1',
+                  'barrier': 'b1',
+                  'events': const [],
+                  'more': false,
+                },
+              );
+            }
+            final ops = ((body as Map)['operations'] as List)
+                .cast<Map<String, dynamic>>();
+            for (final op in ops) {
+              final payload = op['payload'] as Map<String, dynamic>;
+              pushedByText[payload['redacted_text'].toString()] =
+                  payload['id'].toString();
+            }
+            return (
+              statusCode: 200,
+              payload: {
+                'stream': body['stream'],
+                'epoch': body['epoch'],
+                'results': [
+                  for (final op in ops)
+                    {'op_id': op['op_id'], 'outcome': 'applied', 'revision': 1},
+                ],
+              },
+            );
+          }),
+          gitRunner: (_) async {
+            gitCalls++;
+            if (gitCalls == 1) await gateA.future;
+            return (exitCode: 0, stdout: 'main\n', stderr: '');
+          },
+        );
+        addTearDown(ctrl.dispose);
+
+        ChatStep msg(String text) => ChatStep(
+          index: 0,
+          kind: ChatStepKind.userInput,
+          rawType: 'CORTEX_STEP_TYPE_USER_INPUT',
+          status: 'CORTEX_STEP_STATUS_DONE',
+          title: 'User',
+          text: text,
+        );
+
+        final futA = ctrl.syncConversationSteps(
+          cascadeId: 'cid-a',
+          steps: [msg('Message from A')],
+        );
+        final futB1 = ctrl.syncConversationSteps(
+          cascadeId: 'cid-b',
+          steps: [msg('Message from B1')],
+        );
+        final futB2 = ctrl.syncConversationSteps(
+          cascadeId: 'cid-b',
+          steps: [msg('Message from B1'), ChatStep(
+            index: 1,
+            kind: ChatStepKind.plannerResponse,
+            rawType: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+            status: 'CORTEX_STEP_STATUS_DONE',
+            title: 'Assistant',
+            text: 'Message from B2',
+          )],
+        );
+        final futC = ctrl.syncConversationSteps(
+          cascadeId: 'cid-c',
+          steps: [msg('Message from C')],
+        );
+
+        gateA.complete();
+        final idsA = await futA;
+        final idsB1 = await futB1;
+        final idsB2 = await futB2;
+        final idsC = await futC;
+
+        expect(idsA, [pushedByText['Message from A']]);
+        expect(idsB1, [
+          pushedByText['Message from B1'],
+          pushedByText['Message from B2'],
+        ]);
+        expect(idsB2, idsB1);
+        expect(idsC, [pushedByText['Message from C']]);
+        expect(idsB1.toSet().intersection(idsC.toSet()), isEmpty);
+        expect(
+          pushedByText.keys,
+          containsAll([
+            'Message from A',
+            'Message from B1',
+            'Message from B2',
+            'Message from C',
+          ]),
+        );
+      },
+    );
+
+    test(
+      'Round 2 P1-1b: pending sync does not leak into a newly selected workspace on drain',
+      () async {
+        final gateA = Completer<void>();
+        final pushedStreams = <String>[];
+        var settings = const ClientSettings(
+          activeWorkspaceUri: 'file:///repo/ws1',
+          memrovaEnabled: true,
+          memrovaUrl: 'http://127.0.0.1:4190',
+          memrovaToken: 'valid_token_123456789012345678901234567890',
+          memrovaProjectBindings: {
+            'file:///repo/ws1': 'proj1',
+            'file:///repo/ws2': 'proj2',
+          },
+        );
+        final ctrl = MemrovaController(
+          readSettings: () => settings,
+          updateSettings: (next) => settings = next,
+          readHomeDir: () => '',
+          reloadMcpServers: ({String? serverName}) async {},
+          readActiveProfileId: () => 'default',
+          readActiveCascadeId: () => 'cid-a',
+          readActiveSteps: () => const [],
+          readActiveConversationTitle: () => null,
+          readActiveModelLabel: () => null,
+          httpClientFactory: () => _FakeHttpClient((method, uri, _, body) {
+            if (uri.path == '/v1/sync/push') {
+              pushedStreams.add((body as Map)['stream'].toString());
+            }
+            return (
+              statusCode: 200,
+              payload: {
+                'stream': uri.queryParameters['stream'] ?? 'project:proj1',
+                'epoch': 'ep1',
+                'cursor': 'c1',
+                'barrier': 'b1',
+                'events': const [],
+                'more': false,
+              },
+            );
+          }),
+          gitRunner: (_) async {
+            if (!gateA.isCompleted) await gateA.future;
+            return (exitCode: 0, stdout: 'main\n', stderr: '');
+          },
+        );
+        addTearDown(ctrl.dispose);
+
+        const stepA = ChatStep(
+          index: 0,
+          kind: ChatStepKind.userInput,
+          rawType: 'CORTEX_STEP_TYPE_USER_INPUT',
+          status: 'CORTEX_STEP_STATUS_DONE',
+          title: 'User',
+          text: 'WS1 chat A',
+        );
+        const stepB = ChatStep(
+          index: 0,
+          kind: ChatStepKind.userInput,
+          rawType: 'CORTEX_STEP_TYPE_USER_INPUT',
+          status: 'CORTEX_STEP_STATUS_DONE',
+          title: 'User',
+          text: 'WS1 chat B',
+        );
+
+        final futA = ctrl.syncConversationSteps(
+          cascadeId: 'cid-a',
+          steps: const [stepA],
+        );
+        final futB = ctrl.syncConversationSteps(
+          cascadeId: 'cid-b',
+          steps: const [stepB],
+        );
+
+        // User switches workspace from ws1 to ws2 while A is in-flight and B is pending.
+        settings = settings.copyWith(activeWorkspaceUri: 'file:///repo/ws2');
+        gateA.complete();
+
+        expect(await futA, isEmpty);
+        expect(await futB, isEmpty);
+        expect(pushedStreams, isEmpty);
+      },
+    );
+
+    test(
+      'Round 2 P1-2: delayed pairing grant from server A cannot overwrite newer server B or disabled state',
+      () async {
+        final pairGateA = Completer<void>();
+        const urlA = 'http://127.0.0.1:4191';
+        const urlB = 'http://127.0.0.1:4192';
+
+        Future<({int statusCode, Object payload})> asyncRoute(
+          String method,
+          Uri uri,
+          Map<String, String> headers,
+          Object? body,
+        ) async {
+          if (uri.path == '/v1/pairings/claim' && uri.port == 4191) {
+            await pairGateA.future;
+            return (
+              statusCode: 200,
+              payload: {'id': 'dev-a', 'token': 'stale_token_from_A_123456'},
+            );
+          }
+          if (uri.path == '/health') {
+            return (statusCode: 200, payload: {'ok': true});
+          }
+          if (uri.path == '/v1/capabilities') {
+            return (
+              statusCode: 200,
+              payload: {'protocol': '1', 'fts5': true, 'features': []},
+            );
+          }
+          if (uri.path == '/v1/projects') {
+            return (statusCode: 200, payload: ['proj-b']);
+          }
+          return (statusCode: 200, payload: {'ok': true});
+        }
+
+        // Scenario 1: delayed claim A resolves after user switched to manual token on server B.
+        var settings = const ClientSettings(
+          activeWorkspaceUri: 'file:///repo/b',
+          memrovaEnabled: true,
+          memrovaUrl: urlA,
+        );
+        final ctrl = MemrovaController(
+          readSettings: () => settings,
+          updateSettings: (next) => settings = next,
+          readHomeDir: () => '',
+          reloadMcpServers: ({String? serverName}) async {},
+          readActiveProfileId: () => 'default',
+          readActiveCascadeId: () => null,
+          readActiveSteps: () => const [],
+          readActiveConversationTitle: () => null,
+          readActiveModelLabel: () => null,
+          httpClientFactory: () => _AsyncFakeHttpClient(asyncRoute),
+        );
+        addTearDown(ctrl.dispose);
+
+        final claimAFuture = ctrl.claimPairingCode(
+          '0123456789abcdef.abcdefghijklmnopqrstuvwxyz012345',
+          overrideUrl: urlA,
+        );
+        final manualOk = await ctrl.setManualToken(
+          'fresh_token_B_98765432109876543210',
+          overrideUrl: urlB,
+        );
+        expect(manualOk, isTrue);
+        settings = settings.copyWith(
+          memrovaProjectBindings: const {'file:///repo/b': 'proj-b'},
+        );
+
+        pairGateA.complete();
+        expect(await claimAFuture, isFalse);
+        expect(settings.memrovaUrl, urlB);
+        expect(settings.memrovaToken, 'fresh_token_B_98765432109876543210');
+        expect(settings.memrovaProjectBindings['file:///repo/b'], 'proj-b');
+
+        // Scenario 2: delayed claim A resolves after user disabled integration.
+        final pairGate2 = Completer<void>();
+        var settings2 = const ClientSettings(
+          memrovaEnabled: true,
+          memrovaUrl: urlA,
+        );
+        final ctrl2 = MemrovaController(
+          readSettings: () => settings2,
+          updateSettings: (next) => settings2 = next,
+          readHomeDir: () => '',
+          reloadMcpServers: ({String? serverName}) async {},
+          readActiveProfileId: () => 'default',
+          readActiveCascadeId: () => null,
+          readActiveSteps: () => const [],
+          readActiveConversationTitle: () => null,
+          readActiveModelLabel: () => null,
+          httpClientFactory: () => _AsyncFakeHttpClient((method, uri, h, b) async {
+            await pairGate2.future;
+            return (
+              statusCode: 200,
+              payload: {'id': 'dev-a2', 'token': 'stale_token_A2_123456'},
+            );
+          }),
+        );
+        addTearDown(ctrl2.dispose);
+
+        final claim2 = ctrl2.claimPairingCode(
+          '0123456789abcdef.abcdefghijklmnopqrstuvwxyz012345',
+          overrideUrl: urlA,
+        );
+        await ctrl2.setEnabled(false);
+        pairGate2.complete();
+        expect(await claim2, isFalse);
+        expect(settings2.memrovaEnabled, isFalse);
+        expect(settings2.memrovaToken, isEmpty);
+        expect(settings2.memrovaDeviceId, isEmpty);
+      },
+    );
   });
+}
+
+typedef _AsyncFakeRouteHandler =
+    Future<({int statusCode, Object payload})> Function(
+      String method,
+      Uri uri,
+      Map<String, String> headers,
+      Object? body,
+    );
+
+class _AsyncFakeRequest implements HttpClientRequest {
+  _AsyncFakeRequest(this.method, this.uri, this.handler);
+
+  @override
+  final String method;
+  @override
+  final Uri uri;
+  final _AsyncFakeRouteHandler handler;
+  @override
+  final _FakeHeaders headers = _FakeHeaders();
+  @override
+  bool followRedirects = true;
+  final BytesBuilder _body = BytesBuilder();
+
+  @override
+  void add(List<int> data) => _body.add(data);
+
+  @override
+  Future<HttpClientResponse> close() async {
+    final raw = utf8.decode(_body.takeBytes());
+    final decoded = raw.trim().isEmpty ? null : jsonDecode(raw);
+    final res = await handler(method, uri, Map.of(headers.map), decoded);
+    return _FakeResponse(res.statusCode, utf8.encode(jsonEncode(res.payload)));
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _AsyncFakeHttpClient implements HttpClient {
+  _AsyncFakeHttpClient(this.handler);
+
+  final _AsyncFakeRouteHandler handler;
+
+  @override
+  Duration? connectionTimeout;
+
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri url) async =>
+      _AsyncFakeRequest(method, url, handler);
+
+  @override
+  void close({bool force = false}) {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
