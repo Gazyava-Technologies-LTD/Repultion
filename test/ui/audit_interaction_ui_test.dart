@@ -663,4 +663,92 @@ void main() {
       expect(find.byKey(const ValueKey('artifact_proceed_3')), findsOneWidget);
     },
   );
+
+  test(
+    'approveArtifactFeedback reuses clientMessageId across timeout retry and skips duplicate send once cascade is running',
+    () async {
+      final sentMessageIds = <String>[];
+      var shouldTimeout = true;
+      final backend = _UiBackend();
+      final ctrl = _ProceedRetryController(
+        backend: backend,
+        onSendProceed: (clientMessageId) async {
+          sentMessageIds.add(clientMessageId);
+          if (shouldTimeout) {
+            throw TimeoutException('RPC timed out');
+          }
+          return const {};
+        },
+      );
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+      await ctrl.selectConversation('c-proceed');
+
+      // 1. First click times out -> returns false.
+      final first = await ctrl.approveArtifactFeedback(
+        artifactUri: 'file:///workspace/plan.md',
+        cascadeId: 'c-proceed',
+      );
+      expect(first, isFalse);
+      expect(sentMessageIds, hasLength(1));
+
+      // 2. Retry while cascade is still idle -> reuses the exact same clientMessageId.
+      shouldTimeout = false;
+      final second = await ctrl.approveArtifactFeedback(
+        artifactUri: 'file:///workspace/plan.md',
+        cascadeId: 'c-proceed',
+      );
+      expect(second, isTrue);
+      expect(sentMessageIds, hasLength(2));
+      expect(sentMessageIds[1], sentMessageIds[0]);
+
+      // 3. Ambiguous timeout where the server actually accepted and cascade is now running:
+      //    retry returns true WITHOUT sending a duplicate SendUserCascadeMessage.
+      shouldTimeout = true;
+      final third = await ctrl.approveArtifactFeedback(
+        artifactUri: 'file:///workspace/plan2.md',
+        cascadeId: 'c-proceed',
+      );
+      expect(third, isFalse);
+      expect(sentMessageIds, hasLength(3));
+
+      ctrl.markRunning('c-proceed');
+      final fourth = await ctrl.approveArtifactFeedback(
+        artifactUri: 'file:///workspace/plan2.md',
+        cascadeId: 'c-proceed',
+      );
+      expect(fourth, isTrue);
+      expect(sentMessageIds, hasLength(3));
+    },
+  );
+}
+
+class _ProceedRetryController extends HermeticTestController {
+  _ProceedRetryController({
+    required super.backend,
+    required this.onSendProceed,
+  });
+
+  final Future<Map<String, dynamic>> Function(String clientMessageId)
+  onSendProceed;
+
+  void markRunning(String cascadeId) {
+    conversationState.setRunState(cascadeId, (
+      status: 'CASCADE_RUN_STATUS_RUNNING',
+      idle: false,
+    ));
+  }
+
+  @override
+  Future<Map<String, dynamic>> rpc(
+    String method, [
+    Map<String, dynamic> body = const {},
+    String service = kLanguageServerService,
+    Duration timeout = const Duration(seconds: 30),
+  ]) async {
+    if (method == 'SendUserCascadeMessage') {
+      return onSendProceed(body['clientMessageId']?.toString() ?? '');
+    }
+    return const {};
+  }
 }

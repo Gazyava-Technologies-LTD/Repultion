@@ -4,8 +4,8 @@ import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/chat_page.dart';
 import 'package:agy_client/ui/pages/inspector/background_tasks.dart';
-import 'package:agy_client/ui/pages/inspector/navigation.dart';
 import 'package:agy_client/ui/pages/inspector/overview.dart';
+import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -429,6 +429,104 @@ void main() {
         expect(ctrl.stoppedTaskIds, ['t-ansi']);
 
         // Unmount before timer repeats so test finishes cleanly.
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'InspectorPanel header and body stay synchronized when auto-selected running task completes',
+      (tester) async {
+        final ctrl = _BgTaskController();
+        addTearDown(ctrl.dispose);
+        ctrl.mockOutputs['t-a'] = 'output A';
+        ctrl.mockOutputs['t-b'] = 'output B';
+        ctrl.mockOutputs['t-c'] = 'output C';
+
+        ctrl.setActiveChatState(
+          cascadeId: 'c-sync',
+          steps: const [],
+          accumulatedTasks: const [
+            BackgroundTaskItem(
+              id: 't-a',
+              label: 'Task Alpha',
+              command: 'echo alpha',
+              isRunning: false,
+            ),
+          ],
+          runningTasks: const [
+            BackgroundTaskItem(
+              id: 't-b',
+              label: 'Task Beta',
+              command: 'echo beta',
+              isRunning: true,
+            ),
+            BackgroundTaskItem(
+              id: 't-c',
+              label: 'Task Gamma',
+              command: 'echo gamma',
+              isRunning: true,
+            ),
+          ],
+        );
+
+        tester.view.physicalSize = const Size(960, 720);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          _wrap(
+            InspectorPanel(
+              controller: ctrl,
+              activeTab: InspectorTab.backgroundTasks,
+              onTabChanged: (_) {},
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+
+        // Auto-selection picks first running task (B) in BOTH header and body.
+        expect(find.text('Task Beta'), findsOneWidget);
+        expect(find.text('echo beta'), findsOneWidget);
+        expect(find.text('output B'), findsOneWidget);
+
+        // Task B finishes while Task C is still running -> BOTH header and body
+        // must advance synchronously to Task C.
+        ctrl.setActiveChatState(
+          cascadeId: 'c-sync',
+          steps: const [],
+          accumulatedTasks: const [
+            BackgroundTaskItem(
+              id: 't-a',
+              label: 'Task Alpha',
+              command: 'echo alpha',
+              isRunning: false,
+            ),
+            BackgroundTaskItem(
+              id: 't-b',
+              label: 'Task Beta',
+              command: 'echo beta',
+              isRunning: false,
+            ),
+          ],
+          runningTasks: const [
+            BackgroundTaskItem(
+              id: 't-c',
+              label: 'Task Gamma',
+              command: 'echo gamma',
+              isRunning: true,
+            ),
+          ],
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+
+        expect(find.text('Task Gamma'), findsOneWidget);
+        expect(find.text('echo gamma'), findsOneWidget);
+        expect(find.text('output C'), findsOneWidget);
+
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );

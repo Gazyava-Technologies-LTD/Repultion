@@ -57,7 +57,8 @@ class _InspectorBackgroundTasksTabState
   final ScrollController _scrollCtrl = ScrollController();
   Timer? _pollTimer;
   Timer? _copiedCmdTimer;
-  String? _selectedTaskId;
+  String? _manualSelectedTaskId;
+  String? _activeTaskId;
   String _output = '';
   bool _loading = false;
   bool _showTaskList = false;
@@ -90,7 +91,7 @@ class _InspectorBackgroundTasksTabState
   @override
   void initState() {
     super.initState();
-    _selectedTaskId = widget.focusedTaskId;
+    _manualSelectedTaskId = widget.focusedTaskId;
     _scrollCtrl.addListener(_onScroll);
     widget.controller.conversationChanges.addListener(_onConversationChanged);
     widget.controller.serverChanges.addListener(_onConversationChanged);
@@ -107,18 +108,20 @@ class _InspectorBackgroundTasksTabState
       oldWidget.controller.serverChanges.removeListener(_onConversationChanged);
       widget.controller.conversationChanges.addListener(_onConversationChanged);
       widget.controller.serverChanges.addListener(_onConversationChanged);
-      _selectedTaskId = widget.focusedTaskId;
+      _manualSelectedTaskId = widget.focusedTaskId;
       _resetOutputForScopeChange();
       _syncSelectionAndPoll();
       return;
     }
-    if (widget.focusedTaskId != oldWidget.focusedTaskId &&
-        widget.focusedTaskId != null &&
-        widget.focusedTaskId!.isNotEmpty &&
-        widget.focusedTaskId != _selectedTaskId) {
-      _selectedTaskId = widget.focusedTaskId;
-      _resetOutputForScopeChange();
-      _syncSelectionAndPoll();
+    if (widget.focusedTaskId != oldWidget.focusedTaskId) {
+      _manualSelectedTaskId = widget.focusedTaskId;
+      final nextSelected = _resolveSelected(
+        widget.controller.activeBackgroundTasks,
+      );
+      if (nextSelected?.id != _activeTaskId) {
+        _resetOutputForScopeChange();
+        _syncSelectionAndPoll();
+      }
     }
   }
 
@@ -163,13 +166,13 @@ class _InspectorBackgroundTasksTabState
         prevScope.$2 != widget.controller.serverContext ||
         prevScope.$3 != widget.controller.activeCascadeId;
     if (conversationChanged) {
-      _selectedTaskId = widget.focusedTaskId;
+      _manualSelectedTaskId = widget.focusedTaskId;
     }
     final selected = _resolveSelected(widget.controller.activeBackgroundTasks);
     final nextScope = _scopeForTaskId(selected?.id);
     if (nextScope != prevScope) {
       setState(() {
-        _selectedTaskId = selected?.id;
+        _activeTaskId = selected?.id;
         _activeScope = nextScope;
         _resetOutputForScopeChange();
         _selectedWasRunning = selected?.isRunning ?? false;
@@ -201,12 +204,12 @@ class _InspectorBackgroundTasksTabState
   }
 
   BackgroundTaskItem? _resolveSelected(List<BackgroundTaskItem> tasks) =>
-      resolveSelectedBackgroundTask(tasks, _selectedTaskId);
+      resolveSelectedBackgroundTask(tasks, _manualSelectedTaskId);
 
   void _syncSelectionAndPoll() {
     final tasks = widget.controller.activeBackgroundTasks;
     final selected = _resolveSelected(tasks);
-    _selectedTaskId = selected?.id;
+    _activeTaskId = selected?.id;
     _activeScope = _scopeForTaskId(selected?.id);
     _selectedWasRunning = selected?.isRunning ?? false;
     _configurePollTimer(selected);
@@ -266,7 +269,7 @@ class _InspectorBackgroundTasksTabState
     }
     try {
       final next = await widget.controller.readBackgroundTaskOutput(task);
-      if (!mounted || seq != _readSeq || _scopeForTaskId(_selectedTaskId) != (
+      if (!mounted || seq != _readSeq || _scopeForTaskId(_activeTaskId) != (
         key.$1,
         key.$2,
         key.$3,
@@ -294,7 +297,7 @@ class _InspectorBackgroundTasksTabState
           );
           if (current != null &&
               _inFlightKeyFor(current.id) == key &&
-              _scopeForTaskId(_selectedTaskId) ==
+              _scopeForTaskId(_activeTaskId) ==
                   (key.$1, key.$2, key.$3, key.$4)) {
             unawaited(_fetchOutput(current, silent: true));
           }
@@ -304,22 +307,28 @@ class _InspectorBackgroundTasksTabState
   }
 
   void _selectTask(BackgroundTaskItem task, {required bool closeSidebar}) {
-    if (_selectedTaskId == task.id) {
+    if (_manualSelectedTaskId == task.id && _activeTaskId == task.id) {
       if (closeSidebar && _showTaskList) {
         setState(() => _showTaskList = false);
       }
       return;
     }
+    final taskChanged = _activeTaskId != task.id;
     setState(() {
-      _selectedTaskId = task.id;
+      _manualSelectedTaskId = task.id;
+      _activeTaskId = task.id;
       _activeScope = _scopeForTaskId(task.id);
-      _resetOutputForScopeChange();
+      if (taskChanged) {
+        _resetOutputForScopeChange();
+      }
       _selectedWasRunning = task.isRunning;
       if (closeSidebar) _showTaskList = false;
     });
     widget.onTaskSelected?.call(task.id);
     _configurePollTimer(task);
-    unawaited(_fetchOutput(task));
+    if (taskChanged) {
+      unawaited(_fetchOutput(task));
+    }
   }
 
   Future<void> _copyCommand(String command) async {

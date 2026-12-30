@@ -132,6 +132,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
 
   int _swarmSubTab = 0; // 0 = Account Cluster, 1 = Swarm Board
   String? _selectedBackgroundTaskId;
+  (AgyController, int, String?)? _bgTaskScope;
 
   @override
   late final git = InspectorGitActions(
@@ -257,6 +258,17 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
 
   void _onConversationChanged() {
     if (!mounted) return;
+    final nextBgScope = (
+      widget.controller,
+      widget.controller.serverContext,
+      widget.controller.activeCascadeId,
+    );
+    if (_bgTaskScope != nextBgScope) {
+      _bgTaskScope = nextBgScope;
+      if (_selectedBackgroundTaskId != null) {
+        setState(() => _selectedBackgroundTaskId = null);
+      }
+    }
     diffs.syncScope();
     _syncTerminalScope();
   }

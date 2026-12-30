@@ -249,6 +249,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   bool _isViewingHistory = false;
   bool _cancelRequested = false;
   bool _disposed = false;
+  Future<void>? _activeIntegrationFuture;
   final Map<String, int> _inFlightNodeInteractions = <String, int>{};
   int _nodeInteractionTokenSeq = 0;
   bool isNodeInteractionPending(String profileId) =>
@@ -286,15 +287,25 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   );
 
   bool _releaseWorkerForCleanup(String profileId) {
-    if (_disposed ||
-        isRunning ||
-        _phase == HarnessPhase.awaitingPlanApproval ||
-        profileId == _controller.activeAccount.id) {
+    if (_disposed || _phase == HarnessPhase.awaitingPlanApproval) {
       return false;
     }
+    final hasActiveSlice = _slices.any(
+      (s) =>
+          (s.profileId == profileId || s.effectiveProfileId == profileId) &&
+          (s.status == HarnessNodeRunStatus.booting ||
+              s.status == HarnessNodeRunStatus.queued ||
+              s.status == HarnessNodeRunStatus.running ||
+              s.status == HarnessNodeRunStatus.waiting),
+    );
+    if (hasActiveSlice) return false;
+    if (profileId == _controller.activeAccount.id) {
+      return true;
+    }
     final status = _controller.poolWorkerStatusFor(profileId);
-    if (!status.isRunning && !status.isStarting) return false;
-    _nodes.powerOffNode(profileId);
+    if (status.isRunning || status.isStarting) {
+      _nodes.powerOffNode(profileId);
+    }
     return true;
   }
 
@@ -1210,16 +1221,124 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     return msg;
   }
 
-  Future<void> _runSwarmFollowupRounds(
+  Future<({List<HarnessSlice> runnable, Set<String> recreatedCascadeIds})>
+  _prepareSwarmTargetsForFollowup(
+    int runId,
+    List<HarnessSlice> targetSlices, {
+    required bool Function() stale,
+  }) async {
+    if (targetSlices.isEmpty || stale()) {
+      return (runnable: const <HarnessSlice>[], recreatedCascadeIds: <String>{});
+    }
+    final bootResults = await Future.wait([
+      for (final slice in targetSlices)
+        _nodes.ensureNodeRunning(slice.effectiveProfileId, isCancelled: stale),
+    ]);
+    if (stale()) {
+      return (runnable: const <HarnessSlice>[], recreatedCascadeIds: <String>{});
+    }
+
+    final bootedTargetIds = <String>{};
+    for (var i = 0; i < targetSlices.length; i++) {
+      final slice = targetSlices[i];
+      if (bootResults[i]) {
+        bootedTargetIds.add(slice.profileId);
+      } else {
+        _updateSliceByProfile(
+          slice.profileId,
+          (s) => s.copyWith(
+            status: HarnessNodeRunStatus.failed,
+            error: 'Worker account failed to start for board follow-up.',
+            finishedAt: DateTime.now(),
+          ),
+        );
+      }
+    }
+
+    // If a worker's isolated worktree was cleaned up after a previous clean
+    // merge (or no longer exists on disk), recreate a fresh isolated worktree
+    // and start a fresh cascade bound to that worktree instead of reusing a
+    // session whose workspace directory was deleted.
+    final needsFreshWorktree = <HarnessSlice>[];
+    final recreatedCascadeProfileIds = <String>{};
+    if (_runWorkspaceUri != null && _runWorkspaceUri!.isNotEmpty) {
+      for (final slice in targetSlices) {
+        if (!bootedTargetIds.contains(slice.profileId)) continue;
+        final current = _slices
+            .where((s) => s.profileId == slice.profileId)
+            .firstOrNull;
+        final wtPath = current?.worktreePath;
+        final exists =
+            wtPath != null &&
+            wtPath.isNotEmpty &&
+            await Directory(wtPath).exists();
+        if (!exists && current != null) {
+          if (wtPath != null) {
+            _updateSliceByProfile(
+              slice.profileId,
+              (s) => s.copyWith(clearWorktreePath: true),
+            );
+          }
+          needsFreshWorktree.add(current);
+          recreatedCascadeProfileIds.add(slice.profileId);
+        }
+      }
+      if (stale()) {
+        return (
+          runnable: const <HarnessSlice>[],
+          recreatedCascadeIds: <String>{},
+        );
+      }
+      if (needsFreshWorktree.isNotEmpty) {
+        await _worktrees.prepare(
+          runId,
+          needsFreshWorktree,
+          stale,
+          workspaceUri: _runWorkspaceUri,
+          detached: false,
+          failSliceOnError: true,
+          reportFailure: (message) {
+            reportCaughtError('HARNESS_SILENT_WORKTREE', message);
+            _preflightNotes = [..._preflightNotes, message];
+          },
+        );
+        if (stale()) {
+          return (
+            runnable: const <HarnessSlice>[],
+            recreatedCascadeIds: <String>{},
+          );
+        }
+      }
+    }
+
+    final runnableTargetSlices = [
+      for (final slice in targetSlices)
+        if (bootedTargetIds.contains(slice.profileId))
+          ?_slices
+              .where(
+                (s) =>
+                    s.profileId == slice.profileId &&
+                    s.status != HarnessNodeRunStatus.failed,
+              )
+              .firstOrNull,
+    ];
+    return (
+      runnable: runnableTargetSlices,
+      recreatedCascadeIds: recreatedCascadeProfileIds,
+    );
+  }
+
+  Future<Set<String>> _runSwarmFollowupRounds(
     int runId, {
     required int startAfterMsgCount,
     required bool Function() stale,
     int initialRound = 1,
   }) async {
+    final participatedProfileIds = <String>{};
     var cursor = startAfterMsgCount;
     var round = initialRound;
     final rosterOrder = activeRosterNames;
-    if (rosterOrder.isEmpty) return;
+    if (rosterOrder.isEmpty) return participatedProfileIds;
 
     while (!stale() && round < maxSwarmRounds) {
       final newMessages = _boardMessages.skip(cursor).toList();
@@ -1245,30 +1364,57 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       _phase = HarnessPhase.running;
       notifyListeners();
 
+      final roundSlices = <HarnessSlice>[];
+      final inboxByProfile = <String, List<ClusterSwarmMessage>>{};
+      for (final entry in inboxByRoster.entries) {
+        final slice = _slices
+            .where(
+              (s) => s.rosterName == entry.key && _isSwarmRosterEligible(s),
+            )
+            .firstOrNull;
+        if (slice == null) continue;
+        roundSlices.add(slice);
+        participatedProfileIds.add(slice.profileId);
+        inboxByProfile[slice.profileId] = entry.value;
+      }
+      if (roundSlices.isEmpty) continue;
+
+      final prepared = await _prepareSwarmTargetsForFollowup(
+        runId,
+        roundSlices,
+        stale: stale,
+      );
+      if (stale()) break;
+
       await Future.wait([
-        for (final entry in inboxByRoster.entries)
+        for (final slice in prepared.runnable)
           () async {
-            final slice = _slices
-                .where(
-                  (s) => s.rosterName == entry.key && _isSwarmRosterEligible(s),
-                )
-                .firstOrNull;
-            if (slice == null) return;
+            final needsFresh = prepared.recreatedCascadeIds.contains(
+              slice.profileId,
+            );
+            final incoming = needsFresh
+                ? _boardMessages.sublist(
+                    _boardMessages.length > 10
+                        ? _boardMessages.length - 10
+                        : 0,
+                  )
+                : (inboxByProfile[slice.profileId] ?? const []);
             final delivery = buildSwarmBoardDeliveryPrompt(
               rosterName: slice.rosterName,
-              incomingMessages: entry.value,
+              incomingMessages: incoming,
               finalRound: isFinalRound,
             );
             await _runNodeSlice(
               runId,
               slice.profileId,
               overridePrompt: delivery,
-              reuseExistingCascade: true,
+              reuseExistingCascade: !needsFresh,
               swarmRound: round,
             );
           }(),
       ]);
     }
+    return participatedProfileIds;
   }
 
   Future<void> _autoIntegrateSwarmWorktrees(
@@ -1276,13 +1422,25 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     required bool Function() stale,
   }) async {
     if (stale()) return;
-    final result = await _worktrees.autoIntegrateRun(
+    final integration = _worktrees.autoIntegrateRun(
       runId,
       _slices,
       isRunning: false,
       isCancelled: stale,
     );
-    if (stale()) return;
+    _activeIntegrationFuture = integration;
+    late final ({
+      List<String> mergedProfiles,
+      List<String> cleanedEmptyProfiles,
+      Map<String, String> pendingConflicts,
+    }) result;
+    try {
+      result = await integration;
+    } finally {
+      if (identical(_activeIntegrationFuture, integration)) {
+        _activeIntegrationFuture = null;
+      }
+    }
 
     String labelFor(String profileId) {
       final s = _slices.where((e) => e.profileId == profileId).firstOrNull;
@@ -1355,108 +1513,39 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       for (final name in targets)
         ?_slices.where((s) => s.rosterName == name).firstOrNull,
     ];
-    final bootResults = await Future.wait([
-      for (final slice in targetSlices)
-        _nodes.ensureNodeRunning(slice.effectiveProfileId, isCancelled: stale),
-    ]);
+    final prepared = await _prepareSwarmTargetsForFollowup(
+      runId,
+      targetSlices,
+      stale: stale,
+    );
     if (stale()) return;
 
-    final bootedTargetIds = <String>{};
-    for (var i = 0; i < targetSlices.length; i++) {
-      final slice = targetSlices[i];
-      if (bootResults[i]) {
-        bootedTargetIds.add(slice.profileId);
-      } else {
-        _updateSliceByProfile(
-          slice.profileId,
-          (s) => s.copyWith(
-            status: HarnessNodeRunStatus.failed,
-            error: 'Worker account failed to start for board follow-up.',
-            finishedAt: DateTime.now(),
-          ),
-        );
-      }
-    }
-
-    // If a worker's isolated worktree was cleaned up after a previous clean
-    // merge (or no longer exists on disk), recreate a fresh isolated worktree
-    // and start a fresh cascade bound to that worktree instead of reusing a
-    // session whose workspace directory was deleted.
-    final needsFreshWorktree = <HarnessSlice>[];
-    final recreatedCascadeProfileIds = <String>{};
-    if (_runWorkspaceUri != null && _runWorkspaceUri!.isNotEmpty) {
-      for (final slice in targetSlices) {
-        if (!bootedTargetIds.contains(slice.profileId)) continue;
-        final current = _slices
-            .where((s) => s.profileId == slice.profileId)
-            .firstOrNull;
-        final wtPath = current?.worktreePath;
-        final exists = wtPath != null &&
-            wtPath.isNotEmpty &&
-            await Directory(wtPath).exists();
-        if (!exists && current != null) {
-          if (wtPath != null) {
-            _updateSliceByProfile(
-              slice.profileId,
-              (s) => s.copyWith(clearWorktreePath: true),
-            );
-          }
-          needsFreshWorktree.add(current);
-          recreatedCascadeProfileIds.add(slice.profileId);
-        }
-      }
-      if (stale()) return;
-      if (needsFreshWorktree.isNotEmpty) {
-        await _worktrees.prepare(
-          runId,
-          needsFreshWorktree,
-          stale,
-          workspaceUri: _runWorkspaceUri,
-          detached: false,
-          failSliceOnError: true,
-          reportFailure: (message) {
-            reportCaughtError('HARNESS_SILENT_WORKTREE', message);
-            _preflightNotes = [..._preflightNotes, message];
-          },
-        );
-        if (stale()) return;
-      }
-    }
-
-    final runnableTargetSlices = [
-      for (final slice in targetSlices)
-        if (bootedTargetIds.contains(slice.profileId))
-          ?_slices
-              .where(
-                (s) =>
-                    s.profileId == slice.profileId &&
-                    s.status != HarnessNodeRunStatus.failed,
-              )
-              .firstOrNull,
-    ];
-
     await Future.wait([
-      for (final slice in runnableTargetSlices)
+      for (final slice in prepared.runnable)
         _runNodeSlice(
           runId,
           slice.profileId,
           overridePrompt: buildSwarmBoardDeliveryPrompt(
             rosterName: slice.rosterName,
-            incomingMessages: recreatedCascadeProfileIds.contains(slice.profileId)
+            incomingMessages:
+                prepared.recreatedCascadeIds.contains(slice.profileId)
                 ? _boardMessages.sublist(
-                    _boardMessages.length > 10 ? _boardMessages.length - 10 : 0,
+                    _boardMessages.length > 10
+                        ? _boardMessages.length - 10
+                        : 0,
                   )
                 : [userMsg],
             finalRound: maxSwarmRounds <= 1,
           ),
-          reuseExistingCascade:
-              !recreatedCascadeProfileIds.contains(slice.profileId),
+          reuseExistingCascade: !prepared.recreatedCascadeIds.contains(
+            slice.profileId,
+          ),
           swarmRound: 1,
         ),
     ]);
     if (stale()) return;
 
-    await _runSwarmFollowupRounds(
+    final followupParticipants = await _runSwarmFollowupRounds(
       runId,
       startAfterMsgCount: msgBefore + 1,
       stale: stale,
@@ -1467,9 +1556,12 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     await _autoIntegrateSwarmWorktrees(runId, stale: stale);
     if (stale()) return;
 
-    final targetIdSet = {for (final s in targetSlices) s.profileId};
+    final allParticipantIds = {
+      for (final s in targetSlices) s.profileId,
+      ...followupParticipants,
+    };
     final finalTargetSlices = _slices
-        .where((s) => targetIdSet.contains(s.profileId))
+        .where((s) => allParticipantIds.contains(s.profileId))
         .toList();
     final doneCount = finalTargetSlices
         .where((s) => s.status == HarnessNodeRunStatus.completed)
@@ -2255,16 +2347,26 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
               : s,
         )
         .toList();
-    _phase = HarnessPhase.cancelled;
-    _outcome = HarnessRunOutcome.cancelled;
-    _runFinishedAt = DateTime.now();
-    _persistCurrentRunToHistory();
-    notifyListeners();
+    final pendingIntegration = _activeIntegrationFuture;
     if (cancellations.isNotEmpty) {
       await Future.wait(cancellations);
     }
-    await _history.flush();
-    if (runId == _runSeq) _nodes.scheduleAutoSleepIfNeeded(afterRun: true);
+    if (pendingIntegration != null) {
+      try {
+        await pendingIntegration;
+      } catch (e, st) {
+        reportCaughtError('HARNESS_CANCEL_INTEGRATION', e, st, 'DEBUG');
+      }
+    }
+    if (!_disposed && runId == _runSeq) {
+      _phase = HarnessPhase.cancelled;
+      _outcome = HarnessRunOutcome.cancelled;
+      _runFinishedAt = DateTime.now();
+      _persistCurrentRunToHistory();
+      notifyListeners();
+      await _history.flush();
+      _nodes.scheduleAutoSleepIfNeeded(afterRun: true);
+    }
   }
 
   void resetRun() {

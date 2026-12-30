@@ -811,6 +811,7 @@ void main() {
       String? node1Worktree;
       late AccountHarnessOrchestrator harness;
       var cancelledDuringIntegrate = false;
+      Future<void>? cancelFuture;
 
       Future<({int exitCode, String stdout, String stderr})> cancellingGit(
         List<String> args,
@@ -818,7 +819,7 @@ void main() {
         // Trigger cancel right when auto-integrate begins committing/merging.
         if (!cancelledDuringIntegrate && args.contains('commit')) {
           cancelledDuringIntegrate = true;
-          harness.cancelRun();
+          cancelFuture = harness.cancelRun();
         }
         return _runRealGit(args);
       }
@@ -858,9 +859,179 @@ void main() {
         });
 
         await harness.startRun('Write cancel.txt');
+        await cancelFuture;
         expect(cancelledDuringIntegrate, isTrue);
         expect(harness.phase, HarnessPhase.cancelled);
         expect(await File(p.join(repo.path, 'cancel.txt')).exists(), isFalse);
+      } finally {
+        await harness.cleanupWorktrees(force: true);
+        harness.dispose();
+        ctrl.dispose();
+      }
+    },
+  );
+
+  test(
+    'Indirect @mention in board follow-up recreates cleaned worktree and propagates peer failure to outcome',
+    () async {
+      final repo = await _initTempGitRepo();
+      final wsUri = pathToFileUri(repo.path);
+      final worktreesSeen = <String, String>{};
+      var node2FollowupCount = 0;
+
+      final backend = _SwarmTestBackend(
+        settings: _twoSwarmAccounts(workspaceUri: wsUri),
+        onPrompt: (profileId, cid, prompt, _) async {
+          if (prompt.contains('Split the following user request')) {
+            return jsonEncode([
+              {'title': 'A', 'prompt': 'Initial A'},
+              {'title': 'B', 'prompt': 'Initial B'},
+            ]);
+          }
+          if (prompt.contains('Synthesize them into one clear')) {
+            return 'Initial done.';
+          }
+          if (profileId == 'default') {
+            if (prompt.contains('ask B to fail')) {
+              return 'Delegating to @node-2: trigger failure now';
+            }
+            if (prompt.contains('ask B to write indirect')) {
+              return 'Delegating to @node-2: please create indirect.txt';
+            }
+            return 'Initial A ok.';
+          }
+          // acc_2 (@node-2)
+          if (prompt.contains('trigger failure now')) {
+            throw StateError('indirect peer failed');
+          }
+          if (prompt.contains('create indirect.txt')) {
+            node2FollowupCount++;
+            final wt = worktreesSeen['acc_2'];
+            expect(wt, isNotNull);
+            expect(await Directory(wt!).exists(), isTrue);
+            await File(p.join(wt, 'indirect.txt')).writeAsString('from B\n');
+            return 'Created indirect.txt cleanly.';
+          }
+          return 'Initial B ok.';
+        },
+      );
+      final ctrl = createHermeticController(backend: backend);
+      await ctrl.initialize();
+      final harness = AccountHarnessOrchestrator(ctrl, gitRunner: _runRealGit);
+      try {
+        harness.setAutoSleepMinutes(0);
+        harness.setAutoFailover(false);
+        harness.addListener(() {
+          for (final s in harness.slices) {
+            if (s.worktreePath != null && s.worktreePath!.isNotEmpty) {
+              worktreesSeen[s.profileId] = s.worktreePath!;
+            }
+          }
+        });
+
+        await harness.startRun('Initial swarm');
+        expect(harness.phase, HarnessPhase.completed);
+        expect(harness.knownWorktrees, isEmpty);
+
+        // User addresses @node-1 only; @node-1 indirectly mentions @node-2 whose worktree was cleaned.
+        await harness.postBoardMessage('@node-1 ask B to write indirect');
+        expect(harness.phase, HarnessPhase.completed);
+        expect(harness.outcome, HarnessRunOutcome.success);
+        expect(node2FollowupCount, 1);
+        expect(await File(p.join(repo.path, 'indirect.txt')).exists(), isTrue);
+        expect(harness.knownWorktrees, isEmpty);
+
+        // User addresses @node-1 only; @node-1 mentions @node-2 which fails -> outcome must be partial, not success.
+        await harness.postBoardMessage('@node-1 ask B to fail');
+        expect(harness.phase, HarnessPhase.completed);
+        expect(harness.outcome, HarnessRunOutcome.partial);
+      } finally {
+        await harness.cleanupWorktrees(force: true);
+        harness.dispose();
+        ctrl.dispose();
+      }
+    },
+  );
+
+  test(
+    'cancelRun waits for in-flight git merge and skips subsequent worktree remove',
+    () async {
+      final repo = await _initTempGitRepo();
+      final wsUri = pathToFileUri(repo.path);
+      String? node1Worktree;
+      final mergeStarted = Completer<void>();
+      final releaseMerge = Completer<void>();
+      var removeAfterCancel = false;
+      var cancelIssued = false;
+
+      Future<({int exitCode, String stdout, String stderr})> delayedMergeGit(
+        List<String> args,
+      ) async {
+        if (args.contains('merge') && !mergeStarted.isCompleted) {
+          mergeStarted.complete();
+          await releaseMerge.future;
+        }
+        if (cancelIssued && args.contains('worktree') && args.contains('remove')) {
+          removeAfterCancel = true;
+        }
+        return _runRealGit(args);
+      }
+
+      final backend = _SwarmTestBackend(
+        settings: _twoSwarmAccounts(workspaceUri: wsUri),
+        onPrompt: (profileId, cid, prompt, _) async {
+          if (prompt.contains('Split the following user request')) {
+            return jsonEncode([
+              {'title': 'Edit', 'prompt': 'Write inflight.txt'},
+              {'title': 'Read', 'prompt': 'Check'},
+            ]);
+          }
+          if (prompt.contains('Synthesize them into one clear')) {
+            return 'Done.';
+          }
+          if (profileId == 'default' && node1Worktree != null) {
+            await File(
+              p.join(node1Worktree!, 'inflight.txt'),
+            ).writeAsString('in flight\n');
+            return 'Wrote inflight.txt';
+          }
+          return 'Checked.';
+        },
+      );
+      final ctrl = createHermeticController(backend: backend);
+      await ctrl.initialize();
+      final harness = AccountHarnessOrchestrator(
+        ctrl,
+        gitRunner: delayedMergeGit,
+      );
+      try {
+        harness.setAutoSleepMinutes(0);
+        harness.addListener(() {
+          for (final s in harness.slices) {
+            if (s.profileId == 'default' && s.worktreePath != null) {
+              node1Worktree = s.worktreePath;
+            }
+          }
+        });
+
+        final runFuture = harness.startRun('Write inflight.txt');
+        await mergeStarted.future;
+
+        // Cancel while git merge is actively in flight.
+        cancelIssued = true;
+        var cancelCompleted = false;
+        final cancelFuture = harness.cancelRun().then((_) {
+          cancelCompleted = true;
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        // cancelRun must wait for the in-flight integration before finalizing.
+        expect(cancelCompleted, isFalse);
+
+        releaseMerge.complete();
+        await Future.wait([runFuture, cancelFuture]);
+
+        expect(harness.phase, HarnessPhase.cancelled);
+        expect(removeAfterCancel, isFalse);
       } finally {
         await harness.cleanupWorktrees(force: true);
         harness.dispose();

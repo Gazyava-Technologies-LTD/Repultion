@@ -1644,30 +1644,105 @@ fn format_gitconfig_include_path(path: &Path) -> String {
     format!("\"{escaped}\"")
 }
 
-/// Writes an isolated profile `.gitconfig` that includes the host's global Git
-/// configuration in Git's native precedence order (XDG config first on Windows
-/// when `XDG_CONFIG_HOME` is unset, then `~/.gitconfig`) without setting
-/// `GIT_CONFIG_GLOBAL`, so `$XDG_CONFIG_HOME/git/config` stays active.
+const MANAGED_GITCONFIG_START: &str = "# >>> repultion managed host gitconfig >>>\n";
+const MANAGED_GITCONFIG_END: &str = "# <<< repultion managed host gitconfig <<<\n";
+const LEGACY_MANAGED_GITCONFIG_HEADER: &str =
+    "# Managed by Repultion to preserve host global git config inside isolated profile HOME.";
+
+/// Atomically updates only the managed host-config `[include]` section of an
+/// isolated profile `.gitconfig` in Git's native precedence order (XDG config
+/// first on Windows when `XDG_CONFIG_HOME` is unset, then `~/.gitconfig`)
+/// without setting `GIT_CONFIG_GLOBAL`. Preserves any user-authored profile
+/// settings placed outside the managed markers and refuses to follow symlinks
+/// or overwrite non-regular files.
 pub(crate) fn sync_profile_gitconfig(
     profile_home_dir: &Path,
     real_home_dir: &Path,
     is_windows: bool,
     has_explicit_xdg_config_home: bool,
 ) -> std::io::Result<()> {
-    let mut contents = String::from(
-        "# Managed by Repultion to preserve host global git config inside isolated profile HOME.\n",
-    );
+    use std::io::Write as _;
+
+    let target = profile_home_dir.join(".gitconfig");
+    let existing = match std::fs::symlink_metadata(&target) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "refusing to overwrite symlink or non-regular profile .gitconfig",
+                ));
+            }
+            Some(std::fs::read_to_string(&target)?)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err),
+    };
+
+    let mut managed_block = String::from(MANAGED_GITCONFIG_START);
     if is_windows && !has_explicit_xdg_config_home {
         let xdg_git = real_home_dir.join(".config").join("git").join("config");
-        contents.push_str("[include]\n\tpath = ");
-        contents.push_str(&format_gitconfig_include_path(&xdg_git));
-        contents.push('\n');
+        managed_block.push_str("[include]\n\tpath = ");
+        managed_block.push_str(&format_gitconfig_include_path(&xdg_git));
+        managed_block.push('\n');
     }
     let real_gitconfig = real_home_dir.join(".gitconfig");
-    contents.push_str("[include]\n\tpath = ");
-    contents.push_str(&format_gitconfig_include_path(&real_gitconfig));
-    contents.push('\n');
-    std::fs::write(profile_home_dir.join(".gitconfig"), contents)
+    managed_block.push_str("[include]\n\tpath = ");
+    managed_block.push_str(&format_gitconfig_include_path(&real_gitconfig));
+    managed_block.push('\n');
+    managed_block.push_str(MANAGED_GITCONFIG_END);
+
+    let updated = match existing {
+        None => managed_block,
+        Some(ref current) => {
+            if let (Some(start), Some(rel_end)) = (
+                current.find(MANAGED_GITCONFIG_START),
+                current.find(MANAGED_GITCONFIG_END),
+            ) {
+                if start < rel_end {
+                    let end = rel_end + MANAGED_GITCONFIG_END.len();
+                    let mut next = String::with_capacity(current.len() + managed_block.len());
+                    next.push_str(&current[..start]);
+                    next.push_str(&managed_block);
+                    next.push_str(&current[end..]);
+                    next
+                } else {
+                    format!("{managed_block}\n{current}")
+                }
+            } else if current.is_empty()
+                || (current.starts_with(LEGACY_MANAGED_GITCONFIG_HEADER)
+                    && !current.lines().any(|line| {
+                        let trimmed = line.trim();
+                        trimmed.starts_with('[') && !trimmed.eq_ignore_ascii_case("[include]")
+                    }))
+            {
+                managed_block
+            } else {
+                // Prepend host includes so any user-authored `git config --global`
+                // entries already in the profile override host defaults (last wins).
+                format!("{managed_block}\n{current}")
+            }
+        }
+    };
+
+    if existing.as_deref() == Some(updated.as_str()) {
+        return Ok(());
+    }
+
+    let mut temp = tempfile::NamedTempFile::new_in(profile_home_dir)?;
+    temp.write_all(updated.as_bytes())?;
+    temp.as_file().sync_all()?;
+
+    // Re-verify target is still not a symlink right before persisting.
+    if let Ok(meta) = std::fs::symlink_metadata(&target) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "refusing to overwrite symlink or non-regular profile .gitconfig",
+            ));
+        }
+    }
+
+    temp.persist(&target).map(|_| ()).map_err(|e| e.error)
 }
 
 pub(crate) fn build_server_env_overrides_with(
@@ -2867,6 +2942,103 @@ while True:
         assert_eq!(run_git("user.name"), "Host User");
         // ~/.gitconfig must take precedence over XDG config.
         assert_eq!(run_git("user.email"), "home@example.com");
+    }
+
+    #[test]
+    fn profile_gitconfig_preserves_existing_user_config_and_rejects_nonregular_or_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_home = dir.path().join("real-home");
+        let profile_home = dir.path().join("profile-home");
+        std::fs::create_dir_all(real_home.join(".config").join("git")).unwrap();
+        std::fs::create_dir_all(&profile_home).unwrap();
+        std::fs::write(
+            real_home.join(".config").join("git").join("config"),
+            "[credential]\n\thelper = xdg-store\n",
+        )
+        .unwrap();
+        std::fs::write(
+            real_home.join(".gitconfig"),
+            "[user]\n\tname = Host User\n\temail = host@example.com\n",
+        )
+        .unwrap();
+
+        let profile_gitconfig = profile_home.join(".gitconfig");
+        std::fs::write(
+            &profile_gitconfig,
+            "[user]\n\tname = Profile Custom\n[alias]\n\tst = status\n",
+        )
+        .unwrap();
+
+        let is_windows = cfg!(target_os = "windows");
+        sync_profile_gitconfig(&profile_home, &real_home, is_windows, false).unwrap();
+        // Second call must be idempotent without duplicating managed markers.
+        sync_profile_gitconfig(&profile_home, &real_home, is_windows, false).unwrap();
+
+        let content = std::fs::read_to_string(&profile_gitconfig).unwrap();
+        assert_eq!(content.matches(MANAGED_GITCONFIG_START).count(), 1);
+        assert_eq!(content.matches(MANAGED_GITCONFIG_END).count(), 1);
+        assert!(content.contains("name = Profile Custom"));
+        assert!(content.contains("st = status"));
+
+        let git_available = std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if git_available {
+            let work_dir = dir.path().join("work");
+            std::fs::create_dir_all(&work_dir).unwrap();
+            let run_git = |key: &str| -> String {
+                let mut cmd = std::process::Command::new("git");
+                cmd.current_dir(&work_dir)
+                    .args(["config", "--get", key])
+                    .env_remove("GIT_CONFIG_GLOBAL")
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env_remove("XDG_CONFIG_HOME")
+                    .env("HOME", &profile_home);
+                if is_windows {
+                    cmd.env("USERPROFILE", &profile_home);
+                } else {
+                    cmd.env("XDG_CONFIG_HOME", real_home.join(".config"));
+                }
+                let out = cmd.output().unwrap();
+                assert!(out.status.success());
+                String::from_utf8_lossy(&out.stdout).trim().to_string()
+            };
+            // Profile's own settings survive and take precedence over host config.
+            assert_eq!(run_git("user.name"), "Profile Custom");
+            assert_eq!(run_git("alias.st"), "status");
+            // Host settings not overridden by profile remain visible.
+            assert_eq!(run_git("user.email"), "host@example.com");
+            assert_eq!(run_git("credential.helper"), "xdg-store");
+        }
+
+        // Non-regular target (directory) must be rejected without modifying it.
+        let non_reg_profile = dir.path().join("nonreg-profile");
+        std::fs::create_dir_all(non_reg_profile.join(".gitconfig")).unwrap();
+        let err = sync_profile_gitconfig(&non_reg_profile, &real_home, is_windows, false)
+            .expect_err("directory .gitconfig must be rejected");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(non_reg_profile.join(".gitconfig").is_dir());
+
+        // Symlink target must be rejected without modifying the symlink destination.
+        let sym_profile = dir.path().join("sym-profile");
+        std::fs::create_dir_all(&sym_profile).unwrap();
+        let external_target = dir.path().join("external.gitconfig");
+        std::fs::write(&external_target, "[user]\n\tname = Untouched Target\n").unwrap();
+        let sym_path = sym_profile.join(".gitconfig");
+        #[cfg(unix)]
+        let sym_created = std::os::unix::fs::symlink(&external_target, &sym_path).is_ok();
+        #[cfg(windows)]
+        let sym_created = std::os::windows::fs::symlink_file(&external_target, &sym_path).is_ok();
+        if sym_created {
+            let err = sync_profile_gitconfig(&sym_profile, &real_home, is_windows, false)
+                .expect_err("symlink .gitconfig must be rejected");
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+            assert_eq!(
+                std::fs::read_to_string(&external_target).unwrap(),
+                "[user]\n\tname = Untouched Target\n"
+            );
+        }
     }
 
     #[cfg(target_os = "linux")]
