@@ -105,7 +105,7 @@ class _SidebarProjectsState extends State<SidebarProjects> {
               onPressed: ctrl.serverStatus.isRunning
                   ? () => shell.createNewProject(ctrl)
                   : null,
-              icon: const Icon(Icons.create_new_folder_outlined),
+              icon: const Icon(Symbols.create_new_folder_rounded),
             ),
             PopupMenuButton<String>(
               popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
@@ -144,7 +144,7 @@ class _SidebarProjectsState extends State<SidebarProjects> {
                 width: 32,
                 height: 32,
                 child: Icon(
-                  Icons.tune_rounded,
+                  Symbols.tune_rounded,
                   size: ExpressiveIconSize.inline,
                   color: scheme.onSurfaceVariant,
                 ),
@@ -157,21 +157,125 @@ class _SidebarProjectsState extends State<SidebarProjects> {
           curve: ExpressiveMotion.emphasizedDecelerate,
           alignment: Alignment.topCenter,
           child: (shell.projectsSectionExpanded || query.isNotEmpty)
-              ? Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (final proj in projects)
-                      ..._buildProjectGroup(
-                        context,
-                        shell,
-                        ctrl,
-                        proj,
-                        convById,
-                        internalProjectConvIds,
-                        query,
-                      ),
-                  ],
-                )
+              ? () {
+                  bool hasVisibleConvs(ProjectItem p) => p.conversationIds.any((
+                    id,
+                  ) {
+                    final c = convById[id];
+                    return c != null &&
+                        !c.archived &&
+                        !c.isHiddenFromSidebar &&
+                        !internalProjectConvIds.contains(c.cascadeId);
+                  });
+
+                  final activeProjects = <ProjectItem>[];
+                  final emptyProjects = <ProjectItem>[];
+                  for (final proj in projects) {
+                    if (hasVisibleConvs(proj)) {
+                      activeProjects.add(proj);
+                    } else {
+                      emptyProjects.add(proj);
+                    }
+                  }
+                  final collapseEmpty =
+                      query.isEmpty &&
+                      shell.sidebarFilter == 'all' &&
+                      !shell.hideEmptyProjects &&
+                      activeProjects.isNotEmpty &&
+                      emptyProjects.length >= 2;
+                  final primaryProjects = collapseEmpty
+                      ? activeProjects
+                      : projects;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (final proj in primaryProjects)
+                        ..._buildProjectGroup(
+                          context,
+                          shell,
+                          ctrl,
+                          proj,
+                          convById,
+                          internalProjectConvIds,
+                          query,
+                        ),
+                      if (collapseEmpty) ...[
+                        const SizedBox(height: 4),
+                        InkWell(
+                          borderRadius: ExpressiveShape.radius(
+                            ExpressiveShape.medium,
+                          ),
+                          onTap: () => shell.updateShell(
+                            () => shell.emptyProjectsExpanded =
+                                !shell.emptyProjectsExpanded,
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            child: Row(
+                              children: [
+                                AnimatedRotation(
+                                  turns: shell.emptyProjectsExpanded
+                                      ? 0.25
+                                      : 0.0,
+                                  duration: ExpressiveMotion.durationFast,
+                                  curve: ExpressiveMotion.emphasizedDecelerate,
+                                  child: Icon(
+                                    Symbols.chevron_right_rounded,
+                                    size: 15,
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    context.tr('Empty projects ({0})', [
+                                      emptyProjects.length,
+                                    ]),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelSmall
+                                        ?.copyWith(
+                                          color: scheme.onSurfaceVariant,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        AgyAnimatedSize(
+                          duration: ExpressiveMotion.durationFast,
+                          curve: ExpressiveMotion.emphasizedDecelerate,
+                          alignment: Alignment.topCenter,
+                          child: shell.emptyProjectsExpanded
+                              ? Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    for (final proj in emptyProjects)
+                                      ..._buildProjectGroup(
+                                        context,
+                                        shell,
+                                        ctrl,
+                                        proj,
+                                        convById,
+                                        internalProjectConvIds,
+                                        query,
+                                      ),
+                                  ],
+                                )
+                              : const SizedBox.shrink(),
+                        ),
+                      ],
+                    ],
+                  );
+                }()
               : const SizedBox.shrink(),
         ),
       ],
@@ -327,46 +431,73 @@ class _SidebarProjectsState extends State<SidebarProjects> {
                       ),
                     )
                   else ...[
-                    for (final c in visibleConvs)
-                      Padding(
-                        key: ValueKey(c.cascadeId),
-                        padding: const EdgeInsets.only(left: 14),
-                        child: SidebarChatTile(shell, ctrl, c),
-                      ),
-                    if (query.isEmpty &&
-                        matchingConvs.length > _initialConversationLimit)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(34, 2, 10, 4),
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(6),
-                            onTap: () => setState(() {
-                              if (showAll) {
-                                _expandedProjectLists.remove(proj.id);
-                              } else {
-                                _expandedProjectLists.add(proj.id);
-                              }
-                            }),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 3,
-                              ),
-                              child: Text(
-                                showAll
-                                    ? context.tr('Show less')
-                                    : context.tr('Show {0} more', [remaining]),
-                                style: Theme.of(context).textTheme.labelSmall
-                                    ?.copyWith(
-                                      color: scheme.primary,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                              ),
+                    Container(
+                      margin: const EdgeInsets.only(left: 15, top: 2, bottom: 2),
+                      padding: const EdgeInsets.only(left: 8),
+                      decoration: BoxDecoration(
+                        border: Border(
+                          left: BorderSide(
+                            color: scheme.outlineVariant.withValues(
+                              alpha: 0.35,
                             ),
+                            width: 1.5,
                           ),
                         ),
                       ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final c in visibleConvs)
+                            SidebarChatTile(
+                              shell,
+                              ctrl,
+                              c,
+                              key: ValueKey(c.cascadeId),
+                            ),
+                          if (query.isEmpty &&
+                              matchingConvs.length > _initialConversationLimit)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(4, 2, 10, 4),
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: InkWell(
+                                  borderRadius: ExpressiveShape.radius(
+                                    ExpressiveShape.full,
+                                  ),
+                                  onTap: () => setState(() {
+                                    if (showAll) {
+                                      _expandedProjectLists.remove(proj.id);
+                                    } else {
+                                      _expandedProjectLists.add(proj.id);
+                                    }
+                                  }),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 3,
+                                    ),
+                                    child: Text(
+                                      showAll
+                                          ? context.tr('Show less')
+                                          : context.tr('Show {0} more', [
+                                              remaining,
+                                            ]),
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .labelSmall
+                                          ?.copyWith(
+                                            color: scheme.primary,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                   ],
                 ],
               )

@@ -39,6 +39,7 @@ mixin ChatApi {
       conversationState.conversations;
 
   String? get activeCascadeId => conversationState.activeCascadeId;
+  int get conversationSwitchEpoch => conversationState.conversationSwitchEpoch;
 
   String? get splitCascadeId => conversationState.splitCascadeId;
 
@@ -273,16 +274,24 @@ mixin ChatApi {
   void setDraftText(String? cascadeId, String text, {bool split = false}) =>
       chatDrafts.setDraftText(cascadeId, text, split: split);
 
-  List<PendingAttachment> getDraftAttachments(String? cascadeId) =>
-      chatDrafts.getDraftAttachments(cascadeId);
+  List<PendingAttachment> getDraftAttachments(
+    String? cascadeId, {
+    bool split = false,
+  }) => chatDrafts.getDraftAttachments(cascadeId, split: split);
 
-  void setDraftAttachments(String? cascadeId, List<PendingAttachment> items) =>
-      chatDrafts.setDraftAttachments(cascadeId, items);
+  void setDraftAttachments(
+    String? cascadeId,
+    List<PendingAttachment> items, {
+    bool split = false,
+  }) => chatDrafts.setDraftAttachments(cascadeId, items, split: split);
 
   void clearDraft(String? cascadeId, {bool split = false}) =>
       chatDrafts.clearDraft(cascadeId, split: split);
 
   ChatDraftTarget captureChatDraft() => chatDrafts.captureChatDraft();
+
+  ChatDraftTarget? captureSplitDraft(String? cascadeId) =>
+      chatDrafts.captureSplitDraft(cascadeId);
 
   void addChatDraftAttachments(
     ChatDraftTarget target,
@@ -432,6 +441,28 @@ mixin ChatApi {
     cascadeId: cascadeId,
   );
 
+  Future<void> submitElicitation(
+    int stepIndex, {
+    required String action,
+    String? contentJson,
+    String? cascadeId,
+  }) => chatController.submitElicitation(
+    stepIndex,
+    action: action,
+    contentJson: contentJson,
+    cascadeId: cascadeId,
+  );
+
+  Future<bool> approveArtifactFeedback({
+    required String artifactUri,
+    String artifactName = '',
+    String? cascadeId,
+  }) => chatController.approveArtifactFeedback(
+    artifactUri: artifactUri,
+    artifactName: artifactName,
+    cascadeId: cascadeId,
+  );
+
   Future<void> cancelActiveCascade() => chatController.cancelActiveCascade();
 
   Future<void> deleteConversation(String cascadeId) =>
@@ -486,13 +517,22 @@ mixin ChatApi {
 
   Future<void> cancelSplitRun() => splitChat.cancelSplitRun();
 
-  Future<void> sendSplitMessage(String text, {bool forceImmediate = false}) =>
-      splitChat.sendSplitMessage(text, forceImmediate: forceImmediate);
+  Future<void> sendSplitMessage(
+    String text, {
+    List<PendingAttachment> attachments = const [],
+    bool forceImmediate = false,
+  }) => splitChat.sendSplitMessage(
+    text,
+    attachments: attachments,
+    forceImmediate: forceImmediate,
+  );
 
   /// Runs a `/btw` side question without changing the address of the send
   /// if the user picks a different split conversation during hydration.
-  Future<bool> askSideQuestion(String question) =>
-      splitChat.askSideQuestion(question);
+  Future<bool> askSideQuestion(
+    String question, {
+    List<PendingAttachment> attachments = const [],
+  }) => splitChat.askSideQuestion(question, attachments: attachments);
 
   Future<void> refreshConversations() =>
       conversationHistory.refreshConversations();

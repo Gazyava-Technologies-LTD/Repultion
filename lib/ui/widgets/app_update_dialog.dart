@@ -182,7 +182,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                     shape: BoxShape.circle,
                   ),
                   child: Icon(
-                    Icons.system_update_rounded,
+                    Symbols.system_update_rounded,
                     color: scheme.onPrimaryContainer,
                     size: 20,
                   ),
@@ -223,8 +223,8 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                     children: [
                       _MetaBadge(
                         icon: openInBrowser
-                            ? Icons.open_in_new_rounded
-                            : Icons.inventory_2_outlined,
+                            ? Symbols.open_in_new_rounded
+                            : Symbols.inventory_2_rounded,
                         label:
                             !openInBrowser ||
                                 (result.installKind ==
@@ -235,12 +235,12 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                       ),
                       if (result.formattedSize.isNotEmpty)
                         _MetaBadge(
-                          icon: Icons.data_usage_rounded,
+                          icon: Symbols.data_usage_rounded,
                           label: result.formattedSize,
                         ),
                       if (dateLabel.isNotEmpty)
                         _MetaBadge(
-                          icon: Icons.calendar_today_outlined,
+                          icon: Symbols.calendar_today_rounded,
                           label: dateLabel,
                         ),
                     ],
@@ -261,7 +261,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Icon(
-                          Icons.terminal_rounded,
+                          Symbols.terminal_rounded,
                           size: 18,
                           color: scheme.onSecondaryContainer,
                         ),
@@ -341,7 +341,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Icon(
-                          Icons.error_outline_rounded,
+                          Symbols.error_rounded,
                           size: 18,
                           color: scheme.onErrorContainer,
                         ),
@@ -424,7 +424,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
         style: FilledButton.styleFrom(
           shape: ExpressiveShape.border(ExpressiveShape.medium),
         ),
-        icon: const Icon(Icons.open_in_new_rounded, size: 16),
+        icon: const Icon(Symbols.open_in_new_rounded, size: 16),
         label: Text(context.tr('Open release page')),
       );
     }

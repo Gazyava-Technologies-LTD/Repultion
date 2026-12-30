@@ -1,4 +1,5 @@
 import 'package:agy_client/ui/widgets/code_syntax.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/ui/widgets/file_icon.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
@@ -205,7 +206,7 @@ void main() {
 
       final oldRow = find.ancestor(of: oldRowText, matching: find.byType(Row)).first;
       await tester.tap(
-        find.descendant(of: oldRow, matching: find.byIcon(Icons.add_rounded)),
+        find.descendant(of: oldRow, matching: find.byIcon(Symbols.add_rounded)),
       );
       await tester.pump();
 
@@ -216,7 +217,7 @@ void main() {
 
       final newRow = find.ancestor(of: newRowText, matching: find.byType(Row)).first;
       await tester.tap(
-        find.descendant(of: newRow, matching: find.byIcon(Icons.add_rounded)),
+        find.descendant(of: newRow, matching: find.byIcon(Symbols.add_rounded)),
       );
       await tester.pump();
 
@@ -266,7 +267,7 @@ void main() {
       await tester.tap(
         find.descendant(
           of: unifiedOldRow,
-          matching: find.byIcon(Icons.add_rounded),
+          matching: find.byIcon(Symbols.add_rounded),
         ),
       );
       await tester.pump();
@@ -281,7 +282,7 @@ void main() {
       await tester.tap(
         find.descendant(
           of: unifiedNewRow,
-          matching: find.byIcon(Icons.add_rounded),
+          matching: find.byIcon(Symbols.add_rounded),
         ),
       );
       await tester.pump();

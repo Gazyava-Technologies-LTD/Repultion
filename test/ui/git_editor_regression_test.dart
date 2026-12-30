@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:agy_client/core/agy_ffi.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/widgets/editor_tools.dart';
@@ -471,7 +472,7 @@ void main() {
     await tapChangeRow(0);
     expect(find.text('STAGED'), findsOneWidget);
     expect(find.text('WORKING'), findsNothing);
-    await tester.tap(find.byIcon(Icons.close_rounded).last);
+    await tester.tap(find.byIcon(Symbols.close_rounded).last);
     await tester.pump();
     await tapChangeRow(1);
     expect(find.text('WORKING'), findsOneWidget);

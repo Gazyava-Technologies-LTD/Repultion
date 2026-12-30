@@ -83,7 +83,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
       ),
       child: Material(
         color: background,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: _toggle,
@@ -181,7 +181,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                   ),
                 ),
                 Icon(
-                  Icons.unfold_more_rounded,
+                  Symbols.unfold_more_rounded,
                   size: 17,
                   color: scheme.onSurfaceVariant,
                 ),
@@ -222,7 +222,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                 color: scheme.surfaceContainerHigh,
                 elevation: 6,
                 shadowColor: scheme.shadow,
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
                 clipBehavior: Clip.antiAlias,
                 child: ListenableBuilder(
                   listenable: Listenable.merge([
@@ -272,7 +272,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
           excludeFromSemantics: true,
           child: _actionRow(
             context,
-            icon: Icons.login_rounded,
+            icon: Symbols.login_rounded,
             label: email.isNotEmpty ? context.tr('Sign in ({0})', [email]) : context.tr('Sign in with Google'),
             maxLines: email.isNotEmpty ? 2 : null,
             onTap: () {
@@ -283,7 +283,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
         ),
       _actionRow(
         context,
-        icon: Icons.person_add_outlined,
+        icon: Symbols.person_add_rounded,
         label: context.tr('Add account (Pro / Google)'),
         onTap: () {
           _close();
@@ -293,7 +293,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
       if (widget.onOpenCluster != null)
         _actionRow(
           context,
-          icon: Icons.memory_rounded,
+          icon: Symbols.memory_rounded,
           label: context.tr('Account Cluster ({0} nodes)', [ctrl.accounts.length]),
           onTap: () {
             _close();
@@ -304,7 +304,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
 
     final settings = _actionRow(
       context,
-      icon: Icons.manage_accounts_outlined,
+      icon: Symbols.manage_accounts_rounded,
       label: context.tr('Account settings'),
       onTap: () {
         _close();
@@ -411,15 +411,16 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                             children: [
                               if (refreshing && !disableAnimations)
                                 SizedBox.square(
-                                  dimension: 12,
+                                  dimension: 14,
                                   child: CircularProgressIndicator(
-                                    strokeWidth: 1.8,
+                                    strokeWidth: 2,
+                                    padding: EdgeInsets.zero,
                                     color: fg,
                                   ),
                                 )
                               else
                                 Icon(
-                                  Icons.refresh_rounded,
+                                  Symbols.refresh_rounded,
                                   size: 14,
                                   color: fg,
                                 ),
@@ -531,6 +532,7 @@ class _AccountChoices extends StatelessWidget {
                         dimension: 16,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
+                          padding: EdgeInsets.zero,
                           color: scheme.primary,
                         ),
                       ),
@@ -546,7 +548,7 @@ class _AccountChoices extends StatelessWidget {
                         visualDensity: VisualDensity.compact,
                         iconSize: 18,
                         onPressed: ctrl.cancelLogin,
-                        icon: const Icon(Icons.close_rounded),
+                        icon: const Icon(Symbols.close_rounded),
                       ),
                     ],
                   ),
@@ -576,7 +578,7 @@ class _AccountChoices extends StatelessWidget {
                   borderRadius: BorderRadius.circular(8),
                 ),
               ),
-              icon: const Icon(Icons.bolt_rounded, size: 16),
+              icon: const Icon(Symbols.bolt_rounded, size: 16),
               label: Text(
                 context.tr('Switch to Pro ({0})', [otherPro.displayTitleFor(context.uiLanguage)]),
                 maxLines: 1,
@@ -712,7 +714,7 @@ class _AccountChoices extends StatelessWidget {
                   dimension: 16,
                   child: selected
                       ? Icon(
-                          Icons.check_rounded,
+                          Symbols.check_rounded,
                           size: 16,
                           color: scheme.onSecondaryContainer,
                         )

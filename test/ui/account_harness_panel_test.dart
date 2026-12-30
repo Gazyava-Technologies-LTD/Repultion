@@ -1,4 +1,5 @@
 import 'package:agy_client/core/account_harness.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/account_harness_panel.dart';
@@ -177,17 +178,6 @@ void main() {
     }
 
     await checkFocusedOutline(find.byType(TextField));
-    final customMode = find.text('Custom');
-    await tester.ensureVisible(customMode);
-    await tester.pumpAndSettle();
-    await tester.tap(customMode);
-    await tester.pumpAndSettle();
-    await checkFocusedOutline(
-      find.widgetWithText(
-        TextField,
-        'Assigned sub-task for $sweepAccountEmail…',
-      ),
-    );
     expect(tester.takeException(), isNull);
   });
 
@@ -232,12 +222,12 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.scrollUntilVisible(
-        find.byIcon(Icons.hourglass_disabled),
+        find.byIcon(Symbols.hourglass_disabled_rounded),
         300,
         scrollable: find.byType(Scrollable).first,
       );
       await tester.pumpAndSettle();
-      expect(find.byIcon(Icons.hourglass_disabled), findsOneWidget);
+      expect(find.byIcon(Symbols.hourglass_disabled_rounded), findsOneWidget);
       expect(find.byTooltip('Retry node'), findsNWidgets(2));
     },
   );

@@ -2,6 +2,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:agy_client/ui/widgets/sidecar_panel.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -197,7 +198,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
-      expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
+      expect(find.byIcon(Symbols.broken_image_rounded), findsOneWidget);
       final gestureFinder = find.descendant(
         of: find.byType(AndroidScreenPreview),
         matching: find.byType(GestureDetector),
@@ -231,7 +232,7 @@ void main() {
 
       expect(tester.takeException(), isNull);
       expect(find.byType(Image), findsNothing);
-      expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
+      expect(find.byIcon(Symbols.broken_image_rounded), findsOneWidget);
       final gestureFinder = find.descendant(
         of: find.byType(AndroidScreenPreview),
         matching: find.byType(GestureDetector),

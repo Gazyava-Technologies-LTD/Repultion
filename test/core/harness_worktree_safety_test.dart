@@ -90,7 +90,14 @@ void main() {
     await harness.cleanupWorktrees();
 
     expect(gitCalls, [
-      ['-C', slice.worktreePath, 'status', '--porcelain'],
+      [
+        '-C',
+        slice.worktreePath,
+        'status',
+        '--porcelain',
+        '--untracked-files=all',
+        '--ignored=matching',
+      ],
     ]);
     expect(harness.hasActiveWorktrees, isTrue);
     expect(harness.slices.single.worktreePath, slice.worktreePath);
@@ -105,7 +112,14 @@ void main() {
     expect(
       gitCalls,
       containsAllInOrder([
-        ['-C', slice.worktreePath, 'status', '--porcelain'],
+        [
+          '-C',
+          slice.worktreePath,
+          'status',
+          '--porcelain',
+          '--untracked-files=all',
+          '--ignored=matching',
+        ],
         ['-C', _repo, 'worktree', 'remove', slice.worktreePath],
         ['-C', _repo, 'branch', '-d', slice.worktreeBranch],
       ]),
@@ -127,7 +141,14 @@ void main() {
     await harness.cleanupWorktrees();
 
     expect(gitCalls, [
-      ['-C', slice.worktreePath, 'status', '--porcelain'],
+      [
+        '-C',
+        slice.worktreePath,
+        'status',
+        '--porcelain',
+        '--untracked-files=all',
+        '--ignored=matching',
+      ],
     ]);
     expect(harness.hasActiveWorktrees, isTrue);
     expect(harness.slices.single.worktreePath, slice.worktreePath);

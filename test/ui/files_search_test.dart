@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:agy_client/core/agy_controller.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
@@ -126,7 +127,7 @@ void main() {
       final field = _field(hint);
       final icon = find.descendant(
         of: field,
-        matching: find.byIcon(Icons.search_rounded),
+        matching: find.byIcon(Symbols.search_rounded),
       );
       final editable = find.descendant(
         of: field,
@@ -187,7 +188,7 @@ void main() {
     expect(lib, findsOneWidget);
     final chevron = find.descendant(
       of: find.byKey(ValueKey(libUri)),
-      matching: find.byIcon(Icons.keyboard_arrow_right_rounded),
+      matching: find.byIcon(Symbols.keyboard_arrow_right_rounded),
     );
     final iconSize = tester.widget<Icon>(chevron).size!;
     expect(tester.getSize(chevron), Size.square(iconSize));

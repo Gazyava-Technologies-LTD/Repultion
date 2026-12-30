@@ -46,7 +46,7 @@ class SidebarConversations extends StatelessWidget {
                 shell.updateShell(() => shell.section = ShellSection.chat);
                 ctrl.startNewDraft(preserveDraft: true);
               },
-              icon: const Icon(Icons.add_rounded),
+              icon: const Icon(Symbols.add_rounded),
             ),
           ],
         ),
@@ -75,17 +75,25 @@ class SidebarConversations extends StatelessWidget {
 }
 
 class SidebarChatTile extends StatelessWidget {
-  const SidebarChatTile(this.shell, this.ctrl, this.item, {super.key});
+  const SidebarChatTile(
+    this.shell,
+    this.ctrl,
+    this.item, {
+    super.key,
+    this.projectLabel,
+  });
 
   final ShellNavigation shell;
   final AgyController ctrl;
   final ConversationSummary item;
+  final String? projectLabel;
 
   @override
   Widget build(BuildContext context) => SidebarConversationTile(
     key: ValueKey(item.cascadeId),
     controller: ctrl,
     item: item,
+    projectLabel: projectLabel,
     selected:
         shell.section == ShellSection.chat &&
         item.cascadeId == ctrl.activeCascadeId,

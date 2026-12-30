@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:agy_client/core/account_harness.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/core/agy_ffi.dart' show kLanguageServerService;
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/session.dart';
@@ -924,7 +925,7 @@ void main() {
             .first,
       );
       expect(selectedOptionSemantics.properties.selected, isTrue);
-      expect(find.byIcon(Icons.radio_button_checked_rounded), findsOneWidget);
+      expect(find.byIcon(Symbols.radio_button_checked_rounded), findsOneWidget);
 
       // Pass 2: typing into "Other" clears single-select radio (UR-22) and draft survives scroll.
       final writeInFinder = find.widgetWithText(TextField, 'Other (optional)…');

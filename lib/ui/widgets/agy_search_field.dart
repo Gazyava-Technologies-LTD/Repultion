@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:material_symbols_icons/symbols.dart';
 
 import '../../l10n/strings.dart';
 import '../theme.dart';
@@ -12,7 +13,7 @@ class AgySearchField extends StatelessWidget {
     this.focusNode,
     this.onChanged,
     this.onSubmitted,
-    this.icon = Icons.search_rounded,
+    this.icon = Symbols.search_rounded,
     this.autofocus = false,
   });
 
@@ -55,7 +56,7 @@ class AgySearchField extends StatelessWidget {
                 ? null
                 : IconButton(
                     tooltip: context.tr('Clear search'),
-                    icon: const Icon(Icons.close_rounded, size: 16),
+                    icon: const Icon(Symbols.close_rounded, size: 16),
                     padding: EdgeInsets.zero,
                     onPressed: () {
                       controller.clear();

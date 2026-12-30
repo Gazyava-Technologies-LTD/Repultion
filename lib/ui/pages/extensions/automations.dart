@@ -172,12 +172,12 @@ Widget buildAutomationList(
     children: [
       ExtensionsSectionHeader(
         context.tr('Scheduled Triggers ({0})', [ctrl.triggers.length]),
-        icon: Icons.schedule_rounded,
+        icon: Symbols.schedule_rounded,
         trailing: FilledButton.tonalIcon(
           onPressed: ctrl.serverStatus.isRunning
               ? () => _createAutomationDialog(onBackToChat, context, ctrl)
               : null,
-          icon: const Icon(Icons.add_rounded, size: 16),
+          icon: const Icon(Symbols.add_rounded, size: 16),
           label: Text(context.tr('New')),
         ),
       ),
@@ -233,7 +233,7 @@ Widget buildAutomationList(
         ),
       ExtensionsSectionHeader(
         context.tr('Sidecars ({0})', [ctrl.sidecars.length]),
-        icon: Icons.memory_rounded,
+        icon: Symbols.memory_rounded,
       ),
       if (sidecarItems.isEmpty && ctrl.sidecars.isEmpty)
         ExpressiveCard(

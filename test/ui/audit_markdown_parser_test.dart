@@ -1,4 +1,5 @@
 import 'package:agy_client/ui/widgets/markdown_view.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -126,10 +127,54 @@ void main() {
 
     // 6g. Task list items - [ ] and - [x]
     await pumpMd('- [ ] Todo item\n- [x] Done item');
-    expect(find.byIcon(Icons.check_box_outline_blank_rounded), findsOneWidget);
-    expect(find.byIcon(Icons.check_box_rounded), findsOneWidget);
+    expect(find.byIcon(Symbols.check_box_outline_blank_rounded), findsOneWidget);
+    expect(find.byIcon(Symbols.check_box_rounded), findsOneWidget);
     expect(find.text('Todo item', findRichText: true), findsOneWidget);
     expect(find.text('Done item', findRichText: true), findsOneWidget);
+
+    // 6h. Inline markdown link containing nested balanced brackets like [E]
+    const bracketedLink =
+        '[13. Poppy - new way out [E].flac](file:///D:/Media/Music/Navidrome%20Void/13.%20Poppy%20-%20new%20way%20out%20%5BE%5D.flac)';
+    await pumpMd('Track: $bracketedLink, done.');
+    expect(
+      find.text('13. Poppy - new way out [E].flac', findRichText: true),
+      findsOneWidget,
+    );
+    expect(find.textContaining('file:///D:/Media', findRichText: true), findsNothing);
+
+    // 6i. 6-column table with file:// links and code headers keeps unbreakable
+    // tokens intact instead of crushing column 0 or splitting avg_score.
+    await pumpMd(
+      '| Трек | Вокал (`UVR-MDX-NET-Voc_FT`, DirectML) | Пословный align (`WAV2VEC2`, CPU) | Слов | `avg_score` | Низкая уверенность (<0.25) |\n'
+      '| :--- | :---: | :---: | :---: | :---: | :---: |\n'
+      '| [in_the_end.elrc](file:///D:/Media/Music/Linkin%20Park/in_the_end.elrc) | **17 с** | **11.4 с** | 380 | `0.590` | 89 / 380 |\n'
+      '| [victimized_remix.elrc](file:///D:/Media/Music/Linkin%20Park/victimized_remix.elrc) | **13 с** | **9.1 с** | 258 | `0.197` | 185 / 258 (**72%**) |\n',
+    );
+    expect(find.byType(Table), findsOneWidget);
+    final fileCell = find.text('victimized_remix.elrc', findRichText: true);
+    expect(fileCell, findsOneWidget);
+    expect(tester.getSize(fileCell).height, lessThan(36));
+    final avgHeader = find.text('avg_score', findRichText: true);
+    expect(avgHeader, findsOneWidget);
+    expect(tester.getSize(avgHeader).height, lessThan(36));
+
+    // 6j. ```markdown block defaults to rendered Preview and toggles to Raw
+    const mdFence = '```markdown\n## Title\n- item with `code`\n```';
+    await pumpMd(mdFence);
+    expect(find.text('Preview'), findsOneWidget);
+    expect(find.text('Raw'), findsOneWidget);
+    expect(find.text('Title', findRichText: true), findsOneWidget);
+    expect(find.text('## Title', findRichText: true), findsNothing);
+
+    await tester.tap(find.text('Raw'));
+    await tester.pump();
+    expect(find.textContaining('## Title', findRichText: true), findsOneWidget);
+
+    await tester.tap(find.text('Copy'));
+    await tester.pump();
+    expect(copied, '## Title\n- item with `code`');
+
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

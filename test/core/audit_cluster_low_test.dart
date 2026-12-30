@@ -390,6 +390,7 @@ void main() {
       expect(backend.stopAllCalls, 0);
       expect(ctrl.poolWorkerStatusFor('acc_2').isRunning, isTrue);
 
+      ctrl.harness.setMode(HarnessMode.autoSplit);
       ctrl.harness.setReviewPlanBeforeRun(true);
       await ctrl.harness.startRun('Plan me');
       expect(ctrl.harness.phase, HarnessPhase.awaitingPlanApproval);
@@ -453,6 +454,7 @@ void main() {
       await ctrl.initialize();
 
       ctrl.harness.setAutoSleepMinutes(0);
+      ctrl.harness.setMode(HarnessMode.autoSplit);
       ctrl.harness.setReviewPlanBeforeRun(true);
       await ctrl.harness.startRun('Split into two');
       expect(ctrl.harness.phase, HarnessPhase.awaitingPlanApproval);
@@ -514,6 +516,7 @@ void main() {
       await tester.runAsync(() async {
         await ctrl.initialize();
         ctrl.harness.setAutoSleepMinutes(0);
+        ctrl.harness.setMode(HarnessMode.autoSplit);
         ctrl.harness.setReviewPlanBeforeRun(true);
         await ctrl.harness.startRun('Plan UI test');
       });
@@ -560,13 +563,13 @@ void main() {
       final checkboxes = tester.widgetList<Checkbox>(find.byType(Checkbox));
       expect(checkboxes.every((c) => c.onChanged == null), isTrue);
 
-      final broadcastInk = tester.widget<InkWell>(
+      final failoverChip = tester.widget<FilterChip>(
         find.ancestor(
-          of: find.text('Broadcast'),
-          matching: find.byType(InkWell),
+          of: find.text('Auto-failover'),
+          matching: find.byType(FilterChip),
         ),
       );
-      expect(broadcastInk.onTap, isNull);
+      expect(failoverChip.onSelected, isNull);
 
       // resetRun with after-run sleep (-1) must not stop workers (afterRun: false).
       ctrl.harness.setAutoSleepMinutes(-1);

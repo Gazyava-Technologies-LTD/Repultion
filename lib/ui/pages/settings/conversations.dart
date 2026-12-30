@@ -401,7 +401,7 @@ class _ConversationSettingsState extends State<ConversationSettings> {
                 );
               },
               icon: Icon(
-                Icons.copy_rounded,
+                Symbols.content_copy_rounded,
                 size: 15,
                 color: scheme.onSurfaceVariant,
               ),

@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import '../../l10n/strings.dart';
 import '../design/design.dart';
@@ -7,7 +10,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
 import '../../core/chat/interaction_decision.dart';
+import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
+import '../pages/chat/attachments.dart';
 import '../pages/chat/message_actions.dart';
 import '../pages/chat/timeline_index.dart';
 import '../pages/chat/voice_controls.dart';
@@ -61,7 +66,7 @@ class _SplitChatPaneState extends State<SplitChatPane> {
     final controller = widget.controller;
     return Material(
       color: scheme.surface,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
       clipBehavior: Clip.hardEdge,
       child: Column(
         children: [
@@ -389,7 +394,7 @@ class _SplitHeader extends StatelessWidget {
         children: [
           if (!ctrl.splitIsSideQuestion) ...[
             Icon(
-              Icons.vertical_split_rounded,
+              Symbols.vertical_split_rounded,
               color: scheme.onSurfaceVariant,
               size: 16,
             ),
@@ -415,13 +420,13 @@ class _SplitHeader extends StatelessWidget {
               tooltip: context.tr('Insert to main conversation'),
               visualDensity: VisualDensity.compact,
               onPressed: () => _insertSideQuestionToMain(context, ctrl, cid),
-              icon: const Icon(Icons.reply_rounded, size: 16),
+              icon: const Icon(Symbols.reply_rounded, size: 16),
             ),
           IconButton(
             tooltip: context.tr('Close Split View'),
             visualDensity: VisualDensity.compact,
             onPressed: ctrl.closeSplitConversation,
-            icon: const Icon(Icons.close_rounded, size: 16),
+            icon: const Icon(Symbols.close_rounded, size: 16),
           ),
         ],
       ),
@@ -503,7 +508,7 @@ class _SplitHistoryState extends State<_SplitHistory> {
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(
-            Icons.subdirectory_arrow_left_rounded,
+            Symbols.subdirectory_arrow_left_rounded,
             size: 13,
             color: scheme.onSurfaceVariant,
           ),
@@ -651,6 +656,21 @@ class _SplitHistoryState extends State<_SplitHistory> {
         isSideQuestion &&
         inheritedVisible.isNotEmpty &&
         firstOwnUserStep != null;
+    var lastOwnUserStepIndex = -1;
+    for (final s in ownVisible) {
+      if (s.kind == ChatStepKind.userInput && s.index > lastOwnUserStepIndex) {
+        lastOwnUserStepIndex = s.index;
+      }
+    }
+    var latestPendingFeedbackStepIndex = -1;
+    for (final s in ownVisible) {
+      if (s.isArtifact &&
+          s.requestFeedback &&
+          s.index > lastOwnUserStepIndex &&
+          s.index > latestPendingFeedbackStepIndex) {
+        latestPendingFeedbackStepIndex = s.index;
+      }
+    }
 
     final timeline = LayoutBuilder(
       builder: (context, constraints) => ChatTimelineView(
@@ -766,59 +786,47 @@ class _SplitHistoryState extends State<_SplitHistory> {
                     cascadeId: cascadeId,
                   ),
                 ),
+            onSubmitElicitation:
+                ({required String action, String? contentJson}) => unawaited(
+                  ctrl.submitElicitation(
+                    step.index,
+                    action: action,
+                    contentJson: contentJson,
+                    cascadeId: cascadeId,
+                  ),
+                ),
+            showProceedArtifact:
+                !ctrl.splitIsRunning &&
+                step.isArtifact &&
+                step.requestFeedback &&
+                step.index == latestPendingFeedbackStepIndex,
+            onProceedArtifact: () => ctrl.approveArtifactFeedback(
+              artifactUri: step.fileUri ?? '',
+              artifactName: step.text,
+              cascadeId: cascadeId,
+            ),
           );
         },
       ),
     );
 
-    final showGeneratingFooter =
-        isSideQuestion &&
-        ctrl.splitIsRunning &&
-        (entries.isEmpty ||
-            entries.first.step?.kind == ChatStepKind.userInput);
-
     final showFallbackBanner =
         isSideQuestion && inheritedVisible.isNotEmpty && !showInlineChip;
 
-    if (!showFallbackBanner && !showGeneratingFooter) return timeline;
+    if (!showFallbackBanner) return timeline;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (showFallbackBanner)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
-            child: _buildStartedFromChip(
-              context,
-              snippet: startedFromSnippet,
-              inheritedCount: inheritedVisible.length,
-            ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+          child: _buildStartedFromChip(
+            context,
+            snippet: startedFromSnippet,
+            inheritedCount: inheritedVisible.length,
           ),
+        ),
         Expanded(child: timeline),
-        if (showGeneratingFooter)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-            child: Row(
-              children: [
-                AgyFourDotSpinner(
-                  size: 13,
-                  color: scheme.onSurfaceVariant,
-                  semanticsLabel: context.tr('Working…'),
-                ),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    context.tr('Working…'),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: textTheme.labelSmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
       ],
     );
   }
@@ -904,7 +912,7 @@ class _SplitQueue extends StatelessWidget {
               visualDensity: VisualDensity.compact,
               color: detailColor,
               onPressed: () => ctrl.retryQueuedMessage(message),
-              icon: const Icon(Icons.refresh_rounded, size: 16),
+              icon: const Icon(Symbols.refresh_rounded, size: 16),
             ),
           if (!message.sending && !message.editing) ...[
             if (error == null)
@@ -913,21 +921,21 @@ class _SplitQueue extends StatelessWidget {
                 visualDensity: VisualDensity.compact,
                 color: scheme.primary,
                 onPressed: () => ctrl.sendQueuedMessageNow(message),
-                icon: const Icon(Icons.send_rounded, size: 16),
+                icon: const Icon(Symbols.send_rounded, size: 16),
               ),
             IconButton(
               tooltip: context.tr('Edit queued message'),
               visualDensity: VisualDensity.compact,
               color: detailColor,
               onPressed: () => editQueuedMessageDialog(context, ctrl, message),
-              icon: const Icon(Icons.edit_outlined, size: 16),
+              icon: const Icon(Symbols.edit_rounded, size: 16),
             ),
             IconButton(
               tooltip: context.tr('Dismiss message'),
               visualDensity: VisualDensity.compact,
               color: detailColor,
               onPressed: () => ctrl.dismissQueuedMessage(message),
-              icon: const Icon(Icons.close_rounded, size: 16),
+              icon: const Icon(Symbols.close_rounded, size: 16),
             ),
           ],
         ],
@@ -946,11 +954,17 @@ class _SplitComposer extends StatefulWidget {
 }
 
 class _SplitComposerState extends State<_SplitComposer> {
+  static const MethodChannel _linuxFilePickerChannel = MethodChannel(
+    'agy_client/file_picker',
+  );
+
   final TextEditingController _inputCtrl = TextEditingController();
   late final FocusNode _inputFocusNode;
+  final List<PendingAttachment> _attachments = [];
   bool _hasInput = false;
   String? _cascadeId;
   bool _syncingDraft = false;
+  bool _pasteInFlight = false;
   VoidCallback? _unregisterVoiceHandler;
 
   @override
@@ -1003,6 +1017,23 @@ class _SplitComposerState extends State<_SplitComposer> {
     final changedConversation = id != _cascadeId;
     _cascadeId = id;
     final text = id == null ? '' : ctrl.getDraftText(id, split: true);
+    final attachments = id == null
+        ? const <PendingAttachment>[]
+        : ctrl.getDraftAttachments(id, split: true);
+    final attachmentsChanged = !listEquals(_attachments, attachments);
+    if (attachmentsChanged) {
+      if (mounted) {
+        setState(() {
+          _attachments
+            ..clear()
+            ..addAll(attachments);
+        });
+      } else {
+        _attachments
+          ..clear()
+          ..addAll(attachments);
+      }
+    }
     if (text == _inputCtrl.text) return;
     final selection = _inputCtrl.selection;
     final keepSelection =
@@ -1023,6 +1054,345 @@ class _SplitComposerState extends State<_SplitComposer> {
     }
   }
 
+  void _removeAttachment(int index) {
+    final id = _cascadeId;
+    if (index < 0 || index >= _attachments.length) return;
+    setState(() => _attachments.removeAt(index));
+    if (id != null && id == widget.controller.splitCascadeId) {
+      widget.controller.setDraftAttachments(id, _attachments, split: true);
+    }
+  }
+
+  void _reportSkippedAttachments(
+    AgyController ctrl, {
+    int skippedTooLarge = 0,
+    int skippedTotalLimit = 0,
+    int skippedDuplicate = 0,
+    int skippedUnreadable = 0,
+  }) {
+    if (skippedTooLarge > 0) {
+      ctrl.setInAppNotice(
+        context.tr('Skipped {0} file(s) over 15 MB limit', [skippedTooLarge]),
+      );
+    } else if (skippedTotalLimit > 0) {
+      ctrl.setInAppNotice(context.tr('Total attachments exceed 30 MB limit'));
+    } else if (skippedDuplicate > 0) {
+      ctrl.setInAppNotice(context.tr('Skipped duplicate attachment'));
+    } else if (skippedUnreadable > 0) {
+      ctrl.setInAppNotice(context.tr('Could not read selected file'));
+    }
+  }
+
+  Future<void> _attachFilePaths(
+    List<String> paths, {
+    ChatDraftTarget? target,
+    AgyController? controller,
+  }) async {
+    final ctrl = controller ?? widget.controller;
+    final id = target?.cascadeId ?? _cascadeId;
+    if (id == null) return;
+    final draft = target ?? ctrl.captureSplitDraft(id);
+    if (draft == null) return;
+    final result = await readPendingAttachmentsDetailed(
+      paths,
+      existing: ctrl.getDraftAttachments(id, split: true),
+    );
+    if (result.added.isNotEmpty) {
+      ctrl.addChatDraftAttachments(draft, result.added);
+    }
+    if (mounted && identical(widget.controller, ctrl)) {
+      _reportSkippedAttachments(
+        ctrl,
+        skippedTooLarge: result.skippedTooLarge,
+        skippedTotalLimit: result.skippedTotalLimit,
+        skippedDuplicate: result.skippedDuplicate,
+        skippedUnreadable: result.skippedUnreadable,
+      );
+    }
+  }
+
+  Future<void> _pickAttachment() async {
+    final ctrl = widget.controller;
+    final id = _cascadeId;
+    if (id == null) return;
+    final target = ctrl.captureSplitDraft(id);
+    if (target == null) return;
+    final existing = ctrl.getDraftAttachments(id, split: true);
+    final seenData = <String>{
+      for (final item in existing)
+        if (item.base64Data.isNotEmpty) item.base64Data,
+    };
+    var totalBytes = existing.fold<int>(
+      0,
+      (sum, att) => sum + estimateBase64DecodedBytes(att.base64Data),
+    );
+    final paths = <String>[];
+    final virtualAttachments = <PendingAttachment>[];
+    var skippedTooLarge = 0;
+    var skippedTotalLimit = 0;
+    var skippedDuplicate = 0;
+    var skippedUnreadable = 0;
+    try {
+      final files = await FilePicker.pickFiles(
+        dialogTitle: translate(
+          ctrl.settings.uiLanguage,
+          'Attach image or file',
+        ),
+      );
+      for (final file in files) {
+        final rawPath = file.path;
+        final localPath = (rawPath != null && rawPath.isNotEmpty)
+            ? rawPath
+            : (file.uri.scheme == 'file'
+                  ? fileUriToPath(file.uri.toString())
+                  : null);
+        if (localPath != null && localPath.isNotEmpty) {
+          paths.add(localPath);
+          continue;
+        }
+        try {
+          final reportedLength = await file.length();
+          if (reportedLength != null && reportedLength > kMaxAttachmentBytes) {
+            skippedTooLarge++;
+            continue;
+          }
+          if (reportedLength != null &&
+              totalBytes + reportedLength > kMaxTotalAttachmentBytes) {
+            skippedTotalLimit++;
+            continue;
+          }
+          final bytes = await file.readAsBytes();
+          if (bytes.length > kMaxAttachmentBytes) {
+            skippedTooLarge++;
+            continue;
+          }
+          if (totalBytes + bytes.length > kMaxTotalAttachmentBytes) {
+            skippedTotalLimit++;
+            continue;
+          }
+          final att = await pendingAttachmentFromBytesAsync(
+            name: file.name,
+            bytes: bytes,
+          );
+          if (att == null) {
+            skippedTooLarge++;
+          } else if (!seenData.add(att.base64Data)) {
+            skippedDuplicate++;
+          } else {
+            totalBytes += bytes.length;
+            virtualAttachments.add(att);
+          }
+        } catch (e, st) {
+          skippedUnreadable++;
+          reportCaughtError('ATTACH_SPLIT_FILE', e, st);
+        }
+      }
+    } catch (e, st) {
+      if (Platform.isLinux) {
+        try {
+          final fallbackPaths = await _linuxFilePickerChannel
+              .invokeListMethod<String>('pickFiles', {
+                'title': translate(
+                  ctrl.settings.uiLanguage,
+                  'Attach image or file',
+                ),
+                'allowMultiple': true,
+              });
+          if (fallbackPaths != null) {
+            paths.addAll(fallbackPaths.where((p) => p.isNotEmpty));
+          }
+        } catch (fallbackError, fallbackSt) {
+          reportCaughtError('PICK_SPLIT_ATTACHMENT', fallbackError, fallbackSt);
+          if (mounted && identical(widget.controller, ctrl)) {
+            ctrl.setInAppNotice(context.tr('Could not open file picker'));
+          }
+          return;
+        }
+      } else {
+        reportCaughtError('PICK_SPLIT_ATTACHMENT', e, st);
+        if (mounted && identical(widget.controller, ctrl)) {
+          ctrl.setInAppNotice(context.tr('Could not open file picker'));
+        }
+        return;
+      }
+    }
+    if (virtualAttachments.isNotEmpty) {
+      ctrl.addChatDraftAttachments(target, virtualAttachments);
+    }
+    if (paths.isNotEmpty) {
+      await _attachFilePaths(paths, target: target, controller: ctrl);
+      return;
+    }
+    if (mounted && identical(widget.controller, ctrl)) {
+      _reportSkippedAttachments(
+        ctrl,
+        skippedTooLarge: skippedTooLarge,
+        skippedTotalLimit: skippedTotalLimit,
+        skippedDuplicate: skippedDuplicate,
+        skippedUnreadable: skippedUnreadable,
+      );
+    }
+  }
+
+  Future<void> _handlePasteShortcut() async {
+    if (_pasteInFlight) return;
+    _pasteInFlight = true;
+    try {
+      final ctrl = widget.controller;
+      final id = _cascadeId;
+      final target = id != null ? ctrl.captureSplitDraft(id) : null;
+      final serverContext = ctrl.serverContext;
+      final wasRunning = ctrl.serverStatus.isRunning;
+
+      bool isSameContext() =>
+          mounted &&
+          identical(widget.controller, ctrl) &&
+          _inputFocusNode.hasFocus &&
+          (!wasRunning || ctrl.serverStatus.isRunning) &&
+          ctrl.serverContext == serverContext &&
+          ctrl.splitCascadeId == id;
+
+      final Map<String, dynamic> clip;
+      try {
+        clip = await ctrl.readClipboardMedia();
+      } catch (e, st) {
+        reportCaughtError('SPLIT_CLIPBOARD_PASTE', e, st);
+        return;
+      }
+      if (!mounted || !isSameContext()) return;
+
+      final kind = clip['kind']?.toString() ?? 'none';
+      if (kind == 'image' && id != null) {
+        final b64 = clip['base64Data']?.toString() ?? '';
+        final mime = clip['mimeType']?.toString() ?? 'image/png';
+        if (b64.isNotEmpty) {
+          final byteLen = estimateBase64DecodedBytes(b64);
+          final existingBytes = _attachments.fold<int>(
+            0,
+            (sum, att) => sum + estimateBase64DecodedBytes(att.base64Data),
+          );
+          if (byteLen > kMaxAttachmentBytes) {
+            ctrl.setInAppNotice(context.tr('Attachment exceeds 15 MB limit'));
+            return;
+          }
+          if (_attachments.any((att) => att.base64Data == b64)) {
+            ctrl.setInAppNotice(context.tr('Skipped duplicate attachment'));
+            return;
+          }
+          if (existingBytes + byteLen > kMaxTotalAttachmentBytes) {
+            ctrl.setInAppNotice(
+              context.tr('Total attachments exceed 30 MB limit'),
+            );
+            return;
+          }
+          final ts = DateTime.now().millisecondsSinceEpoch;
+          final ext = extensionForImageMime(mime);
+          setState(() {
+            _attachments.add(
+              PendingAttachment(
+                name: 'pasted_image_$ts$ext',
+                mimeType: mime,
+                base64Data: b64,
+              ),
+            );
+          });
+          ctrl.setDraftAttachments(id, _attachments, split: true);
+          return;
+        }
+      } else if (kind == 'files' && target != null) {
+        final rawPaths = clip['paths'] as List<dynamic>? ?? const [];
+        final paths = rawPaths
+            .map((e) => e.toString())
+            .where((s) => s.trim().isNotEmpty)
+            .toList();
+        if (paths.isNotEmpty) {
+          await _attachFilePaths(paths, target: target, controller: ctrl);
+          return;
+        }
+      }
+      await _pastePlainText(wasRunning: wasRunning);
+    } finally {
+      _pasteInFlight = false;
+    }
+  }
+
+  Future<void> _pastePlainText({required bool wasRunning}) async {
+    if (!mounted ||
+        !_inputFocusNode.hasFocus ||
+        (wasRunning && !widget.controller.serverStatus.isRunning)) {
+      return;
+    }
+    EditableTextState? editableState;
+    void visit(Element el) {
+      if (editableState != null) return;
+      if (el is StatefulElement && el.state is EditableTextState) {
+        editableState = el.state as EditableTextState;
+        return;
+      }
+      el.visitChildren(visit);
+    }
+
+    (context as Element).visitChildren(visit);
+    if (editableState != null) {
+      await editableState!.pasteText(SelectionChangedCause.keyboard);
+    }
+  }
+
+  Future<void> _openAttachmentImagePreview(
+    BuildContext context,
+    PendingAttachment att,
+  ) async {
+    final bytes = decodeAttachmentBase64Cached(att);
+    if (bytes == null || !context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.82),
+      animationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
+      builder: (dialogCtx) {
+        final scheme = Theme.of(dialogCtx).colorScheme;
+        return Dialog(
+          backgroundColor: scheme.surfaceContainerLow,
+          insetPadding: const EdgeInsets.all(24),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 8, 6),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        att.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(dialogCtx).textTheme.titleSmall,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: dialogCtx.tr('Close'),
+                      onPressed: () => Navigator.of(dialogCtx).pop(),
+                      icon: const Icon(Symbols.close_rounded, size: 18),
+                    ),
+                  ],
+                ),
+              ),
+              Flexible(
+                child: InteractiveViewer(
+                  minScale: 0.5,
+                  maxScale: 4,
+                  child: Image.memory(bytes, fit: BoxFit.contain),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   void _onInputChanged() {
     final ctrl = widget.controller;
     final id = _cascadeId;
@@ -1034,14 +1404,31 @@ class _SplitComposerState extends State<_SplitComposer> {
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    if (event is KeyDownEvent &&
-        event.logicalKey == LogicalKeyboardKey.escape) {
+    final isKeyDown = event is KeyDownEvent;
+    if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
       final voice = widget.controller.voiceState;
       if ((voice.isRecording || voice.isTranscribing) &&
           (voice.targetKey == null || voice.targetKey == 'split')) {
         widget.controller.cancelVoiceInput();
         return KeyEventResult.handled;
       }
+    }
+    final isCtrlV =
+        isKeyDown &&
+        (event.physicalKey == PhysicalKeyboardKey.keyV ||
+            event.logicalKey == LogicalKeyboardKey.keyV) &&
+        (HardwareKeyboard.instance.isControlPressed ||
+            HardwareKeyboard.instance.isMetaPressed) &&
+        !HardwareKeyboard.instance.isAltPressed;
+    final isShiftInsert =
+        isKeyDown &&
+        event.logicalKey == LogicalKeyboardKey.insert &&
+        HardwareKeyboard.instance.isShiftPressed &&
+        !HardwareKeyboard.instance.isControlPressed &&
+        !HardwareKeyboard.instance.isAltPressed;
+    if (isCtrlV || isShiftInsert) {
+      unawaited(_handlePasteShortcut());
+      return KeyEventResult.handled;
     }
     if (isChatSendKeyRepeat(
       event,
@@ -1075,19 +1462,20 @@ class _SplitComposerState extends State<_SplitComposer> {
     final ctrl = widget.controller;
     final id = _cascadeId;
     final text = _inputCtrl.text.trim();
+    final staged = List<PendingAttachment>.from(_attachments);
     if (id == null ||
         id != ctrl.splitCascadeId ||
-        text.isEmpty ||
+        (text.isEmpty && staged.isEmpty) ||
         !ctrl.serverStatus.isRunning ||
         isImeComposing(_inputCtrl.value)) {
       return;
     }
     if (!ctrl.canSendWithSplitModel) {
-      unawaited(ctrl.sendSplitMessage(text));
+      unawaited(ctrl.sendSplitMessage(text, attachments: staged));
       return;
     }
     ctrl.clearDraft(id, split: true);
-    unawaited(ctrl.sendSplitMessage(text));
+    unawaited(ctrl.sendSplitMessage(text, attachments: staged));
   }
 
   @override
@@ -1108,7 +1496,8 @@ class _SplitComposerState extends State<_SplitComposer> {
     final style = Theme.of(context).textTheme.bodyMedium
         ?.copyWith(height: 1.45);
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    final stop = ctrl.splitIsRunning && !_hasInput;
+    final hasPayload = _hasInput || _attachments.isNotEmpty;
+    final stop = ctrl.splitIsRunning && !hasPayload;
     final showSplitStatusStrip =
         ctrl.splitIsRunning && !ctrl.splitWaitingForInteraction;
     final splitRunningModel = showSplitStatusStrip
@@ -1128,7 +1517,7 @@ class _SplitComposerState extends State<_SplitComposer> {
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 const AgyExpressiveLoadingIndicator(
-                  size: 18,
+                  size: 24,
                   contained: true,
                 ),
                 const SizedBox(width: 8),
@@ -1183,6 +1572,14 @@ class _SplitComposerState extends State<_SplitComposer> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (_attachments.isNotEmpty) ...[
+                ComposerAttachments(
+                  attachments: _attachments,
+                  onRemove: _removeAttachment,
+                  onPreview: _openAttachmentImagePreview,
+                ),
+                const SizedBox(height: 8),
+              ],
               TextField(
                 controller: _inputCtrl,
                 focusNode: _inputFocusNode,
@@ -1208,6 +1605,18 @@ class _SplitComposerState extends State<_SplitComposer> {
               const SizedBox(height: 8),
               Row(
                 children: [
+                  IconButton(
+                    key: const ValueKey('split_attach_media_button'),
+                    tooltip: context.tr('Attach image or file'),
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 18,
+                    onPressed: _pickAttachment,
+                    icon: Icon(
+                      Symbols.add_rounded,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(width: 2),
                   Expanded(
                     child: LayoutBuilder(
                       builder: (context, constraints) => Align(
@@ -1275,7 +1684,7 @@ class _SplitComposerState extends State<_SplitComposer> {
                       child: FilledButton(
                         onPressed: stop
                             ? ctrl.cancelSplitRun
-                            : (_hasInput && ctrl.serverStatus.isRunning
+                            : (hasPayload && ctrl.serverStatus.isRunning
                                   ? _send
                                   : null),
                         style: FilledButton.styleFrom(
@@ -1290,8 +1699,8 @@ class _SplitComposerState extends State<_SplitComposer> {
                         ),
                         child: Icon(
                           stop
-                              ? Icons.stop_rounded
-                              : Icons.arrow_forward_rounded,
+                              ? Symbols.stop_rounded
+                              : Symbols.arrow_forward_rounded,
                           size: 18,
                         ),
                       ),

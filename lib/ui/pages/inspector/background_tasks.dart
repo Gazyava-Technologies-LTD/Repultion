@@ -10,6 +10,25 @@ import '../../design/design.dart';
 import '../../theme.dart' show kCodeFontFamily;
 import '../../widgets/ansi_terminal_view.dart' show parseAnsiToTextSpans;
 
+/// Resolves the active background task consistently across both the inspector
+/// header pill and the output body: explicit selection wins, otherwise the
+/// first running task, otherwise the first recorded task.
+BackgroundTaskItem? resolveSelectedBackgroundTask(
+  List<BackgroundTaskItem> tasks,
+  String? selectedTaskId,
+) {
+  if (tasks.isEmpty) return null;
+  if (selectedTaskId != null && selectedTaskId.isNotEmpty) {
+    for (final t in tasks) {
+      if (t.id == selectedTaskId) return t;
+    }
+  }
+  for (final t in tasks) {
+    if (t.isRunning) return t;
+  }
+  return tasks.first;
+}
+
 /// Side-panel viewer matching Antigravity 2.0's `Background Task Output`
 /// view: command header, numbered monospace log output, and a collapsible
 /// right-hand `Background Tasks` list.
@@ -18,10 +37,12 @@ class InspectorBackgroundTasksTab extends StatefulWidget {
     super.key,
     required this.controller,
     this.focusedTaskId,
+    this.onTaskSelected,
   });
 
   final AgyController controller;
   final String? focusedTaskId;
+  final ValueChanged<String>? onTaskSelected;
 
   @override
   State<InspectorBackgroundTasksTab> createState() =>
@@ -30,15 +51,18 @@ class InspectorBackgroundTasksTab extends StatefulWidget {
 
 class _InspectorBackgroundTasksTabState
     extends State<InspectorBackgroundTasksTab> {
-  static const double _kTaskListWidth = 215.0;
+  static const double _kTaskListWidth = 248.0;
   static const double _kWideBreakpoint = 520.0;
 
   final ScrollController _scrollCtrl = ScrollController();
   Timer? _pollTimer;
-  String? _selectedTaskId;
+  Timer? _copiedCmdTimer;
+  String? _manualSelectedTaskId;
+  String? _activeTaskId;
   String _output = '';
   bool _loading = false;
-  bool _showTaskListNarrow = false;
+  bool _showTaskList = false;
+  bool _copiedCommand = false;
   bool _showJumpToBottom = false;
   String? _stoppingTaskId;
   bool _stoppingAllTasks = false;
@@ -67,7 +91,7 @@ class _InspectorBackgroundTasksTabState
   @override
   void initState() {
     super.initState();
-    _selectedTaskId = widget.focusedTaskId;
+    _manualSelectedTaskId = widget.focusedTaskId;
     _scrollCtrl.addListener(_onScroll);
     widget.controller.conversationChanges.addListener(_onConversationChanged);
     widget.controller.serverChanges.addListener(_onConversationChanged);
@@ -84,17 +108,20 @@ class _InspectorBackgroundTasksTabState
       oldWidget.controller.serverChanges.removeListener(_onConversationChanged);
       widget.controller.conversationChanges.addListener(_onConversationChanged);
       widget.controller.serverChanges.addListener(_onConversationChanged);
-      _selectedTaskId = widget.focusedTaskId;
+      _manualSelectedTaskId = widget.focusedTaskId;
       _resetOutputForScopeChange();
       _syncSelectionAndPoll();
       return;
     }
-    if (widget.focusedTaskId != oldWidget.focusedTaskId &&
-        widget.focusedTaskId != null &&
-        widget.focusedTaskId!.isNotEmpty) {
-      _selectedTaskId = widget.focusedTaskId;
-      _resetOutputForScopeChange();
-      _syncSelectionAndPoll();
+    if (widget.focusedTaskId != oldWidget.focusedTaskId) {
+      _manualSelectedTaskId = widget.focusedTaskId;
+      final nextSelected = _resolveSelected(
+        widget.controller.activeBackgroundTasks,
+      );
+      if (nextSelected?.id != _activeTaskId) {
+        _resetOutputForScopeChange();
+        _syncSelectionAndPoll();
+      }
     }
   }
 
@@ -102,6 +129,8 @@ class _InspectorBackgroundTasksTabState
   void dispose() {
     _pollTimer?.cancel();
     _pollTimer = null;
+    _copiedCmdTimer?.cancel();
+    _copiedCmdTimer = null;
     widget.controller.conversationChanges.removeListener(_onConversationChanged);
     widget.controller.serverChanges.removeListener(_onConversationChanged);
     _scrollCtrl.removeListener(_onScroll);
@@ -137,13 +166,13 @@ class _InspectorBackgroundTasksTabState
         prevScope.$2 != widget.controller.serverContext ||
         prevScope.$3 != widget.controller.activeCascadeId;
     if (conversationChanged) {
-      _selectedTaskId = widget.focusedTaskId;
+      _manualSelectedTaskId = widget.focusedTaskId;
     }
     final selected = _resolveSelected(widget.controller.activeBackgroundTasks);
     final nextScope = _scopeForTaskId(selected?.id);
     if (nextScope != prevScope) {
       setState(() {
-        _selectedTaskId = selected?.id;
+        _activeTaskId = selected?.id;
         _activeScope = nextScope;
         _resetOutputForScopeChange();
         _selectedWasRunning = selected?.isRunning ?? false;
@@ -174,24 +203,13 @@ class _InspectorBackgroundTasksTabState
     unawaited(_fetchOutput(task, silent: true));
   }
 
-  BackgroundTaskItem? _resolveSelected(List<BackgroundTaskItem> tasks) {
-    if (tasks.isEmpty) return null;
-    final want = _selectedTaskId;
-    if (want != null && want.isNotEmpty) {
-      for (final t in tasks) {
-        if (t.id == want) return t;
-      }
-    }
-    for (final t in tasks) {
-      if (t.isRunning) return t;
-    }
-    return tasks.first;
-  }
+  BackgroundTaskItem? _resolveSelected(List<BackgroundTaskItem> tasks) =>
+      resolveSelectedBackgroundTask(tasks, _manualSelectedTaskId);
 
   void _syncSelectionAndPoll() {
     final tasks = widget.controller.activeBackgroundTasks;
     final selected = _resolveSelected(tasks);
-    _selectedTaskId = selected?.id;
+    _activeTaskId = selected?.id;
     _activeScope = _scopeForTaskId(selected?.id);
     _selectedWasRunning = selected?.isRunning ?? false;
     _configurePollTimer(selected);
@@ -251,7 +269,7 @@ class _InspectorBackgroundTasksTabState
     }
     try {
       final next = await widget.controller.readBackgroundTaskOutput(task);
-      if (!mounted || seq != _readSeq || _scopeForTaskId(_selectedTaskId) != (
+      if (!mounted || seq != _readSeq || _scopeForTaskId(_activeTaskId) != (
         key.$1,
         key.$2,
         key.$3,
@@ -279,7 +297,7 @@ class _InspectorBackgroundTasksTabState
           );
           if (current != null &&
               _inFlightKeyFor(current.id) == key &&
-              _scopeForTaskId(_selectedTaskId) ==
+              _scopeForTaskId(_activeTaskId) ==
                   (key.$1, key.$2, key.$3, key.$4)) {
             unawaited(_fetchOutput(current, silent: true));
           }
@@ -288,22 +306,39 @@ class _InspectorBackgroundTasksTabState
     }
   }
 
-  void _selectTask(BackgroundTaskItem task) {
-    if (_selectedTaskId == task.id) {
-      if (_showTaskListNarrow) {
-        setState(() => _showTaskListNarrow = false);
+  void _selectTask(BackgroundTaskItem task, {required bool closeSidebar}) {
+    if (_manualSelectedTaskId == task.id && _activeTaskId == task.id) {
+      if (closeSidebar && _showTaskList) {
+        setState(() => _showTaskList = false);
       }
       return;
     }
+    final taskChanged = _activeTaskId != task.id;
     setState(() {
-      _selectedTaskId = task.id;
+      _manualSelectedTaskId = task.id;
+      _activeTaskId = task.id;
       _activeScope = _scopeForTaskId(task.id);
-      _resetOutputForScopeChange();
+      if (taskChanged) {
+        _resetOutputForScopeChange();
+      }
       _selectedWasRunning = task.isRunning;
-      _showTaskListNarrow = false;
+      if (closeSidebar) _showTaskList = false;
     });
+    widget.onTaskSelected?.call(task.id);
     _configurePollTimer(task);
-    unawaited(_fetchOutput(task));
+    if (taskChanged) {
+      unawaited(_fetchOutput(task));
+    }
+  }
+
+  Future<void> _copyCommand(String command) async {
+    await Clipboard.setData(ClipboardData(text: command));
+    if (!mounted) return;
+    _copiedCmdTimer?.cancel();
+    setState(() => _copiedCommand = true);
+    _copiedCmdTimer = Timer(const Duration(milliseconds: 1600), () {
+      if (mounted) setState(() => _copiedCommand = false);
+    });
   }
 
   void _scrollToBottom() {
@@ -390,90 +425,166 @@ class _InspectorBackgroundTasksTabState
   Widget build(BuildContext context) {
     final tasks = widget.controller.activeBackgroundTasks;
     final selected = _resolveSelected(tasks);
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final dividerColor = scheme.outlineVariant.withValues(alpha: 0.28);
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final isWide = constraints.maxWidth >= _kWideBreakpoint;
-        final scheme = Theme.of(context).colorScheme;
-        final outputPane = _buildOutputPane(
-          context,
-          selected,
-          isWide: isWide,
-          hasTasks: tasks.isNotEmpty,
-        );
-        final listPane = _buildTaskListPane(context, tasks, selected);
-
-        if (isWide) {
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
+          decoration: BoxDecoration(
+            color: scheme.surface,
+            border: Border(
+              top: BorderSide(color: dividerColor),
+              bottom: BorderSide(color: dividerColor),
+            ),
+          ),
+          child: Row(
             children: [
-              Expanded(child: outputPane),
-              VerticalDivider(
-                width: 1,
-                thickness: 1,
-                color: scheme.outlineVariant.withValues(alpha: 0.45),
-              ),
-              SizedBox(width: _kTaskListWidth, child: listPane),
-            ],
-          );
-        }
-
-        return Stack(
-          children: [
-            Positioned.fill(child: outputPane),
-            if (_showTaskListNarrow) ...[
-              Positioned.fill(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.translucent,
-                  onTap: () => setState(() => _showTaskListNarrow = false),
-                ),
-              ),
-              Positioned(
-                top: 0,
-                bottom: 0,
-                right: 0,
-                width: _kTaskListWidth.clamp(160.0, constraints.maxWidth),
-                child: Material(
-                  color: scheme.surfaceContainerLow,
-                  elevation: 3,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      border: Border(
-                        left: BorderSide(
-                          color: scheme.outlineVariant.withValues(alpha: 0.55),
-                        ),
-                      ),
-                    ),
-                    child: listPane,
+              Expanded(
+                child: Text(
+                  context.tr('Background Task Output'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.labelLarge?.copyWith(
+                    color: scheme.onSurface,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
               ),
+              if (tasks.isNotEmpty)
+                IconButton(
+                  tooltip: context.tr('Toggle sidebar'),
+                  visualDensity: VisualDensity.compact,
+                  iconSize: 17,
+                  style: _showTaskList
+                      ? IconButton.styleFrom(
+                          backgroundColor: scheme.surfaceContainerHigh,
+                        )
+                      : null,
+                  onPressed: () =>
+                      setState(() => _showTaskList = !_showTaskList),
+                  icon: Icon(
+                    Symbols.format_list_bulleted_rounded,
+                    color: _showTaskList
+                        ? scheme.onSurface
+                        : scheme.onSurfaceVariant,
+                  ),
+                ),
             ],
-          ],
-        );
-      },
+          ),
+        ),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final isWide = constraints.maxWidth >= _kWideBreakpoint;
+              final outputPane = _buildOutputPane(context, selected);
+              final listPane = _buildTaskListPane(
+                context,
+                tasks,
+                selected,
+                closeOnSelect: !isWide,
+              );
+
+              if (isWide) {
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(child: outputPane),
+                    if (_showTaskList) ...[
+                      VerticalDivider(
+                        width: 1,
+                        thickness: 1,
+                        color: dividerColor,
+                      ),
+                      SizedBox(
+                        width: _kTaskListWidth,
+                        child: ColoredBox(
+                          color: scheme.surface,
+                          child: listPane,
+                        ),
+                      ),
+                    ],
+                  ],
+                );
+              }
+
+              final drawerWidth = _kTaskListWidth.clamp(
+                180.0,
+                (constraints.maxWidth * 0.85).clamp(180.0, _kTaskListWidth),
+              );
+
+              return Stack(
+                children: [
+                  Positioned.fill(child: outputPane),
+                  if (_showTaskList) ...[
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => setState(() => _showTaskList = false),
+                        child: ColoredBox(
+                          color: Colors.black.withValues(
+                            alpha: isDark ? 0.28 : 0.10,
+                          ),
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      top: 0,
+                      bottom: 0,
+                      right: 0,
+                      width: drawerWidth,
+                      child: Material(
+                        color: scheme.surfaceContainerLow,
+                        elevation: 6,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.horizontal(
+                            left: Radius.circular(ExpressiveShape.large),
+                          ),
+                          side: BorderSide(
+                            color: scheme.outlineVariant.withValues(alpha: 0.4),
+                          ),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: listPane,
+                      ),
+                    ),
+                  ],
+                ],
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 
   Widget _buildOutputPane(
     BuildContext context,
-    BackgroundTaskItem? selected, {
-    required bool isWide,
-    required bool hasTasks,
-  }) {
+    BackgroundTaskItem? selected,
+  ) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final logBg = isDark ? scheme.surfaceContainerLowest : scheme.surface;
+    final dividerColor = scheme.outlineVariant.withValues(alpha: 0.28);
     final codeSize = widget.controller.settings.codeFontSize.clamp(11.0, 18.0);
 
     if (selected == null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text(
-            context.tr('No background tasks recorded yet.'),
-            textAlign: TextAlign.center,
-            style: textTheme.bodyMedium?.copyWith(
-              color: scheme.onSurfaceVariant,
+      return ColoredBox(
+        color: logBg,
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(
+              context.tr('No background tasks recorded yet.'),
+              textAlign: TextAlign.center,
+              style: textTheme.bodyMedium?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
             ),
           ),
         ),
@@ -483,18 +594,18 @@ class _InspectorBackgroundTasksTabState
     final lineStyle = TextStyle(
       fontFamily: kCodeFontFamily,
       fontSize: codeSize - 0.5,
-      height: 1.45,
+      height: 1.5,
       color: scheme.onSurface,
     );
     final ansiLines = _ansiLinesFor(
       _output,
       lineStyle: lineStyle,
       brightness: Theme.of(context).brightness,
-      surface: scheme.surface,
+      surface: logBg,
     );
-    final gutterWidth = (ansiLines.length.toString().length * 8.0 + 18.0).clamp(
-      34.0,
-      72.0,
+    final gutterWidth = (ansiLines.length.toString().length * 7.8 + 20.0).clamp(
+      36.0,
+      74.0,
     );
     final stopping = _stoppingTaskId == selected.id;
 
@@ -502,14 +613,10 @@ class _InspectorBackgroundTasksTabState
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Container(
-          padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+          padding: const EdgeInsets.fromLTRB(14, 8, 6, 8),
           decoration: BoxDecoration(
-            color: scheme.surfaceContainerLow,
-            border: Border(
-              bottom: BorderSide(
-                color: scheme.outlineVariant.withValues(alpha: 0.45),
-              ),
-            ),
+            color: scheme.surface,
+            border: Border(bottom: BorderSide(color: dividerColor)),
           ),
           child: Row(
             children: [
@@ -519,7 +626,7 @@ class _InspectorBackgroundTasksTabState
                   maxLines: 2,
                   style: textTheme.bodySmall?.copyWith(
                     fontFamily: kCodeFontFamily,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w500,
                     color: scheme.onSurface,
                   ),
                 ),
@@ -529,18 +636,21 @@ class _InspectorBackgroundTasksTabState
                   tooltip: context.tr('Stop task'),
                   visualDensity: VisualDensity.compact,
                   iconSize: 16,
-                  onPressed: stopping ? null : () => unawaited(_stopTask(selected)),
+                  onPressed: stopping
+                      ? null
+                      : () => unawaited(_stopTask(selected)),
                   icon: stopping
                       ? SizedBox(
-                          width: 14,
-                          height: 14,
+                          width: 15,
+                          height: 15,
                           child: CircularProgressIndicator(
                             strokeWidth: 1.8,
+                            padding: EdgeInsets.zero,
                             color: scheme.error,
                           ),
                         )
                       : Icon(
-                          Icons.stop_circle_outlined,
+                          Symbols.stop_circle_rounded,
                           color: scheme.error,
                         ),
                 ),
@@ -548,16 +658,14 @@ class _InspectorBackgroundTasksTabState
                 tooltip: context.tr('Copy command'),
                 visualDensity: VisualDensity.compact,
                 iconSize: 16,
-                onPressed: () {
-                  unawaited(
-                    Clipboard.setData(
-                      ClipboardData(text: selected.displayCommand),
-                    ),
-                  );
-                },
+                onPressed: () => unawaited(_copyCommand(selected.displayCommand)),
                 icon: Icon(
-                  Icons.content_copy_rounded,
-                  color: scheme.onSurfaceVariant,
+                  _copiedCommand
+                      ? Symbols.check_rounded
+                      : Symbols.content_copy_rounded,
+                  color: _copiedCommand
+                      ? scheme.primary
+                      : scheme.onSurfaceVariant,
                 ),
               ),
               IconButton(
@@ -566,115 +674,115 @@ class _InspectorBackgroundTasksTabState
                 iconSize: 16,
                 onPressed: () => unawaited(_fetchOutput(selected)),
                 icon: Icon(
-                  Icons.refresh_rounded,
+                  Symbols.refresh_rounded,
                   color: scheme.onSurfaceVariant,
                 ),
               ),
-              if (!isWide && hasTasks)
-                IconButton(
-                  tooltip: _showTaskListNarrow
-                      ? context.tr('Hide task list')
-                      : context.tr('Show task list'),
-                  visualDensity: VisualDensity.compact,
-                  iconSize: 16,
-                  onPressed: () => setState(
-                    () => _showTaskListNarrow = !_showTaskListNarrow,
-                  ),
-                  icon: Icon(
-                    Icons.list_rounded,
-                    color: _showTaskListNarrow
-                        ? scheme.primary
-                        : scheme.onSurfaceVariant,
-                  ),
-                ),
             ],
           ),
         ),
         Expanded(
-          child: Stack(
-            children: [
-              if (ansiLines.isEmpty)
-                Center(
-                  child: Text(
-                    _loading || selected.isRunning
-                        ? context.tr('Waiting for output…')
-                        : context.tr('Empty log'),
-                    style: textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
+          child: ColoredBox(
+            color: logBg,
+            child: Stack(
+              children: [
+                if (ansiLines.isEmpty)
+                  Center(
+                    child: Text(
+                      _loading || selected.isRunning
+                          ? context.tr('Waiting for output…')
+                          : context.tr('Empty log'),
+                      style: textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
                     ),
-                  ),
-                )
-              else
-                SelectionArea(
-                  child: ListView.builder(
-                    controller: _scrollCtrl,
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    itemCount: ansiLines.length,
-                    itemBuilder: (context, index) {
-                      final rowSpans = ansiLines[index];
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 12),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            SizedBox(
-                              width: gutterWidth,
-                              child: Padding(
-                                padding: const EdgeInsets.only(right: 10),
-                                child: Text(
-                                  '${index + 1}',
-                                  textAlign: TextAlign.right,
-                                  style: TextStyle(
-                                    fontFamily: kCodeFontFamily,
-                                    fontSize: codeSize - 1,
-                                    height: 1.45,
-                                    color: scheme.onSurfaceVariant.withValues(
-                                      alpha: 0.55,
+                  )
+                else
+                  SelectionArea(
+                    child: ListView.builder(
+                      controller: _scrollCtrl,
+                      padding: const EdgeInsets.fromLTRB(0, 10, 0, 20),
+                      itemCount: ansiLines.length,
+                      itemBuilder: (context, index) {
+                        final rowSpans = ansiLines[index];
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 14),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              SizedBox(
+                                width: gutterWidth,
+                                child: Padding(
+                                  padding: const EdgeInsets.only(right: 12),
+                                  child: Text(
+                                    '${index + 1}',
+                                    textAlign: TextAlign.right,
+                                    style: TextStyle(
+                                      fontFamily: kCodeFontFamily,
+                                      fontSize: codeSize - 1,
+                                      height: 1.5,
+                                      color: scheme.onSurfaceVariant.withValues(
+                                        alpha: 0.40,
+                                      ),
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
                                     ),
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
-                                    ],
                                   ),
                                 ),
                               ),
-                            ),
-                            Expanded(
-                              child: Text.rich(
-                                TextSpan(
-                                  children: rowSpans.isEmpty
-                                      ? const [TextSpan(text: ' ')]
-                                      : rowSpans,
+                              Expanded(
+                                child: Text.rich(
+                                  TextSpan(
+                                    children: rowSpans.isEmpty
+                                        ? const [TextSpan(text: ' ')]
+                                        : rowSpans,
+                                  ),
+                                  style: lineStyle,
                                 ),
-                                style: lineStyle,
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                if (_showJumpToBottom && ansiLines.isNotEmpty)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 14,
+                    child: Center(
+                      child: Tooltip(
+                        message: context.tr('Jump to bottom'),
+                        child: Material(
+                          color: scheme.surfaceContainerHigh,
+                          elevation: 3,
+                          shape: CircleBorder(
+                            side: BorderSide(
+                              color: scheme.outlineVariant.withValues(
+                                alpha: 0.45,
                               ),
                             ),
-                          ],
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            onTap: _scrollToBottom,
+                            child: SizedBox.square(
+                              dimension: 34,
+                              child: Icon(
+                                Symbols.arrow_downward_rounded,
+                                size: 17,
+                                color: scheme.onSurface,
+                              ),
+                            ),
+                          ),
                         ),
-                      );
-                    },
-                  ),
-                ),
-              if (_showJumpToBottom && ansiLines.isNotEmpty)
-                Positioned(
-                  right: 14,
-                  bottom: 12,
-                  child: FilledButton.tonalIcon(
-                    onPressed: _scrollToBottom,
-                    style: FilledButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
                       ),
                     ),
-                    icon: const Icon(Icons.arrow_downward_rounded, size: 14),
-                    label: Text(
-                      context.tr('Jump to bottom'),
-                      style: textTheme.labelSmall,
-                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ],
@@ -684,8 +792,9 @@ class _InspectorBackgroundTasksTabState
   Widget _buildTaskListPane(
     BuildContext context,
     List<BackgroundTaskItem> tasks,
-    BackgroundTaskItem? selected,
-  ) {
+    BackgroundTaskItem? selected, {
+    required bool closeOnSelect,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
 
@@ -693,7 +802,7 @@ class _InspectorBackgroundTasksTabState
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 6, 6),
+          padding: const EdgeInsets.fromLTRB(14, 10, 6, 8),
           child: Row(
             children: [
               Expanded(
@@ -701,8 +810,8 @@ class _InspectorBackgroundTasksTabState
                   context.tr('Background Tasks'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: textTheme.labelMedium?.copyWith(
-                    color: scheme.onSurfaceVariant,
+                  style: textTheme.titleSmall?.copyWith(
+                    color: scheme.onSurface,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -712,33 +821,48 @@ class _InspectorBackgroundTasksTabState
                   key: const ValueKey('stop_all_background_tasks_button'),
                   tooltip: context.tr('Stop all tasks'),
                   visualDensity: VisualDensity.compact,
-                  iconSize: 15,
+                  iconSize: 16,
                   onPressed: _stoppingAllTasks
                       ? null
                       : () => unawaited(_stopAllTasks()),
                   icon: _stoppingAllTasks
                       ? SizedBox(
-                          width: 13,
-                          height: 13,
+                          width: 14,
+                          height: 14,
                           child: CircularProgressIndicator(
-                            strokeWidth: 1.6,
+                            strokeWidth: 1.8,
+                            padding: EdgeInsets.zero,
                             color: scheme.error,
                           ),
                         )
                       : Icon(
-                          Icons.stop_circle_outlined,
+                          Symbols.stop_circle_rounded,
                           color: scheme.error,
                         ),
                 ),
+              IconButton(
+                tooltip: context.tr('Hide task list'),
+                visualDensity: VisualDensity.compact,
+                iconSize: 16,
+                onPressed: () => setState(() => _showTaskList = false),
+                icon: Icon(
+                  Symbols.close_rounded,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
             ],
           ),
+        ),
+        Divider(
+          height: 1,
+          color: scheme.outlineVariant.withValues(alpha: 0.25),
         ),
         Expanded(
           child: tasks.isEmpty
               ? Padding(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 6,
+                    horizontal: 14,
+                    vertical: 10,
                   ),
                   child: Text(
                     context.tr('No background tasks recorded yet.'),
@@ -748,7 +872,7 @@ class _InspectorBackgroundTasksTabState
                   ),
                 )
               : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+                  padding: const EdgeInsets.fromLTRB(8, 8, 8, 10),
                   itemCount: tasks.length,
                   itemBuilder: (context, index) {
                     final task = tasks[index];
@@ -764,32 +888,33 @@ class _InspectorBackgroundTasksTabState
                                     ? scheme.onSecondaryContainer
                                     : scheme.onSurfaceVariant));
                     final iconData = task.isTimer
-                        ? Icons.timer_outlined
+                        ? Symbols.timer_rounded
                         : (task.isFailed
-                              ? Icons.cancel_outlined
-                              : Icons.terminal_rounded);
+                              ? Symbols.cancel_rounded
+                              : Symbols.terminal_rounded);
 
                     return Padding(
-                      padding: const EdgeInsets.only(bottom: 2),
+                      padding: const EdgeInsets.only(bottom: 3),
                       child: Material(
                         color: isSelected
                             ? scheme.secondaryContainer
                             : Colors.transparent,
                         borderRadius: ExpressiveShape.radius(
-                          ExpressiveShape.small,
+                          ExpressiveShape.medium,
                         ),
                         clipBehavior: Clip.antiAlias,
                         child: InkWell(
-                          onTap: () => _selectTask(task),
+                          onTap: () =>
+                              _selectTask(task, closeSidebar: closeOnSelect),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 6,
+                              horizontal: 10,
+                              vertical: 7,
                             ),
                             child: Row(
                               children: [
-                                Icon(iconData, size: 14, color: iconColor),
-                                const SizedBox(width: 7),
+                                Icon(iconData, size: 15, color: iconColor),
+                                const SizedBox(width: 8),
                                 Expanded(
                                   child: Text(
                                     task.displayTitle,

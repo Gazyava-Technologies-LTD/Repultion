@@ -67,7 +67,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
           value: 'new',
           child: Row(
             children: [
-              Icon(Icons.add_rounded, size: 16),
+              Icon(Symbols.add_rounded, size: 16),
               SizedBox(width: 8),
               Flexible(
                 child: Text(
@@ -84,7 +84,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
             value: 'files',
             child: Row(
               children: [
-                Icon(Icons.folder_copy_outlined, size: 16),
+                Icon(Symbols.folder_copy_rounded, size: 16),
                 SizedBox(width: 8),
                 Flexible(
                   child: Text(
@@ -101,7 +101,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
             value: 'explorer',
             child: Row(
               children: [
-                const Icon(Icons.open_in_new_rounded, size: 16),
+                const Icon(Symbols.open_in_new_rounded, size: 16),
                 const SizedBox(width: 8),
                 Flexible(
                   child: Text(
@@ -117,7 +117,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
           value: 'refresh',
           child: Row(
             children: [
-              Icon(Icons.refresh_rounded, size: 16),
+              Icon(Symbols.refresh_rounded, size: 16),
               SizedBox(width: 8),
               Flexible(
                 child: Text(
@@ -179,7 +179,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
         onSecondaryTapDown: (d) => openContextMenu(d.globalPosition),
         child: Material(
           color: hovered ? scheme.surfaceContainer : Colors.transparent,
-          borderRadius: const BorderRadius.all(Radius.circular(6)),
+          borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
           animationDuration: motionDuration(context),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
@@ -194,7 +194,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
                     duration: motionDuration(context),
                     curve: ExpressiveMotion.emphasizedDecelerate,
                     child: Icon(
-                      Icons.chevron_right_rounded,
+                      Symbols.chevron_right_rounded,
                       size: ExpressiveIconSize.inline,
                       color: scheme.onSurfaceVariant,
                     ),
@@ -202,10 +202,10 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
                   const SizedBox(width: 4),
                   Icon(
                     widget.project.isCloud
-                        ? Icons.cloud_outlined
+                        ? Symbols.cloud_rounded
                         : (widget.expanded
-                              ? Icons.folder_open_rounded
-                              : Icons.folder_outlined),
+                              ? Symbols.folder_open_rounded
+                              : Symbols.folder_rounded),
                     size: ExpressiveIconSize.inline,
                     color: widget.expanded || widget.project.isCloud
                         ? scheme.primary
@@ -225,7 +225,9 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
                       builder: (btnCtx) => Tooltip(
                         message: context.tr('Project actions'),
                         child: InkWell(
-                          borderRadius: BorderRadius.circular(6),
+                          borderRadius: ExpressiveShape.radius(
+                            ExpressiveShape.full,
+                          ),
                           onTap: () {
                             final box = btnCtx.findRenderObject() as RenderBox?;
                             if (box != null) {
@@ -239,7 +241,7 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
                             width: 26,
                             height: 26,
                             child: Icon(
-                              Icons.more_vert_rounded,
+                              Symbols.more_vert_rounded,
                               size: ExpressiveIconSize.inline,
                               color: scheme.onSurfaceVariant,
                             ),
@@ -251,13 +253,15 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
                     Tooltip(
                       message: context.tr('New Conversation in Project'),
                       child: InkWell(
-                        borderRadius: BorderRadius.circular(6),
+                        borderRadius: ExpressiveShape.radius(
+                          ExpressiveShape.full,
+                        ),
                         onTap: widget.onNewConversation,
                         child: SizedBox(
                           width: 26,
                           height: 26,
                           child: Icon(
-                            Icons.add_rounded,
+                            Symbols.add_rounded,
                             size: ExpressiveIconSize.inline,
                             color: scheme.onSurfaceVariant,
                           ),
@@ -265,15 +269,22 @@ class _SidebarProjectRowState extends State<SidebarProjectRow> {
                       ),
                     ),
                   ] else if (widget.conversationCount > 0) ...[
-                    Padding(
+                    Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 1,
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerHigh,
+                        borderRadius: ExpressiveShape.radius(
+                          ExpressiveShape.full,
+                        ),
                       ),
                       child: Text(
                         '${widget.conversationCount}',
                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
                           color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
                           fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                       ),

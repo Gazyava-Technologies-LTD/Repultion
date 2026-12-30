@@ -1,4 +1,5 @@
 import 'package:agy_client/core/models.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/ui/pages/chat/input.dart';
 import 'package:agy_client/ui/pages/chat/voice_controls.dart';
 import 'package:agy_client/ui/pages/settings/general.dart';
@@ -156,7 +157,7 @@ void main() {
       await tester.pump();
 
       final micFinder = find.byType(ComposerVoiceButton);
-      final sendFinder = find.byIcon(Icons.arrow_forward_rounded);
+      final sendFinder = find.byIcon(Symbols.arrow_forward_rounded);
       expect(micFinder, findsOneWidget);
       expect(sendFinder, findsOneWidget);
 
@@ -224,7 +225,7 @@ void main() {
     await tester.pump();
 
     final micRect = tester.getRect(find.byType(ComposerVoiceButton));
-    final sendRect = tester.getRect(find.byIcon(Icons.arrow_forward_rounded));
+    final sendRect = tester.getRect(find.byIcon(Symbols.arrow_forward_rounded));
     expect(micRect.right, lessThanOrEqualTo(sendRect.left));
     expect((micRect.center.dy - sendRect.center.dy).abs(), lessThan(8));
   });

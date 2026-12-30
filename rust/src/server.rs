@@ -1220,6 +1220,7 @@ mod linux_supervisor {
         csrf_token: &str,
         force_file_token_storage: bool,
         profile_home_dir: Option<&Path>,
+        real_home_dir: Option<&Path>,
     ) -> CoreResult<(
         ServerChild,
         tokio::net::unix::pipe::Receiver,
@@ -1241,6 +1242,7 @@ mod linux_supervisor {
             csrf_token,
             force_file_token_storage,
             profile_home_dir,
+            real_home_dir,
             false,
         ) {
             env_map.insert(OsString::from(key), value);
@@ -1579,43 +1581,177 @@ mod linux_supervisor {
     }
 }
 
-fn profile_env_overrides(
-    home_dir: &Path,
-    is_windows: bool,
-) -> Vec<(&'static str, std::ffi::OsString)> {
-    if is_windows {
-        vec![
-            ("USERPROFILE", home_dir.as_os_str().to_owned()),
-            (
-                "APPDATA",
-                home_dir.join("AppData").join("Roaming").into_os_string(),
-            ),
-            (
-                "LOCALAPPDATA",
-                home_dir.join("AppData").join("Local").into_os_string(),
-            ),
-        ]
-    } else {
-        vec![
-            ("HOME", home_dir.as_os_str().to_owned()),
-            ("XDG_CONFIG_HOME", home_dir.join(".config").into_os_string()),
-            (
-                "XDG_DATA_HOME",
-                home_dir.join(".local").join("share").into_os_string(),
-            ),
-            (
-                "XDG_STATE_HOME",
-                home_dir.join(".local").join("state").into_os_string(),
-            ),
-        ]
-    }
+fn env_is_nonempty(lookup_env: &impl Fn(&str) -> Option<std::ffi::OsString>, key: &str) -> bool {
+    lookup_env(key).is_some_and(|value| !value.is_empty())
 }
 
-pub(crate) fn build_server_env_overrides(
+fn profile_env_overrides_with(
+    home_dir: &Path,
+    real_home_dir: Option<&Path>,
+    is_windows: bool,
+    lookup_env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Vec<(&'static str, std::ffi::OsString)> {
+    let mut vars = Vec::new();
+    if is_windows {
+        // Go's `os.UserHomeDir()` reads `USERPROFILE` on Windows, which is the only
+        // variable `language_server` uses to locate `.gemini/jetski-standalone-oauth-token`.
+        // Leave `APPDATA` and `LOCALAPPDATA` inherited from the host environment so tools
+        // spawned by the agent or terminal (e.g. `gh`, Inno Setup, Flutter/Dart) still
+        // find user credentials and installed programs.
+        vars.push(("USERPROFILE", home_dir.as_os_str().to_owned()));
+    } else {
+        // Go's `os.UserHomeDir()` reads `HOME` on Unix.
+        vars.push(("HOME", home_dir.as_os_str().to_owned()));
+        // Anchor unset XDG base directories to the real home so Unix CLIs (such as `gh`,
+        // `git`, and `uv`) do not fall back to the isolated profile directory.
+        if let Some(real_home) = real_home_dir {
+            for (key, value) in [
+                ("XDG_CONFIG_HOME", real_home.join(".config")),
+                ("XDG_DATA_HOME", real_home.join(".local").join("share")),
+                ("XDG_STATE_HOME", real_home.join(".local").join("state")),
+                ("XDG_CACHE_HOME", real_home.join(".cache")),
+            ] {
+                if !env_is_nonempty(&lookup_env, key) {
+                    vars.push((key, value.into_os_string()));
+                }
+            }
+        }
+    }
+    if let Some(real_home) = real_home_dir {
+        if !env_is_nonempty(&lookup_env, "CARGO_HOME") {
+            vars.push(("CARGO_HOME", real_home.join(".cargo").into_os_string()));
+        }
+        if !env_is_nonempty(&lookup_env, "RUSTUP_HOME") {
+            vars.push(("RUSTUP_HOME", real_home.join(".rustup").into_os_string()));
+        }
+        if !is_windows && !env_is_nonempty(&lookup_env, "PUB_CACHE") {
+            vars.push(("PUB_CACHE", real_home.join(".pub-cache").into_os_string()));
+        }
+    }
+    vars
+}
+
+/// Formats a filesystem path for Git `[include] path = ...` without relying on
+/// `GIT_CONFIG_GLOBAL` (which would suppress `$XDG_CONFIG_HOME/git/config`).
+fn format_gitconfig_include_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let normalized = if cfg!(windows) {
+        raw.replace('\\', "/")
+    } else {
+        raw.into_owned()
+    };
+    let escaped = normalized.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+const MANAGED_GITCONFIG_START: &str = "# >>> repultion managed host gitconfig >>>\n";
+const MANAGED_GITCONFIG_END: &str = "# <<< repultion managed host gitconfig <<<\n";
+const LEGACY_MANAGED_GITCONFIG_HEADER: &str =
+    "# Managed by Repultion to preserve host global git config inside isolated profile HOME.";
+
+/// Atomically updates only the managed host-config `[include]` section of an
+/// isolated profile `.gitconfig` in Git's native precedence order (XDG config
+/// first on Windows when `XDG_CONFIG_HOME` is unset, then `~/.gitconfig`)
+/// without setting `GIT_CONFIG_GLOBAL`. Preserves any user-authored profile
+/// settings placed outside the managed markers and refuses to follow symlinks
+/// or overwrite non-regular files.
+pub(crate) fn sync_profile_gitconfig(
+    profile_home_dir: &Path,
+    real_home_dir: &Path,
+    is_windows: bool,
+    has_explicit_xdg_config_home: bool,
+) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let target = profile_home_dir.join(".gitconfig");
+    let existing = match std::fs::symlink_metadata(&target) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "refusing to overwrite symlink or non-regular profile .gitconfig",
+                ));
+            }
+            Some(std::fs::read_to_string(&target)?)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err),
+    };
+
+    let mut managed_block = String::from(MANAGED_GITCONFIG_START);
+    if is_windows && !has_explicit_xdg_config_home {
+        let xdg_git = real_home_dir.join(".config").join("git").join("config");
+        managed_block.push_str("[include]\n\tpath = ");
+        managed_block.push_str(&format_gitconfig_include_path(&xdg_git));
+        managed_block.push('\n');
+    }
+    let real_gitconfig = real_home_dir.join(".gitconfig");
+    managed_block.push_str("[include]\n\tpath = ");
+    managed_block.push_str(&format_gitconfig_include_path(&real_gitconfig));
+    managed_block.push('\n');
+    managed_block.push_str(MANAGED_GITCONFIG_END);
+
+    let updated = match existing {
+        None => managed_block,
+        Some(ref current) => {
+            if let (Some(start), Some(rel_end)) = (
+                current.find(MANAGED_GITCONFIG_START),
+                current.find(MANAGED_GITCONFIG_END),
+            ) {
+                if start < rel_end {
+                    let end = rel_end + MANAGED_GITCONFIG_END.len();
+                    let mut next = String::with_capacity(current.len() + managed_block.len());
+                    next.push_str(&current[..start]);
+                    next.push_str(&managed_block);
+                    next.push_str(&current[end..]);
+                    next
+                } else {
+                    format!("{managed_block}\n{current}")
+                }
+            } else if current.is_empty()
+                || (current.starts_with(LEGACY_MANAGED_GITCONFIG_HEADER)
+                    && !current.lines().any(|line| {
+                        let trimmed = line.trim();
+                        trimmed.starts_with('[') && !trimmed.eq_ignore_ascii_case("[include]")
+                    }))
+            {
+                managed_block
+            } else {
+                // Prepend host includes so any user-authored `git config --global`
+                // entries already in the profile override host defaults (last wins).
+                format!("{managed_block}\n{current}")
+            }
+        }
+    };
+
+    if existing.as_deref() == Some(updated.as_str()) {
+        return Ok(());
+    }
+
+    let mut temp = tempfile::NamedTempFile::new_in(profile_home_dir)?;
+    temp.write_all(updated.as_bytes())?;
+    temp.as_file().sync_all()?;
+
+    // Re-verify target is still not a symlink right before persisting.
+    if let Ok(meta) = std::fs::symlink_metadata(&target) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "refusing to overwrite symlink or non-regular profile .gitconfig",
+            ));
+        }
+    }
+
+    temp.persist(&target).map(|_| ()).map_err(|e| e.error)
+}
+
+pub(crate) fn build_server_env_overrides_with(
     csrf_token: &str,
     force_file_token_storage: bool,
     profile_home_dir: Option<&Path>,
+    real_home_dir: Option<&Path>,
     is_windows: bool,
+    lookup_env: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Vec<(&'static str, std::ffi::OsString)> {
     let mut vars = vec![
         (
@@ -1634,9 +1770,31 @@ pub(crate) fn build_server_env_overrides(
         ));
     }
     if let Some(home_dir) = profile_home_dir {
-        vars.extend(profile_env_overrides(home_dir, is_windows));
+        vars.extend(profile_env_overrides_with(
+            home_dir,
+            real_home_dir,
+            is_windows,
+            lookup_env,
+        ));
     }
     vars
+}
+
+pub(crate) fn build_server_env_overrides(
+    csrf_token: &str,
+    force_file_token_storage: bool,
+    profile_home_dir: Option<&Path>,
+    real_home_dir: Option<&Path>,
+    is_windows: bool,
+) -> Vec<(&'static str, std::ffi::OsString)> {
+    build_server_env_overrides_with(
+        csrf_token,
+        force_file_token_storage,
+        profile_home_dir,
+        real_home_dir,
+        is_windows,
+        |key| std::env::var_os(key),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1666,18 +1824,34 @@ where
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_APP_DATA_DIR_NAME.to_string());
 
-    // When running an isolated account profile, point `USERPROFILE` / `HOME` (plus
-    // XDG dirs on Unix and APPDATA/LOCALAPPDATA on Windows) to the profile's own
-    // directory (where `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` stores
+    // When running an isolated account profile, point `USERPROFILE` / `HOME` to the
+    // profile's own directory (where `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` stores
     // `.gemini/jetski-standalone-oauth-token`) while keeping `--gemini_dir` pointed
-    // directly at the user's real `~/.gemini` so conversations, projects, brain, and
-    // MCP configs remain 100% shared across all accounts.
+    // directly at the user's real `~/.gemini` (so conversations, projects, brain, and
+    // MCP configs remain shared) and preserving host `APPDATA`/`LOCALAPPDATA`/XDG/toolchain
+    // paths for tools spawned by the agent or terminal.
+    let real_home_dir = BaseDirs::new().map(|b| b.home_dir().to_path_buf());
     let native_gemini_str = if let Some(ref home_dir) = profile_home_dir {
         std::fs::create_dir_all(home_dir.join(".gemini"))?;
-        for (_, dir) in profile_env_overrides(home_dir, cfg!(target_os = "windows")) {
-            std::fs::create_dir_all(dir)?;
+        if let Some(ref real_home) = real_home_dir {
+            let has_xdg = std::env::var_os("XDG_CONFIG_HOME")
+                .is_some_and(|v| !v.is_empty());
+            if let Err(err) = sync_profile_gitconfig(
+                home_dir,
+                real_home,
+                cfg!(target_os = "windows"),
+                has_xdg,
+            ) {
+                crate::diag_log::log_line(
+                    "WARN",
+                    "SERVER_ENV",
+                    &format!("failed to write profile .gitconfig: {err}"),
+                );
+            }
         }
-        BaseDirs::new().map(|b| b.home_dir().join(".gemini").to_string_lossy().to_string())
+        real_home_dir
+            .as_ref()
+            .map(|home| home.join(".gemini").to_string_lossy().to_string())
     } else {
         None
     };
@@ -1744,6 +1918,7 @@ where
             &csrf_token,
             force_file_token_storage,
             profile_home_dir.as_deref(),
+            real_home_dir.as_deref(),
         )?;
         SpawnParts {
             child,
@@ -1766,6 +1941,7 @@ where
             &csrf_token,
             force_file_token_storage,
             profile_home_dir.as_deref(),
+            real_home_dir.as_deref(),
             cfg!(target_os = "windows"),
         ) {
             cmd.env(key, value);
@@ -2543,14 +2719,25 @@ while True:
     }
 
     #[test]
-    fn server_env_overrides_isolate_profile_xdg_and_appdata() {
+    fn server_env_overrides_isolate_home_while_preserving_host_tool_dirs() {
         use std::collections::BTreeMap;
         use std::ffi::OsString;
 
-        let non_isolated: BTreeMap<&'static str, OsString> =
-            build_server_env_overrides("csrf-tok", false, None, false)
-                .into_iter()
-                .collect();
+        let real_home = tempfile::tempdir().unwrap();
+        let real_home_path = real_home.path();
+        std::fs::write(real_home_path.join(".gitconfig"), "[user]\n\tname = Test\n").unwrap();
+
+        let empty_env = |_: &str| None;
+        let non_isolated: BTreeMap<&'static str, OsString> = build_server_env_overrides_with(
+            "csrf-tok",
+            false,
+            None,
+            Some(real_home_path),
+            false,
+            empty_env,
+        )
+        .into_iter()
+        .collect();
         assert_eq!(
             non_isolated.get("ANTIGRAVITY_SERVER_CSRF_TOKEN"),
             Some(&OsString::from("csrf-tok"))
@@ -2565,8 +2752,13 @@ while True:
             "XDG_CONFIG_HOME",
             "XDG_DATA_HOME",
             "XDG_STATE_HOME",
+            "XDG_CACHE_HOME",
             "APPDATA",
             "LOCALAPPDATA",
+            "CARGO_HOME",
+            "RUSTUP_HOME",
+            "PUB_CACHE",
+            "GIT_CONFIG_GLOBAL",
             "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
         ] {
             assert!(
@@ -2576,10 +2768,16 @@ while True:
         }
 
         let profile = PathBuf::from("/tmp/agy-test-profile/home");
-        let linux_iso: BTreeMap<&'static str, OsString> =
-            build_server_env_overrides("csrf-tok", true, Some(&profile), false)
-                .into_iter()
-                .collect();
+        let linux_iso: BTreeMap<&'static str, OsString> = build_server_env_overrides_with(
+            "csrf-tok",
+            true,
+            Some(&profile),
+            Some(real_home_path),
+            false,
+            empty_env,
+        )
+        .into_iter()
+        .collect();
         assert_eq!(
             linux_iso.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"),
             Some(&OsString::from("1"))
@@ -2587,60 +2785,289 @@ while True:
         assert_eq!(linux_iso.get("HOME"), Some(&profile.as_os_str().to_owned()));
         assert_eq!(
             linux_iso.get("XDG_CONFIG_HOME"),
-            Some(&profile.join(".config").into_os_string())
+            Some(&real_home_path.join(".config").into_os_string())
         );
         assert_eq!(
             linux_iso.get("XDG_DATA_HOME"),
-            Some(&profile.join(".local").join("share").into_os_string())
+            Some(&real_home_path.join(".local").join("share").into_os_string())
         );
         assert_eq!(
             linux_iso.get("XDG_STATE_HOME"),
-            Some(&profile.join(".local").join("state").into_os_string())
+            Some(&real_home_path.join(".local").join("state").into_os_string())
         );
+        assert_eq!(
+            linux_iso.get("XDG_CACHE_HOME"),
+            Some(&real_home_path.join(".cache").into_os_string())
+        );
+        assert_eq!(
+            linux_iso.get("CARGO_HOME"),
+            Some(&real_home_path.join(".cargo").into_os_string())
+        );
+        assert_eq!(
+            linux_iso.get("RUSTUP_HOME"),
+            Some(&real_home_path.join(".rustup").into_os_string())
+        );
+        assert_eq!(
+            linux_iso.get("PUB_CACHE"),
+            Some(&real_home_path.join(".pub-cache").into_os_string())
+        );
+        assert!(!linux_iso.contains_key("GIT_CONFIG_GLOBAL"));
         assert!(!linux_iso.contains_key("USERPROFILE"));
         assert!(!linux_iso.contains_key("APPDATA"));
         assert!(!linux_iso.contains_key("LOCALAPPDATA"));
 
-        let win_iso: BTreeMap<&'static str, OsString> =
-            build_server_env_overrides("csrf-tok", true, Some(&profile), true)
-                .into_iter()
-                .collect();
+        let win_iso: BTreeMap<&'static str, OsString> = build_server_env_overrides_with(
+            "csrf-tok",
+            true,
+            Some(&profile),
+            Some(real_home_path),
+            true,
+            empty_env,
+        )
+        .into_iter()
+        .collect();
         assert_eq!(
             win_iso.get("USERPROFILE"),
             Some(&profile.as_os_str().to_owned())
         );
-        assert_eq!(
-            win_iso.get("APPDATA"),
-            Some(&profile.join("AppData").join("Roaming").into_os_string())
-        );
-        assert_eq!(
-            win_iso.get("LOCALAPPDATA"),
-            Some(&profile.join("AppData").join("Local").into_os_string())
-        );
+        assert!(!win_iso.contains_key("APPDATA"));
+        assert!(!win_iso.contains_key("LOCALAPPDATA"));
         assert!(!win_iso.contains_key("HOME"));
         assert!(!win_iso.contains_key("XDG_CONFIG_HOME"));
         assert!(!win_iso.contains_key("XDG_DATA_HOME"));
         assert!(!win_iso.contains_key("XDG_STATE_HOME"));
+        assert!(!win_iso.contains_key("XDG_CACHE_HOME"));
+        assert!(!win_iso.contains_key("PUB_CACHE"));
+        assert_eq!(
+            win_iso.get("CARGO_HOME"),
+            Some(&real_home_path.join(".cargo").into_os_string())
+        );
+        assert_eq!(
+            win_iso.get("RUSTUP_HOME"),
+            Some(&real_home_path.join(".rustup").into_os_string())
+        );
+        assert!(!win_iso.contains_key("GIT_CONFIG_GLOBAL"));
+
+        // Existing user env vars (e.g. custom CARGO_HOME/RUSTUP_HOME/XDG_CONFIG_HOME)
+        // must never be clobbered, and GIT_CONFIG_GLOBAL is omitted if ~/.gitconfig is absent.
+        let bare_home = tempfile::tempdir().unwrap();
+        let custom_env = |key: &str| match key {
+            "CARGO_HOME" => Some(OsString::from("/custom/cargo")),
+            "RUSTUP_HOME" => Some(OsString::from("/custom/rustup")),
+            "XDG_CONFIG_HOME" => Some(OsString::from("/custom/config")),
+            _ => None,
+        };
+        let preserved: BTreeMap<&'static str, OsString> = build_server_env_overrides_with(
+            "csrf-tok",
+            true,
+            Some(&profile),
+            Some(bare_home.path()),
+            false,
+            custom_env,
+        )
+        .into_iter()
+        .collect();
+        assert!(!preserved.contains_key("CARGO_HOME"));
+        assert!(!preserved.contains_key("RUSTUP_HOME"));
+        assert!(!preserved.contains_key("XDG_CONFIG_HOME"));
+        assert!(!preserved.contains_key("GIT_CONFIG_GLOBAL"));
+        assert_eq!(
+            preserved.get("XDG_DATA_HOME"),
+            Some(&bare_home.path().join(".local").join("share").into_os_string())
+        );
+    }
+
+    #[test]
+    fn profile_gitconfig_preserves_xdg_and_home_precedence() {
+        let git_available = std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !git_available {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let real_home = dir.path().join("real-home");
+        let profile_home = dir.path().join("profile-home");
+        let xdg_git_dir = real_home.join(".config").join("git");
+        std::fs::create_dir_all(&xdg_git_dir).unwrap();
+        std::fs::create_dir_all(&profile_home).unwrap();
+
+        std::fs::write(
+            xdg_git_dir.join("config"),
+            "[credential]\n\thelper = xdg-store\n[user]\n\temail = xdg@example.com\n",
+        )
+        .unwrap();
+        std::fs::write(
+            real_home.join(".gitconfig"),
+            "[user]\n\tname = Host User\n\temail = home@example.com\n",
+        )
+        .unwrap();
+
+        let work_dir = dir.path().join("work");
+        std::fs::create_dir_all(&work_dir).unwrap();
+
+        let is_windows = cfg!(target_os = "windows");
+        sync_profile_gitconfig(&profile_home, &real_home, is_windows, false).unwrap();
+
+        // Use plain `git config --get` (the lookup mode Git commands use, which
+        // respects `[include]` directives by default, unlike `--global` without
+        // `--includes`) with `GIT_CONFIG_NOSYSTEM=1` so host system config cannot
+        // affect the assertions.
+        let run_git = |key: &str| -> String {
+            let mut cmd = std::process::Command::new("git");
+            cmd.current_dir(&work_dir)
+                .args(["config", "--get", key])
+                .env_remove("GIT_CONFIG_GLOBAL")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env_remove("XDG_CONFIG_HOME")
+                .env("HOME", &profile_home);
+            if is_windows {
+                cmd.env("USERPROFILE", &profile_home);
+            } else {
+                cmd.env("XDG_CONFIG_HOME", real_home.join(".config"));
+            }
+            let out = cmd.output().unwrap();
+            assert!(
+                out.status.success(),
+                "git config --get {key} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+
+        // XDG-only setting must stay visible.
+        assert_eq!(run_git("credential.helper"), "xdg-store");
+        // ~/.gitconfig-only setting must stay visible.
+        assert_eq!(run_git("user.name"), "Host User");
+        // ~/.gitconfig must take precedence over XDG config.
+        assert_eq!(run_git("user.email"), "home@example.com");
+    }
+
+    #[test]
+    fn profile_gitconfig_preserves_existing_user_config_and_rejects_nonregular_or_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_home = dir.path().join("real-home");
+        let profile_home = dir.path().join("profile-home");
+        std::fs::create_dir_all(real_home.join(".config").join("git")).unwrap();
+        std::fs::create_dir_all(&profile_home).unwrap();
+        std::fs::write(
+            real_home.join(".config").join("git").join("config"),
+            "[credential]\n\thelper = xdg-store\n",
+        )
+        .unwrap();
+        std::fs::write(
+            real_home.join(".gitconfig"),
+            "[user]\n\tname = Host User\n\temail = host@example.com\n",
+        )
+        .unwrap();
+
+        let profile_gitconfig = profile_home.join(".gitconfig");
+        std::fs::write(
+            &profile_gitconfig,
+            "[user]\n\tname = Profile Custom\n[alias]\n\tst = status\n",
+        )
+        .unwrap();
+
+        let is_windows = cfg!(target_os = "windows");
+        sync_profile_gitconfig(&profile_home, &real_home, is_windows, false).unwrap();
+        // Second call must be idempotent without duplicating managed markers.
+        sync_profile_gitconfig(&profile_home, &real_home, is_windows, false).unwrap();
+
+        let content = std::fs::read_to_string(&profile_gitconfig).unwrap();
+        assert_eq!(content.matches(MANAGED_GITCONFIG_START).count(), 1);
+        assert_eq!(content.matches(MANAGED_GITCONFIG_END).count(), 1);
+        assert!(content.contains("name = Profile Custom"));
+        assert!(content.contains("st = status"));
+
+        let git_available = std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if git_available {
+            let work_dir = dir.path().join("work");
+            std::fs::create_dir_all(&work_dir).unwrap();
+            let run_git = |key: &str| -> String {
+                let mut cmd = std::process::Command::new("git");
+                cmd.current_dir(&work_dir)
+                    .args(["config", "--get", key])
+                    .env_remove("GIT_CONFIG_GLOBAL")
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env_remove("XDG_CONFIG_HOME")
+                    .env("HOME", &profile_home);
+                if is_windows {
+                    cmd.env("USERPROFILE", &profile_home);
+                } else {
+                    cmd.env("XDG_CONFIG_HOME", real_home.join(".config"));
+                }
+                let out = cmd.output().unwrap();
+                assert!(out.status.success());
+                String::from_utf8_lossy(&out.stdout).trim().to_string()
+            };
+            // Profile's own settings survive and take precedence over host config.
+            assert_eq!(run_git("user.name"), "Profile Custom");
+            assert_eq!(run_git("alias.st"), "status");
+            // Host settings not overridden by profile remain visible.
+            assert_eq!(run_git("user.email"), "host@example.com");
+            assert_eq!(run_git("credential.helper"), "xdg-store");
+        }
+
+        // Non-regular target (directory) must be rejected without modifying it.
+        let non_reg_profile = dir.path().join("nonreg-profile");
+        std::fs::create_dir_all(non_reg_profile.join(".gitconfig")).unwrap();
+        let err = sync_profile_gitconfig(&non_reg_profile, &real_home, is_windows, false)
+            .expect_err("directory .gitconfig must be rejected");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(non_reg_profile.join(".gitconfig").is_dir());
+
+        // Symlink target must be rejected without modifying the symlink destination.
+        let sym_profile = dir.path().join("sym-profile");
+        std::fs::create_dir_all(&sym_profile).unwrap();
+        let external_target = dir.path().join("external.gitconfig");
+        std::fs::write(&external_target, "[user]\n\tname = Untouched Target\n").unwrap();
+        let sym_path = sym_profile.join(".gitconfig");
+        #[cfg(unix)]
+        let sym_created = std::os::unix::fs::symlink(&external_target, &sym_path).is_ok();
+        #[cfg(windows)]
+        let sym_created = std::os::windows::fs::symlink_file(&external_target, &sym_path).is_ok();
+        if sym_created {
+            let err = sync_profile_gitconfig(&sym_profile, &real_home, is_windows, false)
+                .expect_err("symlink .gitconfig must be rejected");
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+            assert_eq!(
+                std::fs::read_to_string(&external_target).unwrap(),
+                "[user]\n\tname = Untouched Target\n"
+            );
+        }
     }
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn linux_supervisor_applies_isolated_xdg_env_to_child() {
+    async fn linux_supervisor_isolates_home_and_preserves_real_xdg_env() {
         use std::os::unix::fs::PermissionsExt;
         use tokio::io::AsyncReadExt;
 
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("profile-home");
+        let real_home = dir.path().join("real-home");
+        std::fs::create_dir_all(&real_home).unwrap();
         let script = dir.path().join("print-env.sh");
         std::fs::write(
             &script,
-            "#!/bin/sh\nprintf '%s\n%s\n%s\n%s\n' \"$HOME\" \"$XDG_CONFIG_HOME\" \"$XDG_DATA_HOME\" \"$XDG_STATE_HOME\"\n",
+            "#!/bin/sh\nprintf '%s\n%s\n%s\n%s\n%s\n' \"$HOME\" \"$XDG_CONFIG_HOME\" \"$XDG_DATA_HOME\" \"$XDG_STATE_HOME\" \"$XDG_CACHE_HOME\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let (mut child, mut stdout, _stderr, _pid) =
-            linux_supervisor::spawn(&script, &[], "csrf-test", true, Some(&profile)).unwrap();
+        let (mut child, mut stdout, _stderr, _pid) = linux_supervisor::spawn(
+            &script,
+            &[],
+            "csrf-test",
+            true,
+            Some(&profile),
+            Some(&real_home),
+        )
+        .unwrap();
         let mut out = String::new();
         tokio::time::timeout(Duration::from_secs(10), stdout.read_to_string(&mut out))
             .await
@@ -2652,22 +3079,23 @@ while True:
             .unwrap();
         assert!(status.success());
 
-        let lines: Vec<&str> = out.lines().collect();
+        let expected_xdg = |key: &str, fallback: PathBuf| {
+            std::env::var_os(key)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or(fallback)
+                .to_string_lossy()
+                .into_owned()
+        };
+        let lines: Vec<String> = out.lines().map(str::to_owned).collect();
         assert_eq!(
             lines,
             vec![
-                profile.to_string_lossy().as_ref(),
-                profile.join(".config").to_string_lossy().as_ref(),
-                profile
-                    .join(".local")
-                    .join("share")
-                    .to_string_lossy()
-                    .as_ref(),
-                profile
-                    .join(".local")
-                    .join("state")
-                    .to_string_lossy()
-                    .as_ref(),
+                profile.to_string_lossy().into_owned(),
+                expected_xdg("XDG_CONFIG_HOME", real_home.join(".config")),
+                expected_xdg("XDG_DATA_HOME", real_home.join(".local").join("share")),
+                expected_xdg("XDG_STATE_HOME", real_home.join(".local").join("state")),
+                expected_xdg("XDG_CACHE_HOME", real_home.join(".cache")),
             ]
         );
     }

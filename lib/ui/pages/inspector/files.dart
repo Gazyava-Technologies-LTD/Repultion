@@ -735,7 +735,7 @@ class InspectorFilesTab extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              Icons.description_outlined,
+              Symbols.description_rounded,
               size: 28,
               color: scheme.onSurfaceVariant.withValues(alpha: 0.65),
             ),
@@ -743,7 +743,7 @@ class InspectorFilesTab extends StatelessWidget {
             FilledButton.tonalIcon(
               onPressed: tree != null ? onOpenFileShortcut : state.pickFolder,
               icon: Icon(
-                tree != null ? Icons.search_rounded : Icons.folder_open_outlined,
+                tree != null ? Symbols.search_rounded : Symbols.folder_open_rounded,
                 size: 16,
               ),
               label: Text(
@@ -785,8 +785,8 @@ class InspectorFilesTab extends StatelessWidget {
                   children: [
                     Icon(
                       state.filesArtifactsExpanded
-                          ? Icons.keyboard_arrow_down_rounded
-                          : Icons.keyboard_arrow_right_rounded,
+                          ? Symbols.keyboard_arrow_down_rounded
+                          : Symbols.keyboard_arrow_right_rounded,
                       size: 15,
                       color: scheme.onSurfaceVariant,
                     ),
@@ -898,8 +898,8 @@ class InspectorFilesTab extends StatelessWidget {
                 ? context.tr('Grep text across workspace…')
                 : context.tr('Filter files…'),
             icon: state.workspaceGrepMode
-                ? Icons.manage_search_rounded
-                : Icons.search_rounded,
+                ? Symbols.manage_search_rounded
+                : Symbols.search_rounded,
             onChanged: (_) => state.updatePanel(state.resetWorkspaceSearch),
             onSubmitted: (q) => state.runWorkspaceSearch(ctrl, q),
           ),
@@ -913,9 +913,9 @@ class InspectorFilesTab extends StatelessWidget {
             state.workspaceGrepMode = !state.workspaceGrepMode;
             state.resetWorkspaceSearch();
           }),
-          icon: const Icon(Icons.text_snippet_outlined, size: 16),
+          icon: const Icon(Symbols.text_snippet_rounded, size: 16),
           selectedIcon: Icon(
-            Icons.text_snippet_rounded,
+            Symbols.text_snippet_rounded,
             size: 16,
             color: scheme.primary,
           ),
@@ -940,7 +940,10 @@ class InspectorFilesTab extends StatelessWidget {
                 child: SizedBox(
                   width: 16,
                   height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    padding: EdgeInsets.zero,
+                  ),
                 ),
               ),
             )
@@ -955,7 +958,7 @@ class InspectorFilesTab extends StatelessWidget {
                   contentPadding: const EdgeInsets.symmetric(horizontal: 6),
                   leading: hit.isDefinition
                       ? Icon(
-                          Icons.data_object_rounded,
+                          Symbols.data_object_rounded,
                           size: 15,
                           color: scheme.primary,
                         )
@@ -1020,8 +1023,8 @@ class InspectorFilesTab extends StatelessWidget {
                 children: [
                   Icon(
                     state.filesWorkspaceExpanded
-                        ? Icons.keyboard_arrow_down_rounded
-                        : Icons.keyboard_arrow_right_rounded,
+                        ? Symbols.keyboard_arrow_down_rounded
+                        : Symbols.keyboard_arrow_right_rounded,
                     size: 15,
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
@@ -1052,7 +1055,7 @@ class InspectorFilesTab extends StatelessWidget {
             iconSize: 15,
             style: compactIconStyle,
             onPressed: ctrl.canNavigateFileBack ? ctrl.navigateFileBack : null,
-            icon: const Icon(Icons.arrow_back_rounded),
+            icon: const Icon(Symbols.arrow_back_rounded),
           ),
           IconButton(
             tooltip: context.tr('Next file'),
@@ -1061,7 +1064,7 @@ class InspectorFilesTab extends StatelessWidget {
             onPressed: ctrl.canNavigateFileForward
                 ? ctrl.navigateFileForward
                 : null,
-            icon: const Icon(Icons.arrow_forward_rounded),
+            icon: const Icon(Symbols.arrow_forward_rounded),
           ),
         ],
         IconButton(
@@ -1072,14 +1075,14 @@ class InspectorFilesTab extends StatelessWidget {
               tree != null && ctrl.serverStatus.isRunning && !tree.refreshing
               ? () => tree.refresh(ctrl)
               : null,
-          icon: const Icon(Icons.refresh_rounded),
+          icon: const Icon(Symbols.refresh_rounded),
         ),
         IconButton(
           tooltip: context.tr('Open folder'),
           iconSize: 15,
           style: compactIconStyle,
           onPressed: state.pickFolder,
-          icon: const Icon(Icons.folder_open_outlined),
+          icon: const Icon(Symbols.folder_open_rounded),
         ),
       ],
     );
@@ -1116,7 +1119,10 @@ class InspectorFilesTab extends StatelessWidget {
       return const Center(
         child: SizedBox.square(
           dimension: 18,
-          child: CircularProgressIndicator(strokeWidth: 2),
+          child: CircularProgressIndicator(
+            strokeWidth: 2,
+            padding: EdgeInsets.zero,
+          ),
         ),
       );
     }
@@ -1263,8 +1269,8 @@ class InspectorFilesTab extends StatelessWidget {
                       child: entry.isDirectory
                           ? Icon(
                               expanded
-                                  ? Icons.keyboard_arrow_down_rounded
-                                  : Icons.keyboard_arrow_right_rounded,
+                                  ? Symbols.keyboard_arrow_down_rounded
+                                  : Symbols.keyboard_arrow_right_rounded,
                               size: 15,
                               color: selected
                                   ? scheme.onSecondaryContainer
@@ -1321,7 +1327,7 @@ class InspectorFilesTab extends StatelessWidget {
         if (ctrl.openedFileConflict != null)
           TextButton.icon(
             onPressed: () => state.compareFileConflict(ctrl),
-            icon: const Icon(Icons.warning_amber_rounded, size: 16),
+            icon: const Icon(Symbols.warning_rounded, size: 16),
             label: Text(context.tr('File changed on disk · Compare')),
           ),
         if (state.fileFindOpen) _findBar(context),
@@ -1473,7 +1479,7 @@ class InspectorFilesTab extends StatelessWidget {
                             iconSize: 14,
                             color: foreground,
                             onPressed: () => _closeFileTab(context, tabUri),
-                            icon: const Icon(Icons.close_rounded),
+                            icon: const Icon(Symbols.close_rounded),
                           ),
                         ],
                       ),
@@ -1526,7 +1532,7 @@ class InspectorFilesTab extends StatelessWidget {
                         context,
                         ctrl.openedFileUri!,
                       ),
-                icon: const Icon(Icons.undo_rounded),
+                icon: const Icon(Symbols.undo_rounded),
               ),
             ],
           )
@@ -1592,7 +1598,12 @@ class InspectorFilesTab extends StatelessWidget {
                 ? context.tr('Hide file sidebar')
                 : context.tr('Show file sidebar'),
             visualDensity: VisualDensity.compact,
-            iconSize: 16,
+            iconSize: 17,
+            style: sidebarActive
+                ? IconButton.styleFrom(
+                    backgroundColor: scheme.surfaceContainerHigh,
+                  )
+                : null,
             onPressed: () => state.updatePanel(() {
               if (isWideLayout) {
                 state.showFilesSidebar = !state.showFilesSidebar;
@@ -1601,8 +1612,10 @@ class InspectorFilesTab extends StatelessWidget {
               }
             }),
             icon: Icon(
-              Icons.view_sidebar_outlined,
-              color: sidebarActive ? scheme.primary : null,
+              Symbols.format_list_bulleted_rounded,
+              color: sidebarActive
+                  ? scheme.onSurface
+                  : scheme.onSurfaceVariant,
             ),
           ),
         if (ctrl.openedFileKind == FilePreviewKind.markdown ||
@@ -1661,7 +1674,7 @@ class InspectorFilesTab extends StatelessWidget {
                   : '@$filePath ';
               ctrl.appendToChatDraft(snippet);
             },
-            icon: const Icon(Icons.add_comment_outlined),
+            icon: const Icon(Symbols.add_comment_rounded),
           ),
         ),
         Tooltip(
@@ -1677,7 +1690,7 @@ class InspectorFilesTab extends StatelessWidget {
               }
             },
             icon: Icon(
-              Icons.find_replace_rounded,
+              Symbols.find_replace_rounded,
               color: state.fileFindOpen ? scheme.primary : null,
             ),
           ),
@@ -1689,7 +1702,7 @@ class InspectorFilesTab extends StatelessWidget {
             iconSize: 16,
             onPressed: () =>
                 state.runSymbolLookup(context, ctrl, definitionsOnly: true),
-            icon: const Icon(Icons.travel_explore_rounded),
+            icon: const Icon(Symbols.travel_explore_rounded),
           ),
         ),
         Tooltip(
@@ -1711,7 +1724,7 @@ class InspectorFilesTab extends StatelessWidget {
               }
             }),
             icon: Icon(
-              Icons.vertical_split_outlined,
+              Symbols.vertical_split_rounded,
               color: state.splitFileUri != null ? scheme.primary : null,
             ),
           ),
@@ -1821,7 +1834,7 @@ class InspectorFilesTab extends StatelessWidget {
                   state.editorCtrl.searchQuery = '';
                   state.updatePanel(() => state.fileFindOpen = false);
                 },
-                icon: const Icon(Icons.close_rounded),
+                icon: const Icon(Symbols.close_rounded),
               ),
             ],
           ),
@@ -2029,7 +2042,7 @@ class InspectorFilesTab extends StatelessWidget {
                   state.splitFileUri = null;
                   state.splitFileContent = '';
                 }),
-                child: const Icon(Icons.close_rounded, size: 14),
+                child: const Icon(Symbols.close_rounded, size: 14),
               ),
             ],
           ),

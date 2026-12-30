@@ -61,7 +61,7 @@ Widget buildSkillsSection(
                 ),
                 if (skill.path.isNotEmpty && onOpenFile != null)
                   Icon(
-                    Icons.open_in_new_rounded,
+                    Symbols.open_in_new_rounded,
                     size: 15,
                     color: scheme.onSurfaceVariant,
                   ),
@@ -117,7 +117,7 @@ Widget buildRulesSection(
                 ),
                 if (rule.path.isNotEmpty && onOpenFile != null)
                   Icon(
-                    Icons.open_in_new_rounded,
+                    Symbols.open_in_new_rounded,
                     size: 15,
                     color: scheme.onSurfaceVariant,
                   ),
@@ -238,7 +238,7 @@ Widget buildMcpServersSection(
                             : () => unawaited(
                                 ctrl.reloadMcpServers(serverName: serverName),
                               ),
-                        icon: const Icon(Icons.refresh_rounded, size: 17),
+                        icon: const Icon(Symbols.refresh_rounded, size: 17),
                       ),
                       if (live != null)
                         Tooltip(
@@ -348,8 +348,8 @@ Widget buildHooksSection(
               if (plugin.hooksJson.isNotEmpty)
                 Icon(
                   expanded
-                      ? Icons.expand_less_rounded
-                      : Icons.expand_more_rounded,
+                      ? Symbols.expand_less_rounded
+                      : Symbols.expand_more_rounded,
                   size: 18,
                 ),
             ],
@@ -446,7 +446,7 @@ Widget buildThemesSection(
               if (activeId == t.id)
                 OutlinedButton.icon(
                   onPressed: () => unawaited(ctrl.setActivePluginTheme(null)),
-                  icon: const Icon(Icons.check_rounded, size: 15),
+                  icon: const Icon(Symbols.check_rounded, size: 15),
                   label: Text(context.tr('Active · Reset')),
                 )
               else

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:agy_client/core/agy_controller.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/inspector/background_tasks.dart';
@@ -628,7 +629,7 @@ void main() {
 
         // Place focus on a focusable control inside CallbackShortcuts and trigger Ctrl+P.
         final insideFilesFocus = Focus.of(
-          tester.element(find.byIcon(Icons.view_sidebar_outlined)),
+          tester.element(find.byIcon(Symbols.format_list_bulleted_rounded)),
         );
         insideFilesFocus.requestFocus();
         await tester.pump();

@@ -15,6 +15,7 @@ import 'models.dart';
 import 'nodes.dart';
 import 'planning.dart';
 import 'run_worktrees.dart';
+import 'swarm_board.dart';
 import 'turns.dart';
 import 'worktrees.dart';
 
@@ -54,6 +55,7 @@ bool _sliceEquals(HarnessSlice a, HarnessSlice b) =>
     identical(a, b) ||
     (a.profileId == b.profileId &&
         a.accountLabel == b.accountLabel &&
+        a.rosterName == b.rosterName &&
         a.email == b.email &&
         a.planTier == b.planTier &&
         a.title == b.title &&
@@ -213,12 +215,14 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   final Map<String, String> _customPrompts = <String, String>{};
   final Map<String, String?> _nodeModelOverrides = <String, String?>{};
 
-  HarnessMode _mode = HarnessMode.autoSplit;
+  HarnessMode _mode = HarnessMode.swarm;
+  HarnessMode _runMode = HarnessMode.swarm;
   HarnessWorkspaceMode _workspaceMode = HarnessWorkspaceMode.readOnly;
   bool _reviewPlanBeforeRun = false;
   bool _includeWorkspaceContext = true;
   bool _attachWorkspaceToWorkers = true;
   bool _autoFailover = true;
+  int maxSwarmRounds = 3;
 
   HarnessPhase _phase = HarnessPhase.idle;
   HarnessRunOutcome? _outcome;
@@ -229,6 +233,9 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   bool _runAutoFailover = true;
   String _currentPrompt = '';
   List<HarnessSlice> _slices = const [];
+  List<ClusterSwarmMessage> _boardMessages = const [];
+  int _boardMsgSeq = 0;
+  int _boardFollowupSeq = 0;
   List<String> _preflightNotes = const [];
   String _synthesizedOutput = '';
   String? _runError;
@@ -242,6 +249,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   bool _isViewingHistory = false;
   bool _cancelRequested = false;
   bool _disposed = false;
+  Future<void>? _activeIntegrationFuture;
   final Map<String, int> _inFlightNodeInteractions = <String, int>{};
   int _nodeInteractionTokenSeq = 0;
   bool isNodeInteractionPending(String profileId) =>
@@ -279,19 +287,30 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   );
 
   bool _releaseWorkerForCleanup(String profileId) {
-    if (_disposed ||
-        isRunning ||
-        _phase == HarnessPhase.awaitingPlanApproval ||
-        profileId == _controller.activeAccount.id) {
+    if (_disposed || _phase == HarnessPhase.awaitingPlanApproval) {
       return false;
     }
+    final hasActiveSlice = _slices.any(
+      (s) =>
+          (s.profileId == profileId || s.effectiveProfileId == profileId) &&
+          (s.status == HarnessNodeRunStatus.booting ||
+              s.status == HarnessNodeRunStatus.queued ||
+              s.status == HarnessNodeRunStatus.running ||
+              s.status == HarnessNodeRunStatus.waiting),
+    );
+    if (hasActiveSlice) return false;
+    if (profileId == _controller.activeAccount.id) {
+      return true;
+    }
     final status = _controller.poolWorkerStatusFor(profileId);
-    if (!status.isRunning && !status.isStarting) return false;
-    _nodes.powerOffNode(profileId);
+    if (status.isRunning || status.isStarting) {
+      _nodes.powerOffNode(profileId);
+    }
     return true;
   }
 
   HarnessMode get mode => _mode;
+  HarnessMode get runMode => _runMode;
   HarnessWorkspaceMode get workspaceMode => _workspaceMode;
   HarnessWorkspaceMode get runWorkspaceMode => _runWorkspaceMode;
   bool get reviewPlanBeforeRun => _reviewPlanBeforeRun;
@@ -303,6 +322,30 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   HarnessRunOutcome? get outcome => _outcome;
   String get currentPrompt => _currentPrompt;
   List<HarnessSlice> get slices => List.unmodifiable(_slices);
+  List<ClusterSwarmMessage> get boardMessages =>
+      List.unmodifiable(_boardMessages);
+  bool _isSwarmRosterEligible(HarnessSlice s) =>
+      s.rosterName.isNotEmpty &&
+      s.status != HarnessNodeRunStatus.skipped &&
+      !(s.status == HarnessNodeRunStatus.failed &&
+          s.executedByProfileId == null);
+
+  List<String> get activeRosterNames => [
+    for (final s in _slices)
+      if (_isSwarmRosterEligible(s)) s.rosterName,
+  ];
+  bool get canPostBoardMessage =>
+      !_disposed &&
+      !isRunning &&
+      !_isViewingHistory &&
+      _phase != HarnessPhase.awaitingPlanApproval &&
+      _runMode == HarnessMode.swarm &&
+      _slices.any(
+        (s) =>
+            _isSwarmRosterEligible(s) &&
+            s.cascadeId != null &&
+            s.cascadeId!.isNotEmpty,
+      );
   int get runnableSliceCount => _slices
       .where(
         (s) =>
@@ -613,10 +656,17 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
                     '${acc.displayTitle}: ${customPrompts[acc.id]!}',
                 ].join('\n'))
         : trimmedPrompt;
-    if (_workspaceMode == HarnessWorkspaceMode.gitWorktree &&
-        !allowDirtyWorktree) {
+    final isSwarm = _mode == HarnessMode.swarm;
+    final activeWorkspaceForCheck = _controller.settings.activeWorkspaceUri;
+    final needsDirtyPreflight =
+        !allowDirtyWorktree &&
+        ((isSwarm &&
+                activeWorkspaceForCheck != null &&
+                activeWorkspaceForCheck.isNotEmpty) ||
+            (!isSwarm && _workspaceMode == HarnessWorkspaceMode.gitWorktree));
+    if (needsDirtyPreflight) {
       final seqBefore = _runSeq;
-      final workspaceUriBefore = _controller.settings.activeWorkspaceUri;
+      final workspaceUriBefore = activeWorkspaceForCheck;
       _checkingDirtyWorktree = true;
       String? warning;
       try {
@@ -626,7 +676,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       }
       if (_disposed ||
           seqBefore != _runSeq ||
-          _workspaceMode != HarnessWorkspaceMode.gitWorktree ||
+          (!isSwarm && _workspaceMode != HarnessWorkspaceMode.gitWorktree) ||
+          (isSwarm && _mode != HarnessMode.swarm) ||
           _controller.settings.activeWorkspaceUri != workspaceUriBefore) {
         return;
       }
@@ -648,7 +699,10 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     _isViewingHistory = false;
     _currentHistoryId =
         'run_${DateTime.now().millisecondsSinceEpoch}_${++_historyIdSeq}';
-    _runWorkspaceMode = _workspaceMode;
+    _runMode = _mode;
+    _runWorkspaceMode = isSwarm
+        ? HarnessWorkspaceMode.gitWorktree
+        : _workspaceMode;
     _runWorkspaceUri = _controller.settings.activeWorkspaceUri;
     _runIncludeWorkspaceContext = _includeWorkspaceContext;
     _runAttachWorkspaceToWorkers = _attachWorkspaceToWorkers;
@@ -662,6 +716,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     final snappedNodeOverrides = Map<String, String>.from(_nodeModelOverrides);
     _cancelRequested = false;
     _currentPrompt = effectiveRunPrompt;
+    _boardMessages = const [];
     _synthesizedOutput = '';
     _preflightNotes = const [];
     _runError = null;
@@ -674,27 +729,41 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     bool stale() => _disposed || _cancelRequested || runId != _runSeq;
 
     _phase = HarnessPhase.booting;
-    _slices = targets.map((acc) {
-      final customPrompt = customPrompts[acc.id] ?? '';
-      final skippedCustom = isCustomMode && customPrompt.isEmpty;
-      return HarnessSlice(
-        profileId: acc.id,
-        accountLabel: acc.displayTitle,
-        email: acc.email,
-        planTier: acc.planName,
-        title: skippedCustom
-            ? 'No task assigned'
-            : _mode == HarnessMode.broadcast
-            ? 'Parallel Run'
-            : 'Preparing…',
-        prompt: isCustomMode ? customPrompt : trimmedPrompt,
-        modelOverride: _nodeModelOverrides[acc.id],
-        status: skippedCustom
-            ? HarnessNodeRunStatus.skipped
-            : HarnessNodeRunStatus.booting,
-        error: skippedCustom ? 'Skipped: no custom task assigned' : null,
+    _slices = [
+      for (var i = 0; i < targets.length; i++)
+        () {
+          final acc = targets[i];
+          final customPrompt = customPrompts[acc.id] ?? '';
+          final skippedCustom = isCustomMode && customPrompt.isEmpty;
+          return HarnessSlice(
+            profileId: acc.id,
+            accountLabel: acc.displayTitle,
+            rosterName: isSwarm ? 'node-${i + 1}' : '',
+            email: acc.email,
+            planTier: acc.planName,
+            title: skippedCustom
+                ? 'No task assigned'
+                : _mode == HarnessMode.broadcast
+                ? 'Parallel Run'
+                : 'Preparing…',
+            prompt: isCustomMode ? customPrompt : trimmedPrompt,
+            modelOverride: _nodeModelOverrides[acc.id],
+            status: skippedCustom
+                ? HarnessNodeRunStatus.skipped
+                : HarnessNodeRunStatus.booting,
+            error: skippedCustom ? 'Skipped: no custom task assigned' : null,
+          );
+        }(),
+    ];
+    if (isSwarm) {
+      _appendBoardMessage(
+        author: 'user',
+        authorLabel: 'You',
+        body: trimmedPrompt,
+        mentions: const ['all'],
+        notify: false,
       );
-    }).toList();
+    }
     notifyListeners();
 
     final bootResults = await Future.wait([
@@ -788,10 +857,14 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     final wsContext = buildWorkspaceContextSummary(
       includeContext: _runIncludeWorkspaceContext,
     );
-    if (_mode == HarnessMode.autoSplit && readyAccounts.length > 1) {
+    if ((_runMode == HarnessMode.swarm || _runMode == HarnessMode.autoSplit) &&
+        readyAccounts.length > 1) {
       _phase = HarnessPhase.decomposing;
       notifyListeners();
       final lead = _leadAccount(readyAccounts);
+      final leadModel = _resolveEffectiveRunModel(
+        snappedNodeOverrides[lead.id],
+      );
       String decomposedRaw = '';
       try {
         decomposedRaw = await _turns.run(
@@ -806,7 +879,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
             workspaceContext: wsContext,
             workspaceMode: _runWorkspaceMode,
           ),
-          modelId: _resolveEffectiveRunModel(snappedNodeOverrides[lead.id]).id,
+          modelId: leadModel.id,
+          modelOption: leadModel.option,
           workspaceUriOverride: null,
           includeWorkspace: false,
           isCoordinator: true,
@@ -839,6 +913,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         _preflightNotes = [..._preflightNotes, ...decomposed.warnings];
       }
       final needsSafetyReview =
+          _runMode != HarnessMode.swarm &&
           (_decompositionError != null || decomposed.wasPadded) &&
           (_runWorkspaceMode == HarnessWorkspaceMode.gitWorktree ||
               _runWorkspaceMode == HarnessWorkspaceMode.sharedWorkspace);
@@ -851,6 +926,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         }
       }
       final parts = decomposed.slices;
+      final assignmentLines = <String>[];
       for (var i = 0; i < readyAccounts.length; i++) {
         if (stale()) return;
         final acc = readyAccounts[i];
@@ -863,8 +939,23 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
             status: HarnessNodeRunStatus.queued,
           ),
         );
+        if (_runMode == HarnessMode.swarm) {
+          final slice = _slices.where((s) => s.profileId == acc.id).firstOrNull;
+          final tag = slice?.rosterName ?? 'node-${i + 1}';
+          assignmentLines.add('@$tag — ${part.title}');
+        }
       }
-      if (_reviewPlanBeforeRun || needsSafetyReview) {
+      if (_runMode == HarnessMode.swarm && assignmentLines.isNotEmpty) {
+        _appendBoardMessage(
+          author: 'coordinator',
+          authorLabel: 'Swarm',
+          body: 'Assigned parallel tracks:\n${assignmentLines.join('\n')}',
+          mentions: activeRosterNames,
+          isSystem: true,
+        );
+      }
+      if (_runMode != HarnessMode.swarm &&
+          (_reviewPlanBeforeRun || needsSafetyReview)) {
         _phase = HarnessPhase.awaitingPlanApproval;
         notifyListeners();
         return;
@@ -878,7 +969,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         _updateSliceByProfile(
           acc.id,
           (s) => s.copyWith(
-            title: _mode == HarnessMode.broadcast
+            title: _runMode == HarnessMode.broadcast
                 ? 'Parallel (${acc.displayTitle})'
                 : 'Task ${i + 1}',
             prompt: slicePrompt,
@@ -1000,7 +1091,23 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         )
         .toList();
 
-    if (_runWorkspaceMode == HarnessWorkspaceMode.gitWorktree) {
+    if (_runMode == HarnessMode.swarm) {
+      if (_runWorkspaceUri != null && _runWorkspaceUri!.isNotEmpty) {
+        await _worktrees.prepare(
+          runId,
+          runnable,
+          stale,
+          workspaceUri: _runWorkspaceUri,
+          detached: false,
+          failSliceOnError: true,
+          reportFailure: (message) {
+            reportCaughtError('HARNESS_SILENT_WORKTREE', message);
+            _preflightNotes = [..._preflightNotes, message];
+          },
+        );
+        if (stale()) return;
+      }
+    } else if (_runWorkspaceMode == HarnessWorkspaceMode.gitWorktree) {
       await _worktrees.prepare(
         runId,
         runnable,
@@ -1026,11 +1133,13 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       if (stale()) return;
     }
 
+    final boardCountBeforeRound1 = _boardMessages.length;
+
     await Future.wait([
       for (final slice in _slices)
         if (slice.status == HarnessNodeRunStatus.queued &&
             slice.prompt.trim().isNotEmpty)
-          _runNodeSlice(runId, slice.profileId),
+          _runNodeSlice(runId, slice.profileId, swarmRound: 1),
     ]);
     if (stale()) return;
 
@@ -1065,13 +1174,417 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
             failedSlice.profileId,
             overrideExecutorProfileId: fallbackProfileId,
             reassignedFromLabel: failedSlice.accountLabel,
+            swarmRound: 1,
           );
         }
       }
     }
     if (stale()) return;
 
+    if (_runMode == HarnessMode.swarm) {
+      await _runSwarmFollowupRounds(
+        runId,
+        startAfterMsgCount: boardCountBeforeRound1,
+        stale: stale,
+      );
+      if (stale()) return;
+      await _autoIntegrateSwarmWorktrees(runId, stale: stale);
+      if (stale()) return;
+    }
+
     await synthesizeNow(runId: runId);
+  }
+
+  ClusterSwarmMessage _appendBoardMessage({
+    required String author,
+    required String authorLabel,
+    required String body,
+    List<String> mentions = const [],
+    String? profileId,
+    int round = 0,
+    bool isSystem = false,
+    bool notify = true,
+  }) {
+    final msg = ClusterSwarmMessage(
+      id: 'swarm_msg_${++_boardMsgSeq}',
+      author: author,
+      authorLabel: authorLabel,
+      body: body,
+      timestamp: DateTime.now(),
+      mentions: mentions,
+      profileId: profileId,
+      round: round,
+      isSystem: isSystem,
+    );
+    _boardMessages = [..._boardMessages, msg];
+    if (notify && !_disposed) notifyListeners();
+    return msg;
+  }
+
+  Future<({List<HarnessSlice> runnable, Set<String> recreatedCascadeIds})>
+  _prepareSwarmTargetsForFollowup(
+    int runId,
+    List<HarnessSlice> targetSlices, {
+    required bool Function() stale,
+  }) async {
+    if (targetSlices.isEmpty || stale()) {
+      return (runnable: const <HarnessSlice>[], recreatedCascadeIds: <String>{});
+    }
+    final bootResults = await Future.wait([
+      for (final slice in targetSlices)
+        _nodes.ensureNodeRunning(slice.effectiveProfileId, isCancelled: stale),
+    ]);
+    if (stale()) {
+      return (runnable: const <HarnessSlice>[], recreatedCascadeIds: <String>{});
+    }
+
+    final bootedTargetIds = <String>{};
+    for (var i = 0; i < targetSlices.length; i++) {
+      final slice = targetSlices[i];
+      if (bootResults[i]) {
+        bootedTargetIds.add(slice.profileId);
+      } else {
+        _updateSliceByProfile(
+          slice.profileId,
+          (s) => s.copyWith(
+            status: HarnessNodeRunStatus.failed,
+            error: 'Worker account failed to start for board follow-up.',
+            finishedAt: DateTime.now(),
+          ),
+        );
+      }
+    }
+
+    // If a worker's isolated worktree was cleaned up after a previous clean
+    // merge (or no longer exists on disk), recreate a fresh isolated worktree
+    // and start a fresh cascade bound to that worktree instead of reusing a
+    // session whose workspace directory was deleted.
+    final needsFreshWorktree = <HarnessSlice>[];
+    final recreatedCascadeProfileIds = <String>{};
+    if (_runWorkspaceUri != null && _runWorkspaceUri!.isNotEmpty) {
+      for (final slice in targetSlices) {
+        if (!bootedTargetIds.contains(slice.profileId)) continue;
+        final current = _slices
+            .where((s) => s.profileId == slice.profileId)
+            .firstOrNull;
+        final wtPath = current?.worktreePath;
+        final exists =
+            wtPath != null &&
+            wtPath.isNotEmpty &&
+            await Directory(wtPath).exists();
+        if (!exists && current != null) {
+          if (wtPath != null) {
+            _updateSliceByProfile(
+              slice.profileId,
+              (s) => s.copyWith(clearWorktreePath: true),
+            );
+          }
+          needsFreshWorktree.add(current);
+          recreatedCascadeProfileIds.add(slice.profileId);
+        }
+      }
+      if (stale()) {
+        return (
+          runnable: const <HarnessSlice>[],
+          recreatedCascadeIds: <String>{},
+        );
+      }
+      if (needsFreshWorktree.isNotEmpty) {
+        await _worktrees.prepare(
+          runId,
+          needsFreshWorktree,
+          stale,
+          workspaceUri: _runWorkspaceUri,
+          detached: false,
+          failSliceOnError: true,
+          reportFailure: (message) {
+            reportCaughtError('HARNESS_SILENT_WORKTREE', message);
+            _preflightNotes = [..._preflightNotes, message];
+          },
+        );
+        if (stale()) {
+          return (
+            runnable: const <HarnessSlice>[],
+            recreatedCascadeIds: <String>{},
+          );
+        }
+      }
+    }
+
+    final runnableTargetSlices = [
+      for (final slice in targetSlices)
+        if (bootedTargetIds.contains(slice.profileId))
+          ?_slices
+              .where(
+                (s) =>
+                    s.profileId == slice.profileId &&
+                    s.status != HarnessNodeRunStatus.failed,
+              )
+              .firstOrNull,
+    ];
+    return (
+      runnable: runnableTargetSlices,
+      recreatedCascadeIds: recreatedCascadeProfileIds,
+    );
+  }
+
+  Future<Set<String>> _runSwarmFollowupRounds(
+    int runId, {
+    required int startAfterMsgCount,
+    required bool Function() stale,
+    int initialRound = 1,
+  }) async {
+    final participatedProfileIds = <String>{};
+    var cursor = startAfterMsgCount;
+    var round = initialRound;
+    final rosterOrder = activeRosterNames;
+    if (rosterOrder.isEmpty) return participatedProfileIds;
+
+    while (!stale() && round < maxSwarmRounds) {
+      final newMessages = _boardMessages.skip(cursor).toList();
+      cursor = _boardMessages.length;
+      if (newMessages.isEmpty) break;
+
+      final inboxByRoster = <String, List<ClusterSwarmMessage>>{};
+      for (final msg in newMessages) {
+        if (msg.isSystem || msg.mentions.isEmpty) continue;
+        final targets = resolveSwarmMentionTargets(
+          msg.mentions,
+          rosterOrder: rosterOrder,
+          excludeSelf: msg.author == 'user' ? null : msg.author,
+        );
+        for (final target in targets) {
+          (inboxByRoster[target] ??= []).add(msg);
+        }
+      }
+      if (inboxByRoster.isEmpty) break;
+
+      round++;
+      final isFinalRound = round >= maxSwarmRounds;
+      _phase = HarnessPhase.running;
+      notifyListeners();
+
+      final roundSlices = <HarnessSlice>[];
+      final inboxByProfile = <String, List<ClusterSwarmMessage>>{};
+      for (final entry in inboxByRoster.entries) {
+        final slice = _slices
+            .where(
+              (s) => s.rosterName == entry.key && _isSwarmRosterEligible(s),
+            )
+            .firstOrNull;
+        if (slice == null) continue;
+        roundSlices.add(slice);
+        participatedProfileIds.add(slice.profileId);
+        inboxByProfile[slice.profileId] = entry.value;
+      }
+      if (roundSlices.isEmpty) continue;
+
+      final prepared = await _prepareSwarmTargetsForFollowup(
+        runId,
+        roundSlices,
+        stale: stale,
+      );
+      if (stale()) break;
+
+      await Future.wait([
+        for (final slice in prepared.runnable)
+          () async {
+            final needsFresh = prepared.recreatedCascadeIds.contains(
+              slice.profileId,
+            );
+            final incoming = needsFresh
+                ? _boardMessages.sublist(
+                    _boardMessages.length > 10
+                        ? _boardMessages.length - 10
+                        : 0,
+                  )
+                : (inboxByProfile[slice.profileId] ?? const []);
+            final delivery = buildSwarmBoardDeliveryPrompt(
+              rosterName: slice.rosterName,
+              incomingMessages: incoming,
+              finalRound: isFinalRound,
+            );
+            await _runNodeSlice(
+              runId,
+              slice.profileId,
+              overridePrompt: delivery,
+              reuseExistingCascade: !needsFresh,
+              swarmRound: round,
+            );
+          }(),
+      ]);
+    }
+    return participatedProfileIds;
+  }
+
+  Future<void> _autoIntegrateSwarmWorktrees(
+    int runId, {
+    required bool Function() stale,
+  }) async {
+    if (stale()) return;
+    final integration = _worktrees.autoIntegrateRun(
+      runId,
+      _slices,
+      isRunning: false,
+      isCancelled: stale,
+    );
+    _activeIntegrationFuture = integration;
+    late final ({
+      List<String> mergedProfiles,
+      List<String> cleanedEmptyProfiles,
+      Map<String, String> pendingConflicts,
+    }) result;
+    try {
+      result = await integration;
+    } finally {
+      if (identical(_activeIntegrationFuture, integration)) {
+        _activeIntegrationFuture = null;
+      }
+    }
+
+    String labelFor(String profileId) {
+      final s = _slices.where((e) => e.profileId == profileId).firstOrNull;
+      if (s != null && s.rosterName.isNotEmpty) return '@${s.rosterName}';
+      return s?.accountLabel ?? profileId;
+    }
+
+    if (result.mergedProfiles.isNotEmpty) {
+      final labels = result.mergedProfiles.map(labelFor).join(', ');
+      _appendBoardMessage(
+        author: 'coordinator',
+        authorLabel: 'Swarm',
+        body: 'Auto-merged changes into workspace from $labels.',
+        isSystem: true,
+      );
+    }
+    if (result.pendingConflicts.isNotEmpty) {
+      for (final entry in result.pendingConflicts.entries) {
+        final label = labelFor(entry.key);
+        _appendBoardMessage(
+          author: 'coordinator',
+          authorLabel: 'Swarm',
+          body: 'Changes from $label kept in a pending branch (${entry.value}).',
+          isSystem: true,
+        );
+      }
+    }
+  }
+
+  /// Posts a message from the user onto the live Swarm Board and wakes up
+  /// every `@mentioned` node (or all active nodes when no `@mention` is given)
+  /// inside their existing `cascadeId` sessions.
+  Future<void> postBoardMessage(String rawText) async {
+    final text = rawText.trim();
+    if (text.isEmpty || !canPostBoardMessage) return;
+    if (_isSwitchingProfile?.call() == true) {
+      _runError = 'Cannot post to Swarm while switching accounts.';
+      notifyListeners();
+      return;
+    }
+    _nodes.cancelAutoSleep();
+    final rosterOrder = activeRosterNames;
+    final mentions = extractSwarmMentions(
+      text,
+      validRosterNames: rosterOrder,
+    );
+    final targets = resolveSwarmMentionTargets(
+      mentions,
+      rosterOrder: rosterOrder,
+      defaultToAll: true,
+    );
+    if (targets.isEmpty) return;
+
+    final runId = ++_runSeq;
+    _worktrees.adoptRun(runId);
+    _cancelRequested = false;
+    _runError = null;
+    _phase = HarnessPhase.running;
+    final msgBefore = _boardMessages.length;
+    final userMsg = _appendBoardMessage(
+      author: 'user',
+      authorLabel: 'You',
+      body: text,
+      mentions: mentions.isEmpty ? const ['all'] : mentions,
+    );
+
+    bool stale() => _disposed || _cancelRequested || runId != _runSeq;
+
+    final targetSlices = [
+      for (final name in targets)
+        ?_slices.where((s) => s.rosterName == name).firstOrNull,
+    ];
+    final prepared = await _prepareSwarmTargetsForFollowup(
+      runId,
+      targetSlices,
+      stale: stale,
+    );
+    if (stale()) return;
+
+    await Future.wait([
+      for (final slice in prepared.runnable)
+        _runNodeSlice(
+          runId,
+          slice.profileId,
+          overridePrompt: buildSwarmBoardDeliveryPrompt(
+            rosterName: slice.rosterName,
+            incomingMessages:
+                prepared.recreatedCascadeIds.contains(slice.profileId)
+                ? _boardMessages.sublist(
+                    _boardMessages.length > 10
+                        ? _boardMessages.length - 10
+                        : 0,
+                  )
+                : [userMsg],
+            finalRound: maxSwarmRounds <= 1,
+          ),
+          reuseExistingCascade: !prepared.recreatedCascadeIds.contains(
+            slice.profileId,
+          ),
+          swarmRound: 1,
+        ),
+    ]);
+    if (stale()) return;
+
+    final followupParticipants = await _runSwarmFollowupRounds(
+      runId,
+      startAfterMsgCount: msgBefore + 1,
+      stale: stale,
+      initialRound: 1,
+    );
+    if (stale()) return;
+
+    await _autoIntegrateSwarmWorktrees(runId, stale: stale);
+    if (stale()) return;
+
+    final allParticipantIds = {
+      for (final s in targetSlices) s.profileId,
+      ...followupParticipants,
+    };
+    final finalTargetSlices = _slices
+        .where((s) => allParticipantIds.contains(s.profileId))
+        .toList();
+    final doneCount = finalTargetSlices
+        .where((s) => s.status == HarnessNodeRunStatus.completed)
+        .length;
+    final failedCount = finalTargetSlices
+        .where(
+          (s) =>
+              s.status == HarnessNodeRunStatus.failed ||
+              s.status == HarnessNodeRunStatus.timedOut,
+        )
+        .length;
+    final outcome = doneCount == 0
+        ? HarnessRunOutcome.failed
+        : (failedCount > 0
+              ? HarnessRunOutcome.partial
+              : HarnessRunOutcome.success);
+    _finishRun(
+      outcome,
+      outcome == HarnessRunOutcome.failed
+          ? 'All targeted Swarm workers failed during board follow-up.'
+          : null,
+    );
+    await _history.flush();
   }
 
   Future<void> _runNodeSlice(
@@ -1080,6 +1593,9 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     String? overrideExecutorProfileId,
     String? reassignedFromLabel,
     bool clearReassignedFrom = false,
+    String? overridePrompt,
+    bool reuseExistingCascade = false,
+    int swarmRound = 0,
   }) async {
     bool stale() => _disposed || _cancelRequested || runId != _runSeq;
     if (stale()) return;
@@ -1088,7 +1604,13 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         .firstOrNull;
     if (slice == null) return;
     final wtPath = slice.worktreePath;
-    if (_runWorkspaceMode == HarnessWorkspaceMode.gitWorktree &&
+    final requiresIsolatedWorktree =
+        (_runMode == HarnessMode.swarm &&
+            _runWorkspaceUri != null &&
+            _runWorkspaceUri!.isNotEmpty) ||
+        (_runMode != HarnessMode.swarm &&
+            _runWorkspaceMode == HarnessWorkspaceMode.gitWorktree);
+    if (requiresIsolatedWorktree &&
         (wtPath == null || _worktrees.isCleaningRun(runId))) {
       _updateSliceByProfile(
         sliceProfileId,
@@ -1102,18 +1624,28 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       );
       return;
     }
-    final execProfileId = overrideExecutorProfileId ?? slice.profileId;
+    final execProfileId =
+        overrideExecutorProfileId ??
+        (reuseExistingCascade ? slice.effectiveProfileId : slice.profileId);
+    final existingCid =
+        reuseExistingCascade &&
+            overrideExecutorProfileId == null &&
+            slice.cascadeId != null &&
+            slice.cascadeId!.isNotEmpty
+        ? slice.cascadeId
+        : null;
+    final baselineSteps = existingCid != null ? slice.stepCount : 0;
 
     _updateSliceByProfile(
       sliceProfileId,
       (s) => s.copyWith(
         status: HarnessNodeRunStatus.running,
-        outputText: '',
+        outputText: existingCid != null ? s.outputText : '',
         thinkingText: '',
-        stepCount: 0,
-        recentTools: const [],
-        clearCascadeId: true,
-        clearTrajectoryId: true,
+        stepCount: existingCid != null ? s.stepCount : 0,
+        recentTools: existingCid != null ? s.recentTools : const [],
+        clearCascadeId: existingCid == null,
+        clearTrajectoryId: existingCid == null,
         clearPendingInteraction: true,
         clearWorktreeDiffStat: true,
         reassignedFrom: reassignedFromLabel,
@@ -1127,32 +1659,56 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     );
 
     if (stale()) return;
-    final effectivePrompt = _runWorkspaceMode == HarnessWorkspaceMode.readOnly
-        ? '[READ-ONLY MODE: Inspect, analyze, and answer ONLY. Do NOT edit, create, or delete any files and do NOT run destructive commands.]\n\n${slice.prompt}'
-        : slice.prompt;
-
     final wtUri = wtPath == null ? null : pathToFileUri(wtPath);
-    final includeWorkerWorkspace = switch (_runWorkspaceMode) {
-      HarnessWorkspaceMode.sharedWorkspace => true,
-      HarnessWorkspaceMode.gitWorktree => wtUri != null,
-      HarnessWorkspaceMode.readOnly => false,
-    };
+    final effectivePrompt = overridePrompt ??
+        (_runMode == HarnessMode.swarm && slice.rosterName.isNotEmpty
+            ? buildSwarmWorkerPrompt(
+                rosterName: slice.rosterName,
+                assignedTitle: slice.title,
+                assignedPrompt: slice.prompt,
+                overallGoal: _currentPrompt,
+                peers: _slices,
+                hasIsolatedCopy: wtUri != null,
+              )
+            : _runWorkspaceMode == HarnessWorkspaceMode.readOnly
+            ? '[READ-ONLY MODE: Inspect, analyze, and answer ONLY. Do NOT edit, create, or delete any files and do NOT run destructive commands.]\n\n${slice.prompt}'
+            : slice.prompt);
+
+    final includeWorkerWorkspace = _runMode == HarnessMode.swarm
+        ? wtUri != null
+        : switch (_runWorkspaceMode) {
+            HarnessWorkspaceMode.sharedWorkspace => true,
+            HarnessWorkspaceMode.gitWorktree => wtUri != null,
+            HarnessWorkspaceMode.readOnly => false,
+          };
     final effectiveWorkspaceUriOverride =
-        _runWorkspaceMode == HarnessWorkspaceMode.readOnly
+        _runMode != HarnessMode.swarm &&
+            _runWorkspaceMode == HarnessWorkspaceMode.readOnly
         ? (_runAttachWorkspaceToWorkers ? wtUri : null)
         : wtUri;
 
     try {
+      final sliceModel = _resolveEffectiveRunModel(slice.modelOverride);
+      final streamTag = existingCid != null
+          ? 'swarm_${++_boardFollowupSeq}_r${swarmRound}_$sliceProfileId'
+          : (overrideExecutorProfileId != null
+                ? 'failover_$sliceProfileId'
+                : 'node_$sliceProfileId');
       final finalOutput = await _turns.run(
-        workspaceMode: _runWorkspaceMode,
+        workspaceMode: _runMode == HarnessMode.swarm
+            ? (wtUri != null
+                  ? HarnessWorkspaceMode.gitWorktree
+                  : HarnessWorkspaceMode.readOnly)
+            : _runWorkspaceMode,
         workspaceUri: _runWorkspaceUri,
         runId: runId,
-        streamTag: overrideExecutorProfileId != null
-            ? 'failover_$sliceProfileId'
-            : 'node_$sliceProfileId',
+        streamTag: streamTag,
         profileId: execProfileId,
         prompt: effectivePrompt,
-        modelId: _resolveEffectiveRunModel(slice.modelOverride).id,
+        modelId: sliceModel.id,
+        modelOption: sliceModel.option,
+        existingCascadeId: existingCid,
+        baselineStepCount: baselineSteps,
         workspaceUriOverride: effectiveWorkspaceUriOverride,
         includeWorkspace: includeWorkerWorkspace,
         onCascadeStarted: (cid) => _updateSliceByProfile(
@@ -1199,7 +1755,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       if (stale()) return;
 
       String? diffStat;
-      if (_runWorkspaceMode == HarnessWorkspaceMode.gitWorktree &&
+      if ((_runMode == HarnessMode.swarm ||
+              _runWorkspaceMode == HarnessWorkspaceMode.gitWorktree) &&
           slice.worktreePath != null &&
           slice.worktreePath!.isNotEmpty) {
         diffStat = await _worktrees.collectDiffStat(
@@ -1221,6 +1778,23 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
           finishedAt: DateTime.now(),
         ),
       );
+      if (_runMode == HarnessMode.swarm &&
+          slice.rosterName.isNotEmpty &&
+          finalOutput.trim().isNotEmpty) {
+        final mentions = extractSwarmMentions(
+          finalOutput,
+          validRosterNames: activeRosterNames,
+          excludeSelf: slice.rosterName,
+        );
+        _appendBoardMessage(
+          author: slice.rosterName,
+          authorLabel: '@${slice.rosterName} · ${slice.accountLabel}',
+          body: finalOutput.trim(),
+          mentions: mentions,
+          profileId: slice.profileId,
+          round: swarmRound,
+        );
+      }
     } catch (e) {
       if (stale()) return;
       reportCaughtError('HARNESS_NODE_$execProfileId', e);
@@ -1671,6 +2245,9 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       if (!leadReady) {
         throw StateError('Coordinator worker failed to start for synthesis.');
       }
+      final synthModel = _resolveEffectiveRunModel(
+        _nodeModelOverrides[leadProfileId],
+      );
       final merged = await _turns.run(
         workspaceMode: _runWorkspaceMode,
         workspaceUri: _runWorkspaceUri,
@@ -1678,17 +2255,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         streamTag: 'synthesize',
         profileId: leadProfileId,
         prompt: buildSynthesisPrompt(_currentPrompt, activeSlices),
-        modelId:
-            (_nodeModelOverrides[leadProfileId] != null &&
-                _nodeModelOverrides[leadProfileId]!.trim().isNotEmpty
-            ? _resolvePoolCompatibleModel(_nodeModelOverrides[leadProfileId]).id
-            : null) ??
-            _runDefaultModelId ??
-            _resolvePoolCompatibleModel(
-              _controller.selectedModelOption?.id ??
-                  _controller.settings.selectedModel,
-              preferredOption: _controller.selectedModelOption,
-            ).id,
+        modelId: synthModel.id,
+        modelOption: synthModel.option,
         workspaceUriOverride: null,
         includeWorkspace: false,
         isCoordinator: true,
@@ -1779,16 +2347,26 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
               : s,
         )
         .toList();
-    _phase = HarnessPhase.cancelled;
-    _outcome = HarnessRunOutcome.cancelled;
-    _runFinishedAt = DateTime.now();
-    _persistCurrentRunToHistory();
-    notifyListeners();
+    final pendingIntegration = _activeIntegrationFuture;
     if (cancellations.isNotEmpty) {
       await Future.wait(cancellations);
     }
-    await _history.flush();
-    if (runId == _runSeq) _nodes.scheduleAutoSleepIfNeeded(afterRun: true);
+    if (pendingIntegration != null) {
+      try {
+        await pendingIntegration;
+      } catch (e, st) {
+        reportCaughtError('HARNESS_CANCEL_INTEGRATION', e, st, 'DEBUG');
+      }
+    }
+    if (!_disposed && runId == _runSeq) {
+      _phase = HarnessPhase.cancelled;
+      _outcome = HarnessRunOutcome.cancelled;
+      _runFinishedAt = DateTime.now();
+      _persistCurrentRunToHistory();
+      notifyListeners();
+      await _history.flush();
+      _nodes.scheduleAutoSleepIfNeeded(afterRun: true);
+    }
   }
 
   void resetRun() {
@@ -1801,6 +2379,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     _runSeq++;
     _inFlightNodeInteractions.clear();
     _slices = const [];
+    _boardMessages = const [];
     _preflightNotes = const [];
     _synthesizedOutput = '';
     _runError = null;
@@ -1822,6 +2401,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     _dirtyWorktreeWarning = null;
     _currentPrompt = record.prompt;
     _mode = record.mode;
+    _runMode = record.mode;
     _workspaceMode = record.workspaceMode;
     _runWorkspaceMode = record.workspaceMode;
     _runWorkspaceUri = _controller.settings.activeWorkspaceUri;
@@ -1831,6 +2411,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     _phase = record.phase;
     _outcome = record.outcome;
     _slices = List<HarnessSlice>.of(record.slices);
+    _boardMessages = List<ClusterSwarmMessage>.of(record.boardMessages);
     _synthesizedOutput = record.synthesizedOutput;
     _runError = record.error;
     _preflightNotes = const [];
@@ -1853,11 +2434,12 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       id: id,
       timestamp: _runStartedAt ?? DateTime.now(),
       finishedAt: _runFinishedAt,
-      mode: _mode,
+      mode: _runMode,
       workspaceMode: _runWorkspaceMode,
       prompt: _currentPrompt,
       phase: _phase,
       slices: List<HarnessSlice>.of(_slices),
+      boardMessages: List<ClusterSwarmMessage>.of(_boardMessages),
       synthesizedOutput: _synthesizedOutput,
       error: _runError,
       outcome: _outcome,

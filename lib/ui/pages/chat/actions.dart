@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:material_symbols_icons/symbols.dart';
 
 import '../../../l10n/strings.dart';
 import '../../../core/agy_controller.dart';
@@ -52,7 +53,7 @@ class _ConversationActionsMenuState extends State<ConversationActionsMenu> {
   Widget build(BuildContext context) {
     return PopupMenuButton<Object>(
       tooltip: context.tr('Conversation actions'),
-      icon: const Icon(Icons.more_vert_rounded, size: 17),
+      icon: const Icon(Symbols.more_vert_rounded, size: 17),
       popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
           ? AnimationStyle.noAnimation
           : null,
@@ -69,7 +70,7 @@ class _ConversationActionsMenuState extends State<ConversationActionsMenu> {
               child: Row(
                 children: [
                   Icon(
-                    widget.activeTab == tab ? Icons.check_rounded : icon,
+                    widget.activeTab == tab ? Symbols.check_rounded : icon,
                     size: 16,
                   ),
                   const SizedBox(width: 8),

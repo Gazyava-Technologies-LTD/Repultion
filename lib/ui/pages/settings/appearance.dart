@@ -39,7 +39,7 @@ class AppearanceSettings extends StatelessWidget {
       if (activePluginTheme != null) ...[
         ExpressiveNotice(
           color: Theme.of(context).colorScheme.primary,
-          icon: Icons.palette_outlined,
+          icon: Symbols.palette_rounded,
           text:
               context.tr('Plugin theme active: {0}', [activePluginTheme.label.isNotEmpty ? activePluginTheme.label : activePluginTheme.id]),
           action: FilledButton.tonal(
@@ -271,7 +271,7 @@ class _ColorOption extends StatelessWidget {
               scale: selected ? 1 : 0,
               curve: ExpressiveMotion.emphasizedDecelerate,
               child: Icon(
-                Icons.check_rounded,
+                Symbols.check_rounded,
                 size: 18,
                 color: color.computeLuminance() > 0.179 ? Colors.black : Colors.white,
               ),

@@ -1,4 +1,5 @@
 import 'package:agy_client/core/models.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/model_picker_popover.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -254,7 +255,7 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.byIcon(Icons.lock_outline_rounded), findsOneWidget);
+    expect(find.byIcon(Symbols.lock_rounded), findsOneWidget);
     expect(find.text('Policy Model'), findsOneWidget);
     await tester.tap(find.text('Policy Model'));
     await tester.pumpAndSettle();

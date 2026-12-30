@@ -1688,4 +1688,27 @@ const latvian = <String, String>{
       'Neizdevās nolasīt saskarnes iestatījumu failu. Pielāgoto modeļu saglabāšana ir atspējota, līdz iestatījumi tiek atiestatīti (tiek saglabāta rezerves kopija).',
   'Reset preferences': 'Atiestatīt iestatījumus',
   'Failed to save custom model.': 'Neizdevās saglabāt pielāgoto modeli.',
+  'Describe the task — Swarm splits it across {0} accounts in isolated auto-copies…':
+      'Aprakstiet uzdevumu — Swarm sadalīs to starp {0} kontiem izolētās autokopijās…',
+  'Describe the task for the selected account…':
+      'Aprakstiet uzdevumu atlasītajam kontam…',
+  'Stop Swarm': 'Apturēt Swarm',
+  'Run Swarm ({0}x)': 'Palaist Swarm ({0}x)',
+  'Swarm Nodes ({0})': 'Swarm mezgli ({0})',
+  'Pending Changes ({0})': 'Neapvienotās izmaiņas ({0})',
+  'Message @node-1 or @all on the board…':
+      'Rakstīt @node-1 vai @all uz dēļa…',
+  'Send to Swarm Board': 'Nosūtīt uz Swarm dēli',
+  'You': 'Jūs',
+  'Maximize Width': 'Maksimizēt platumu',
+  'Decline': 'Noraidīt',
+  'Review plan and proceed': 'Pārskatiet plānu un turpiniet',
+  'Proceeding…': 'Turpina…',
+  'Recent': 'Nesenie',
+  'Active now': 'Pašlaik aktīvi',
+  'Empty projects ({0})': 'Tukšie projekti ({0})',
+  'Today': 'Šodien',
+  'Yesterday': 'Vakar',
+  'Previous 7 days': 'Pēdējās 7 dienās',
+  'Older': 'Vecāki',
 };

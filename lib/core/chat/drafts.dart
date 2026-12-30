@@ -144,13 +144,18 @@ class ChatDrafts extends ChangeNotifier {
     _notify({ChangeSlice.draft});
   }
 
-  List<PendingAttachment> getDraftAttachments(String? cascadeId) =>
-      List<PendingAttachment>.from(
-        draftAttachments[draftKey(cascadeId)] ?? const [],
-      );
+  List<PendingAttachment> getDraftAttachments(
+    String? cascadeId, {
+    bool split = false,
+  }) => List<PendingAttachment>.from(
+    draftAttachments[draftKey(cascadeId, split: split)] ?? const [],
+  );
 
-  void setDraftAttachments(String? cascadeId, List<PendingAttachment> items) =>
-      writeDraftAttachments(draftKey(cascadeId), items);
+  void setDraftAttachments(
+    String? cascadeId,
+    List<PendingAttachment> items, {
+    bool split = false,
+  }) => writeDraftAttachments(draftKey(cascadeId, split: split), items);
 
   void writeDraftAttachments(
     (String, String) key,
@@ -232,7 +237,7 @@ class ChatDrafts extends ChangeNotifier {
     final hadDraft = _hasDraftForKey(key);
     draftRevisions[key] = (draftRevisions[key] ?? 0) + 1;
     final text = draftTexts.remove(key);
-    final attachments = split ? null : draftAttachments.remove(key);
+    final attachments = draftAttachments.remove(key);
     if (text != null || attachments != null) {
       notifyListeners();
       if (hadDraft && !split && _isSidebarDraftKey(key)) {

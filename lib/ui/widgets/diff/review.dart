@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -430,8 +431,8 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
               children: [
                 Icon(
                   f.collapsed
-                      ? Icons.keyboard_arrow_right_rounded
-                      : Icons.keyboard_arrow_down_rounded,
+                      ? Symbols.keyboard_arrow_right_rounded
+                      : Symbols.keyboard_arrow_down_rounded,
                   size: 16,
                   color: scheme.onSurfaceVariant,
                 ),
@@ -540,7 +541,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(
-                        Icons.unfold_more_rounded,
+                        Symbols.unfold_more_rounded,
                         size: 13,
                         color: scheme.onSurfaceVariant,
                       ),
@@ -680,10 +681,11 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
               child: Row(
                 children: [
                   SizedBox(
-                    width: 13,
-                    height: 13,
+                    width: 15,
+                    height: 15,
                     child: CircularProgressIndicator(
                       strokeWidth: 1.8,
+                      padding: EdgeInsets.zero,
                       color: scheme.primary,
                     ),
                   ),
@@ -1025,7 +1027,7 @@ class _ReviewFileActions extends StatelessWidget {
               child: Padding(
                 padding: const EdgeInsets.all(4),
                 child: Icon(
-                  f.accepted ? Icons.check_circle_rounded : Icons.check_rounded,
+                  f.accepted ? Symbols.check_circle_rounded : Symbols.check_rounded,
                   size: 14,
                   color: f.accepted
                       ? diffAddedForeground(scheme.brightness)
@@ -1045,7 +1047,7 @@ class _ReviewFileActions extends StatelessWidget {
               child: Padding(
                 padding: const EdgeInsets.all(4),
                 child: Icon(
-                  Icons.undo_rounded,
+                  Symbols.undo_rounded,
                   size: 14,
                   color: scheme.onSurfaceVariant,
                 ),
@@ -1062,7 +1064,7 @@ class _ReviewFileActions extends StatelessWidget {
             child: Padding(
               padding: const EdgeInsets.all(4),
               child: Icon(
-                Icons.content_copy_rounded,
+                Symbols.content_copy_rounded,
                 size: 13,
                 color: scheme.onSurfaceVariant,
               ),
@@ -1078,7 +1080,7 @@ class _ReviewFileActions extends StatelessWidget {
             child: Padding(
               padding: const EdgeInsets.all(4),
               child: Icon(
-                Icons.open_in_new_rounded,
+                Symbols.open_in_new_rounded,
                 size: 13,
                 color: scheme.onSurfaceVariant,
               ),
@@ -1150,8 +1152,8 @@ class _ReviewHunkActions extends StatelessWidget {
                             children: [
                               Icon(
                                 hunkAccepted
-                                    ? Icons.check_circle_rounded
-                                    : Icons.check_rounded,
+                                    ? Symbols.check_circle_rounded
+                                    : Symbols.check_rounded,
                                 size: 12,
                                 color: added,
                               ),
@@ -1177,7 +1179,7 @@ class _ReviewHunkActions extends StatelessWidget {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.undo_rounded, size: 12, color: removed),
+                              Icon(Symbols.undo_rounded, size: 12, color: removed),
                               const SizedBox(width: 3),
                               Text(
                                 context.tr('Revert'),

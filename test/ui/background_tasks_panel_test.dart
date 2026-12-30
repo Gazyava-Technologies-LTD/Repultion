@@ -4,8 +4,8 @@ import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/chat_page.dart';
 import 'package:agy_client/ui/pages/inspector/background_tasks.dart';
-import 'package:agy_client/ui/pages/inspector/navigation.dart';
 import 'package:agy_client/ui/pages/inspector/overview.dart';
+import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -277,9 +277,16 @@ void main() {
           () => find.text('line one').evaluate().isNotEmpty,
         );
 
+        expect(find.text('Background Task Output'), findsOneWidget);
         expect(find.text('flutter build'), findsOneWidget);
         expect(find.text('line one'), findsOneWidget);
         expect(find.text('line two'), findsOneWidget);
+        // Task list stays collapsed by default (matching Antigravity 2.0) and
+        // toggles open/closed via the Toggle sidebar button.
+        expect(find.text('Background Tasks'), findsNothing);
+        await tester.tap(find.byTooltip('Toggle sidebar'));
+        await tester.pumpAndSettle();
+
         expect(find.text('Background Tasks'), findsOneWidget);
         expect(find.text('Run build'), findsOneWidget);
         expect(find.text('Verify clippy'), findsOneWidget);
@@ -289,8 +296,52 @@ void main() {
 
         expect(find.text('cargo clippy'), findsOneWidget);
         expect(find.text('done output line'), findsOneWidget);
+        // Wide layout keeps split sidebar open until toggled shut.
+        expect(find.text('Background Tasks'), findsOneWidget);
+        await tester.tap(find.byTooltip('Toggle sidebar'));
+        await tester.pumpAndSettle();
+        expect(find.text('Background Tasks'), findsNothing);
       },
     );
+
+    test('fromStep prefers runCommand commandLine over cwd subtitle', () {
+      final step = ChatStep.fromJson(3, {
+        'type': 'CORTEX_STEP_TYPE_RUN_COMMAND',
+        'status': 'CORTEX_STEP_STATUS_DONE',
+        'runCommand': {
+          'commandLine': 'flutter analyze --no-pub',
+          'cwd': r'D:\Media\Music\Linkin Park',
+          'toolSummary': 'Run analyze',
+          'exitCode': 0,
+        },
+      });
+      final task = BackgroundTaskItem.fromStep(step);
+      expect(task.displayTitle, 'Run analyze');
+      expect(task.displayCommand, 'flutter analyze --no-pub');
+    });
+
+    test('resolveSelectedBackgroundTask prefers running task consistently', () {
+      const doneA = BackgroundTaskItem(
+        id: 't-done',
+        label: 'Finished task A',
+        command: 'echo a',
+        isRunning: false,
+      );
+      const runB = BackgroundTaskItem(
+        id: 't-run',
+        label: 'Running task B',
+        command: 'echo b',
+        isRunning: true,
+      );
+      expect(
+        resolveSelectedBackgroundTask(const [doneA, runB], null)?.id,
+        't-run',
+      );
+      expect(
+        resolveSelectedBackgroundTask(const [doneA, runB], 't-done')?.id,
+        't-done',
+      );
+    });
 
     testWidgets(
       'Overview Background Tasks item tap opens side panel instead of AlertDialog',
@@ -378,6 +429,104 @@ void main() {
         expect(ctrl.stoppedTaskIds, ['t-ansi']);
 
         // Unmount before timer repeats so test finishes cleanly.
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'InspectorPanel header and body stay synchronized when auto-selected running task completes',
+      (tester) async {
+        final ctrl = _BgTaskController();
+        addTearDown(ctrl.dispose);
+        ctrl.mockOutputs['t-a'] = 'output A';
+        ctrl.mockOutputs['t-b'] = 'output B';
+        ctrl.mockOutputs['t-c'] = 'output C';
+
+        ctrl.setActiveChatState(
+          cascadeId: 'c-sync',
+          steps: const [],
+          accumulatedTasks: const [
+            BackgroundTaskItem(
+              id: 't-a',
+              label: 'Task Alpha',
+              command: 'echo alpha',
+              isRunning: false,
+            ),
+          ],
+          runningTasks: const [
+            BackgroundTaskItem(
+              id: 't-b',
+              label: 'Task Beta',
+              command: 'echo beta',
+              isRunning: true,
+            ),
+            BackgroundTaskItem(
+              id: 't-c',
+              label: 'Task Gamma',
+              command: 'echo gamma',
+              isRunning: true,
+            ),
+          ],
+        );
+
+        tester.view.physicalSize = const Size(960, 720);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(
+          _wrap(
+            InspectorPanel(
+              controller: ctrl,
+              activeTab: InspectorTab.backgroundTasks,
+              onTabChanged: (_) {},
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+
+        // Auto-selection picks first running task (B) in BOTH header and body.
+        expect(find.text('Task Beta'), findsOneWidget);
+        expect(find.text('echo beta'), findsOneWidget);
+        expect(find.text('output B'), findsOneWidget);
+
+        // Task B finishes while Task C is still running -> BOTH header and body
+        // must advance synchronously to Task C.
+        ctrl.setActiveChatState(
+          cascadeId: 'c-sync',
+          steps: const [],
+          accumulatedTasks: const [
+            BackgroundTaskItem(
+              id: 't-a',
+              label: 'Task Alpha',
+              command: 'echo alpha',
+              isRunning: false,
+            ),
+            BackgroundTaskItem(
+              id: 't-b',
+              label: 'Task Beta',
+              command: 'echo beta',
+              isRunning: false,
+            ),
+          ],
+          runningTasks: const [
+            BackgroundTaskItem(
+              id: 't-c',
+              label: 'Task Gamma',
+              command: 'echo gamma',
+              isRunning: true,
+            ),
+          ],
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+
+        expect(find.text('Task Gamma'), findsOneWidget);
+        expect(find.text('echo gamma'), findsOneWidget);
+        expect(find.text('output C'), findsOneWidget);
+
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );

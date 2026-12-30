@@ -118,6 +118,7 @@ List<ChatTimelineEntry> buildChatTimelineEntries(List<ChatStep> steps) {
         (step.text.trim().isNotEmpty || step.mediaBase64.isNotEmpty);
     final staysOutside =
         step.waitingForInteraction ||
+        (step.isArtifact && step.requestFeedback) ||
         step.kind == ChatStepKind.userInput ||
         step.kind == ChatStepKind.notifyUser ||
         step.kind == ChatStepKind.error ||

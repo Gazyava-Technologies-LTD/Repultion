@@ -572,26 +572,27 @@ class MessageQueue {
     return false;
   }
 
-  Future<void> sendSplitMessageForId(
+  Future<bool> sendSplitMessageForId(
     String cascadeId,
     String text,
     ModelOption? model, {
+    List<PendingAttachment> attachments = const [],
     bool forceImmediate = false,
   }) async {
     final trimmed = text.trim();
     if (_session.disposed ||
         _session.switchingProfile ||
-        trimmed.isEmpty ||
+        (trimmed.isEmpty && attachments.isEmpty) ||
         !_session.serverStatus.isRunning) {
-      return;
+      return false;
     }
     if (model != null && model.isCustom && !model.hasValidProtocolModel) {
       _session.lastError =
           'Custom model "${model.label}" has an unknown or unavailable base model.';
       _notify({ChangeSlice.server});
-      return;
+      return false;
     }
-    if (_retryUnconfirmedSend(cascadeId, trimmed, const [])) return;
+    if (_retryUnconfirmedSend(cascadeId, trimmed, attachments)) return true;
     final request = _buildMessageRequest(
       isCloud: _state.isCloudConversation(cascadeId),
       model: model,
@@ -611,7 +612,7 @@ class MessageQueue {
         QueuedChatMessage._(
           cascadeId,
           trimmed,
-          const [],
+          List<PendingAttachment>.of(attachments),
           request,
           modelLabel: model?.label,
         ),
@@ -621,16 +622,17 @@ class MessageQueue {
         ChangeSlice.sidebar,
       });
       unawaited(_dispatchQueuedMessage(cascadeId));
-      return;
+      return true;
     }
     await _sendDirectMessage(
       cascadeId,
       trimmed,
-      const [],
+      List<PendingAttachment>.of(attachments),
       request,
       modelLabel: model?.label,
       immediate: forceImmediate,
     );
+    return true;
   }
 
   Future<void> sendQueuedMessageNow(QueuedChatMessage message) async {
@@ -1754,6 +1756,8 @@ class MessageQueue {
       messageId: step.messageId,
       modelLabel: step.modelLabel,
       isArtifact: step.isArtifact,
+      requestFeedback: step.requestFeedback,
+      artifactSummary: step.artifactSummary,
       waitingForInteraction: step.waitingForInteraction,
       requestedInteraction: step.requestedInteraction,
       mediaBase64: optimistic.mediaBase64,

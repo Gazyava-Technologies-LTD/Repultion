@@ -544,18 +544,18 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
               segments: [
                 ButtonSegment(
                   value: 0,
-                  icon: Icon(Icons.phone_android_rounded, size: 16),
+                  icon: Icon(Symbols.phone_android_rounded, size: 16),
                   label: Text(context.tr('Device Hub')),
                 ),
                 ButtonSegment(
                   value: 1,
-                  icon: Icon(Icons.preview_rounded, size: 16),
+                  icon: Icon(Symbols.preview_rounded, size: 16),
                   label: Text(context.tr('Compose Preview')),
                 ),
                 if (showPluginPanels)
                   ButtonSegment(
                     value: 2,
-                    icon: Icon(Icons.space_dashboard_outlined, size: 16),
+                    icon: Icon(Symbols.space_dashboard_rounded, size: 16),
                     label: Text(context.tr('Plugin Panels')),
                   ),
               ],
@@ -690,7 +690,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                   tooltip: context.tr('Refresh sidecars'),
                   iconSize: 16,
                   onPressed: () => unawaited(ctrl.refreshTriggersAndSidecars()),
-                  icon: const Icon(Icons.refresh_rounded),
+                  icon: const Icon(Symbols.refresh_rounded),
                 ),
               ],
             ),
@@ -798,7 +798,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                                     ),
                                   ),
                                   icon: const Icon(
-                                    Icons.open_in_new_rounded,
+                                    Symbols.open_in_new_rounded,
                                     size: 14,
                                   ),
                                   label: Text(context.tr('Open Web UI')),
@@ -872,7 +872,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
               tooltip: context.tr('Refresh ADB & AVDs'),
               iconSize: 16,
               onPressed: _loadingDevices ? null : _refreshAndroidDevices,
-              icon: const Icon(Icons.refresh_rounded),
+              icon: const Icon(Symbols.refresh_rounded),
             ),
           ],
         ),
@@ -916,7 +916,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
             children: [
               for (final avd in _avds)
                 ActionChip(
-                  avatar: const Icon(Icons.play_arrow_rounded, size: 15),
+                  avatar: const Icon(Symbols.play_arrow_rounded, size: 15),
                   label: Text(avd),
                   onPressed: _launchingAvds.contains(avd)
                       ? null
@@ -963,22 +963,22 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                         IconButton(
                           tooltip: context.tr('Back'),
                           onPressed: () => _sendAdbKeyEvent(4),
-                          icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                          icon: const Icon(Symbols.arrow_back_rounded, size: 18),
                         ),
                         IconButton(
                           tooltip: context.tr('Home'),
                           onPressed: () => _sendAdbKeyEvent(3),
-                          icon: const Icon(Icons.circle_outlined, size: 17),
+                          icon: const Icon(Symbols.circle_rounded, size: 17),
                         ),
                         IconButton(
                           tooltip: context.tr('Recents'),
                           onPressed: () => _sendAdbKeyEvent(187),
-                          icon: const Icon(Icons.crop_square_rounded, size: 17),
+                          icon: const Icon(Symbols.crop_square_rounded, size: 17),
                         ),
                         IconButton(
                           tooltip: context.tr('Capture screen'),
                           onPressed: _captureAdbScreen,
-                          icon: const Icon(Icons.camera_alt_outlined, size: 17),
+                          icon: const Icon(Symbols.camera_alt_rounded, size: 17),
                         ),
                       ],
                     ),
@@ -1024,7 +1024,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                         onPressed: _loadingPreviews
                             ? null
                             : _scanComposePreviews,
-                        icon: const Icon(Icons.refresh_rounded),
+                        icon: const Icon(Symbols.refresh_rounded),
                       ),
                     ],
                   );
@@ -1044,7 +1044,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                 return ListTile(
                   dense: true,
                   leading: Icon(
-                    Icons.widgets_outlined,
+                    Symbols.widgets_rounded,
                     size: 15,
                     color: scheme.onSurfaceVariant,
                   ),
@@ -1222,7 +1222,7 @@ class AndroidScreenPreview extends StatelessWidget {
           child: FittedBox(
             fit: BoxFit.scaleDown,
             child: Icon(
-              Icons.broken_image_outlined,
+              Symbols.broken_image_rounded,
               size: 24,
               color: scheme.onSurfaceVariant,
             ),

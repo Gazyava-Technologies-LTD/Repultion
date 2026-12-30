@@ -23,7 +23,7 @@ InputDecoration agyFieldDecoration(
 }) {
   final scheme = Theme.of(context).colorScheme;
   final border = OutlineInputBorder(
-    borderRadius: BorderRadius.circular(8),
+    borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
     borderSide: BorderSide(color: scheme.outline),
   );
   return InputDecoration(
@@ -33,8 +33,8 @@ InputDecoration agyFieldDecoration(
     visualDensity: VisualDensity.standard,
     filled: true,
     fillColor: scheme.surface,
-    constraints: const BoxConstraints(minHeight: 34),
-    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+    constraints: const BoxConstraints(minHeight: 36),
+    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
     border: border,
     enabledBorder: border,
     focusedBorder: border.copyWith(
@@ -167,7 +167,7 @@ ThemeData buildAgyTheme({
   final raw = ColorScheme.fromSeed(
     seedColor: effectiveSeed,
     brightness: brightness,
-    dynamicSchemeVariant: DynamicSchemeVariant.tonalSpot,
+    dynamicSchemeVariant: DynamicSchemeVariant.vibrant,
   );
   final refined = _refineSurfaceHierarchy(raw, brightness);
   final scheme = pluginTheme != null
@@ -178,11 +178,13 @@ ThemeData buildAgyTheme({
   final buttonStyle = ButtonStyle(
     visualDensity: VisualDensity.standard,
     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-    minimumSize: const WidgetStatePropertyAll(Size(32, 34)),
+    minimumSize: const WidgetStatePropertyAll(Size(36, 36)),
     padding: const WidgetStatePropertyAll(
-      EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      EdgeInsets.symmetric(horizontal: 14, vertical: 8),
     ),
-    shape: WidgetStatePropertyAll(ExpressiveShape.border(8)),
+    shape: WidgetStatePropertyAll(
+      ExpressiveShape.border(ExpressiveShape.full),
+    ),
   );
 
   return ThemeData(
@@ -191,18 +193,50 @@ ThemeData buildAgyTheme({
     materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
     iconButtonTheme: IconButtonThemeData(
       style: IconButton.styleFrom(
-        minimumSize: const Size.square(32),
+        minimumSize: const Size.square(34),
         visualDensity: VisualDensity.standard,
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         padding: const EdgeInsets.all(6),
         iconSize: 18,
-        shape: ExpressiveShape.border(7),
+        shape: ExpressiveShape.border(ExpressiveShape.full),
       ),
+    ),
+    checkboxTheme: CheckboxThemeData(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+      side: WidgetStateBorderSide.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) {
+          return BorderSide.none;
+        }
+        if (states.contains(WidgetState.disabled)) {
+          return BorderSide(
+            color: scheme.onSurface.withValues(alpha: 0.28),
+            width: 1.8,
+          );
+        }
+        return BorderSide(color: scheme.outline, width: 1.8);
+      }),
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    ),
+    switchTheme: SwitchThemeData(
+      thumbIcon: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) {
+          return const Icon(Symbols.check_rounded, size: 14);
+        }
+        return null;
+      }),
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
     ),
     brightness: brightness,
     colorScheme: scheme,
     fontFamily: 'Google Sans',
     textTheme: textTheme,
+    iconTheme: IconThemeData(
+      color: scheme.onSurface,
+      weight: 400,
+      grade: 0,
+      opticalSize: 20,
+      fill: 0,
+    ),
     scaffoldBackgroundColor: scheme.surfaceContainerLowest,
     dividerColor: scheme.outlineVariant.withValues(alpha: 0.45),
     appBarTheme: AppBarThemeData(
@@ -216,23 +250,31 @@ ThemeData buildAgyTheme({
       iconTheme: IconThemeData(
         color: scheme.onSurface,
         size: ExpressiveIconSize.large,
+        weight: 400,
+        grade: 0,
+        opticalSize: 24,
+        fill: 0,
       ),
       actionsIconTheme: IconThemeData(
         color: scheme.onSurfaceVariant,
         size: ExpressiveIconSize.large,
+        weight: 400,
+        grade: 0,
+        opticalSize: 24,
+        fill: 0,
       ),
     ),
     cardTheme: CardThemeData(
       surfaceTintColor: Colors.transparent,
       elevation: 0,
       color: scheme.surfaceContainerHigh,
-      shape: ExpressiveShape.border(10),
+      shape: ExpressiveShape.border(ExpressiveShape.large),
       margin: EdgeInsets.zero,
     ),
     dialogTheme: DialogThemeData(
       surfaceTintColor: Colors.transparent,
       backgroundColor: scheme.surfaceContainerHigh,
-      shape: ExpressiveShape.border(12),
+      shape: ExpressiveShape.border(ExpressiveShape.extraLarge),
     ),
     bottomSheetTheme: BottomSheetThemeData(
       surfaceTintColor: Colors.transparent,
@@ -248,7 +290,7 @@ ThemeData buildAgyTheme({
       shape: ExpressiveShape.border(ExpressiveShape.medium),
     ),
     chipTheme: ChipThemeData(
-      shape: ExpressiveShape.border(ExpressiveShape.small),
+      shape: ExpressiveShape.border(ExpressiveShape.medium),
       side: BorderSide(color: scheme.outlineVariant),
     ),
     filledButtonTheme: FilledButtonThemeData(style: buttonStyle),
@@ -280,8 +322,8 @@ ThemeData buildAgyTheme({
       minVerticalPadding: 2,
       minLeadingWidth: 18,
       horizontalTitleGap: 8,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-      shape: ExpressiveShape.border(6),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+      shape: ExpressiveShape.border(ExpressiveShape.medium),
     ),
     inputDecorationTheme: InputDecorationThemeData(
       // Desktop density otherwise subtracts 8 px from single-line fields,
@@ -307,18 +349,18 @@ ThemeData buildAgyTheme({
       color: scheme.surfaceContainerHigh,
       surfaceTintColor: Colors.transparent,
       elevation: 3,
-      shape: ExpressiveShape.border(10),
+      shape: ExpressiveShape.border(ExpressiveShape.large),
     ),
     tooltipTheme: TooltipThemeData(
       waitDuration: const Duration(milliseconds: 400),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
       textStyle: textTheme.labelSmall?.copyWith(
         color: scheme.onSurface,
         height: 1.4,
       ),
       decoration: BoxDecoration(
         color: scheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
         border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.4)),
         boxShadow: [
           BoxShadow(
@@ -349,18 +391,38 @@ ThemeData buildAgyTheme({
   );
 }
 
-/// Keep the editor at the quietest level and lift sidebars one step above it.
+/// Preserves a lively M3 tonal surface hierarchy while keeping the chat canvas
+/// calmly recessed below sidebars, cards, and popovers.
 ColorScheme _refineSurfaceHierarchy(ColorScheme s, Brightness brightness) {
   if (brightness == Brightness.dark) {
+    final surface = Color.alphaBlend(s.primary.withValues(alpha: 0.03), s.surface);
+    final lowest = Color.alphaBlend(
+      s.primary.withValues(alpha: 0.02),
+      s.surfaceContainerLowest,
+    );
+    final low = Color.alphaBlend(
+      s.primary.withValues(alpha: 0.045),
+      s.surfaceContainerLow,
+    );
+    final container = Color.alphaBlend(
+      s.primary.withValues(alpha: 0.06),
+      s.surfaceContainer,
+    );
+    final high = Color.alphaBlend(
+      s.primary.withValues(alpha: 0.075),
+      s.surfaceContainerHigh,
+    );
+    final highest = Color.alphaBlend(
+      s.primary.withValues(alpha: 0.09),
+      s.surfaceContainerHighest,
+    );
     return s.copyWith(
-      surface: s.surfaceContainerLowest,
-      surfaceContainerLow: s.surface,
-      surfaceContainer: s.surfaceContainerLow,
-      surfaceContainerLowest: Color.lerp(
-        s.surfaceContainerLowest,
-        Colors.black,
-        0.25,
-      )!,
+      surface: surface,
+      surfaceContainerLowest: lowest,
+      surfaceContainerLow: low,
+      surfaceContainer: container,
+      surfaceContainerHigh: high,
+      surfaceContainerHighest: highest,
     );
   }
   return s.copyWith(surface: const Color(0xFFFFFFFF));

@@ -652,7 +652,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(
-                Icons.hub_outlined,
+                Symbols.hub_rounded,
                 size: 36,
                 color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
               ),
@@ -675,7 +675,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
               const SizedBox(height: 14),
               FilledButton.tonalIcon(
                 onPressed: _loadSwarmData,
-                icon: const Icon(Icons.refresh_rounded, size: 16),
+                icon: const Icon(Symbols.refresh_rounded, size: 16),
                 label: Text(context.tr('Refresh')),
               ),
             ],
@@ -691,7 +691,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
           padding: const EdgeInsets.fromLTRB(10, 4, 6, 4),
           child: Row(
             children: [
-              Icon(Icons.hub_outlined, size: 16, color: scheme.primary),
+              Icon(Symbols.hub_rounded, size: 16, color: scheme.primary),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -708,7 +708,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
               IconButton(
                 tooltip: context.tr('Refresh swarm state'),
                 onPressed: _loadSwarmData,
-                icon: const Icon(Icons.refresh_rounded, size: 16),
+                icon: const Icon(Symbols.refresh_rounded, size: 16),
               ),
             ],
           ),
@@ -797,7 +797,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
             margin: const EdgeInsets.only(bottom: 8),
             decoration: BoxDecoration(
               color: scheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -906,7 +906,9 @@ class _SwarmPanelState extends State<SwarmPanel> {
                             ),
                             decoration: BoxDecoration(
                               color: scheme.surfaceContainerHigh,
-                              borderRadius: BorderRadius.circular(6),
+                              borderRadius: ExpressiveShape.radius(
+                                ExpressiveShape.full,
+                              ),
                             ),
                             child: Text(
                               '@$worker',
@@ -1127,7 +1129,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
           margin: const EdgeInsets.only(bottom: 10),
           decoration: BoxDecoration(
             color: scheme.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
           ),
           clipBehavior: Clip.antiAlias,
           child: Column(

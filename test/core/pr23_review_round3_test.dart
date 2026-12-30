@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:agy_client/core/account_harness.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/update_checker.dart';
@@ -550,7 +551,7 @@ void main() {
         expect(ctrl.getDraftText('split-conv-1', split: true), 'Keep my split draft');
 
         ctrl.calls.clear();
-        await tester.tap(find.byIcon(Icons.arrow_forward_rounded));
+        await tester.tap(find.byIcon(Symbols.arrow_forward_rounded));
         await tester.pumpAndSettle();
 
         expect(

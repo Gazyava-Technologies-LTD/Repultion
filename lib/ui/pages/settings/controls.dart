@@ -94,8 +94,8 @@ class SettingsTile extends ExpressiveGroupTile {
     super.onTap,
     super.color = Colors.transparent,
   }) : super(
-         radius: const BorderRadius.all(Radius.circular(6)),
-         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+         radius: const BorderRadius.all(Radius.circular(ExpressiveShape.medium)),
+         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
        );
 }
 
@@ -273,10 +273,19 @@ Widget choiceGroup(
   Widget choice(int index, {required bool first, required bool last}) {
     final (value, label) = options[index];
     final active = selected == value;
-    final shape = BorderRadiusDirectional.horizontal(
-      start: Radius.circular(first ? 8 : 3),
-      end: Radius.circular(last ? 8 : 3),
-    );
+    // M3 Expressive connected button group: outer ends are full pills,
+    // inner junctions stay softly rounded, and the active segment morphs
+    // into a full pill.
+    final shape = active
+        ? ExpressiveShape.radius(ExpressiveShape.full)
+        : BorderRadiusDirectional.horizontal(
+            start: Radius.circular(
+              first ? ExpressiveShape.full : ExpressiveShape.small,
+            ),
+            end: Radius.circular(
+              last ? ExpressiveShape.full : ExpressiveShape.small,
+            ),
+          );
     return Semantics(
       selected: active,
       inMutuallyExclusiveGroup: true,
@@ -284,9 +293,9 @@ Widget choiceGroup(
         onPressed: () => onSelected(value),
         style: ButtonStyle(
           animationDuration: duration,
-          minimumSize: const WidgetStatePropertyAll(Size(32, 32)),
+          minimumSize: const WidgetStatePropertyAll(Size(36, 36)),
           padding: const WidgetStatePropertyAll(
-            EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            EdgeInsets.symmetric(horizontal: 11, vertical: 6),
           ),
           backgroundColor: WidgetStatePropertyAll(
             active ? scheme.primary : scheme.surfaceContainerHigh,
@@ -298,7 +307,9 @@ Widget choiceGroup(
           shape: WidgetStateProperty.resolveWith((states) {
             final pressed = states.contains(WidgetState.pressed);
             return RoundedRectangleBorder(
-              borderRadius: pressed ? BorderRadius.circular(5) : shape,
+              borderRadius: pressed
+                  ? ExpressiveShape.radius(ExpressiveShape.medium)
+                  : shape,
             );
           }),
         ),
@@ -307,7 +318,7 @@ Widget choiceGroup(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             if (active) ...[
-              const Icon(Icons.check_rounded, size: 16),
+              const Icon(Symbols.check_rounded, size: 16),
               const SizedBox(width: 4),
             ],
             Flexible(child: Text(label, textAlign: TextAlign.center)),
@@ -329,12 +340,13 @@ Widget choiceGroup(
             text: TextSpan(text: option.$2, style: theme.textTheme.labelLarge),
             textScaler: scaler,
             textDirection: direction,
-          ).ceilToDouble() + 36,
+          ).ceilToDouble() + 50,
       ];
-      final rowWidth = widths.reduce((a, b) => a + b + 2);
+      const gap = 3.0;
+      final rowWidth = widths.reduce((a, b) => a + b + gap);
       final fits = rowWidth <= constraints.maxWidth;
       final pairs = options.length == 4 &&
-          widths.every((w) => w * 2 + 2 <= constraints.maxWidth);
+          widths.every((w) => w * 2 + gap <= constraints.maxWidth);
       final columns = fits ? options.length : (pairs ? 2 : 1);
       return Column(
         mainAxisSize: MainAxisSize.min,
@@ -345,12 +357,14 @@ Widget choiceGroup(
             IntrinsicHeight(
               child: Row(
                 mainAxisSize: MainAxisSize.min,
-                spacing: 2,
+                spacing: gap,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   for (var i = 0; i < columns; i++)
                     SizedBox(
-                      width: fits ? widths[start + i] : (constraints.maxWidth + 2) / columns - 2,
+                      width: fits
+                          ? widths[start + i]
+                          : (constraints.maxWidth + gap) / columns - gap,
                       child: choice(start + i, first: i == 0, last: i == columns - 1),
                     ),
                 ],

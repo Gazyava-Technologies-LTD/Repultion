@@ -195,7 +195,7 @@ Widget buildHeroCard(
                               ),
                             ),
                       icon: const Icon(
-                        Icons.system_update_alt_rounded,
+                        Symbols.system_update_alt_rounded,
                         size: 16,
                       ),
                       label: Text(
@@ -213,14 +213,14 @@ Widget buildHeroCard(
               OutlinedButton.icon(
                 onPressed: () =>
                     unawaited(ctrl.openExternalPluginUrl(plugin.homepage)),
-                icon: const Icon(Icons.language_rounded, size: 16),
+                icon: const Icon(Symbols.language_rounded, size: 16),
                 label: Text(context.tr('Homepage')),
               ),
             if (plugin.repository.isNotEmpty)
               OutlinedButton.icon(
                 onPressed: () =>
                     unawaited(ctrl.openExternalPluginUrl(plugin.repository)),
-                icon: const Icon(Icons.code_rounded, size: 16),
+                icon: const Icon(Symbols.code_rounded, size: 16),
                 label: Text(context.tr('Repository')),
               ),
             if (plugin.isBuiltin)
@@ -228,7 +228,7 @@ Widget buildHeroCard(
                 message: context.tr('Built-in plugins cannot be uninstalled; disable them instead.'),
                 child: OutlinedButton.icon(
                   onPressed: null,
-                  icon: const Icon(Icons.delete_outline_rounded, size: 16),
+                  icon: const Icon(Symbols.delete_rounded, size: 16),
                   label: Text(context.tr('Built-in')),
                 ),
               )
@@ -236,7 +236,7 @@ Widget buildHeroCard(
               OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(foregroundColor: scheme.error),
                 onPressed: busyAction ? null : () => confirmUninstall(plugin),
-                icon: const Icon(Icons.delete_outline_rounded, size: 16),
+                icon: const Icon(Symbols.delete_rounded, size: 16),
                 label: Text(context.tr('Uninstall')),
               ),
           ],
@@ -282,7 +282,7 @@ Widget buildSuggestedPrompts(
                 child: Row(
                   children: [
                     Icon(
-                      Icons.play_arrow_rounded,
+                      Symbols.play_arrow_rounded,
                       size: 18,
                       color: scheme.primary,
                     ),
@@ -290,7 +290,7 @@ Widget buildSuggestedPrompts(
                     Expanded(child: Text(prompt, style: textTheme.bodyMedium)),
                     const SizedBox(width: 6),
                     Icon(
-                      Icons.north_east_rounded,
+                      Symbols.north_east_rounded,
                       size: 15,
                       color: scheme.onSurfaceVariant,
                     ),

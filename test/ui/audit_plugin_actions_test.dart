@@ -421,7 +421,7 @@ void main() {
     ).first;
     final rowRefresh = find.descendant(
       of: serverTile,
-      matching: find.byIcon(Icons.refresh_rounded),
+      matching: find.byIcon(Symbols.refresh_rounded),
     );
     await tester.ensureVisible(rowRefresh);
     await tester.tap(rowRefresh);

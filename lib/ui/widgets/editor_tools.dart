@@ -1238,9 +1238,9 @@ class _VisualImageDiffCardState extends State<VisualImageDiffCard> {
                     visualDensity: VisualDensity.compact,
                     iconSize: 16,
                     onPressed: widget.onCollapse,
-                    icon: const Icon(Icons.keyboard_arrow_down_rounded),
+                    icon: const Icon(Symbols.keyboard_arrow_down_rounded),
                   ),
-                Icon(Icons.image_outlined, size: 15, color: scheme.primary),
+                Icon(Symbols.image_rounded, size: 15, color: scheme.primary),
                 const SizedBox(width: 7),
                 Expanded(
                   child: Text(
@@ -1272,7 +1272,7 @@ class _VisualImageDiffCardState extends State<VisualImageDiffCard> {
                     visualDensity: VisualDensity.compact,
                     iconSize: 15,
                     onPressed: widget.onRevertFile,
-                    icon: const Icon(Icons.undo_rounded),
+                    icon: const Icon(Symbols.undo_rounded),
                   ),
                 if (widget.onOpenFile != null)
                   IconButton(
@@ -1280,7 +1280,7 @@ class _VisualImageDiffCardState extends State<VisualImageDiffCard> {
                     visualDensity: VisualDensity.compact,
                     iconSize: 15,
                     onPressed: widget.onOpenFile,
-                    icon: const Icon(Icons.open_in_new_rounded),
+                    icon: const Icon(Symbols.open_in_new_rounded),
                   ),
               ],
             ),

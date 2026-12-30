@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:material_symbols_icons/symbols.dart';
 
 import 'tokens.dart';
 
@@ -469,7 +470,7 @@ class RunningModelBadge extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(
-                  Icons.auto_awesome_rounded,
+                  Symbols.auto_awesome_rounded,
                   size: 12,
                   color: scheme.onSecondaryContainer,
                 ),

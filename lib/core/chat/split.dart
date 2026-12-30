@@ -195,6 +195,7 @@ class SplitChatController {
 
   Future<void> sendSplitMessage(
     String text, {
+    List<PendingAttachment> attachments = const [],
     bool forceImmediate = false,
   }) async {
     final cid = _state.splitCascadeId;
@@ -203,22 +204,35 @@ class SplitChatController {
       cid,
       text.trim(),
       _readSplitSelectedModel(),
+      attachments: attachments,
       forceImmediate: forceImmediate,
     );
   }
 
   /// Runs a `/btw` side question without changing the address of the send
   /// if the user picks a different split conversation during hydration.
-  Future<bool> askSideQuestion(String question) async {
+  Future<bool> askSideQuestion(
+    String question, {
+    List<PendingAttachment> attachments = const [],
+  }) async {
     final trimmed = question.trim();
     if (!_session.serverStatus.isRunning) return false;
     final context = _session.serverContext;
     final selection = _state.splitSelectionRevision;
+    final parentSwitchEpoch = _state.conversationSwitchEpoch;
     final account = _state.conversationAccountRevision;
     try {
       final parentId = _state.activeCascadeId;
       final selModel =
           _state.splitModelOverride ?? _state.modelForConversation(parentId);
+      if (selModel != null &&
+          selModel.isCustom &&
+          !selModel.hasValidProtocolModel) {
+        _session.lastError =
+            'Custom model "${selModel.label}" has an unknown or unavailable base model.';
+        _notify({ChangeSlice.server});
+        return false;
+      }
       final parentSummary = parentId != null ? _state.summaryFor(parentId) : null;
       final lastStepIndex = _state.activeStepsByIndex.isNotEmpty
           ? _state.activeStepsByIndex.keys.last
@@ -285,13 +299,14 @@ class SplitChatController {
       _state.recordTrajectoryId(newId, extractTrajectoryId(resp));
       final label = trimmed.isNotEmpty
           ? (trimmed.length > 48 ? '${trimmed.substring(0, 48)}…' : trimmed)
-          : 'Side Question';
+          : (attachments.isNotEmpty ? attachments.first.name : 'Side Question');
       _state.sideQuestionEntries.removeWhere((e) => e.cascadeId == newId);
       _state.sideQuestionEntries.insert(0, (cascadeId: newId, title: label));
       if (parentId != null && parentId.isNotEmpty) {
         _state.sideQuestionParentIds[newId] = parentId;
       }
-      if (_state.splitSelectionRevision == selection) {
+      if (_state.splitSelectionRevision == selection &&
+          _state.conversationSwitchEpoch == parentSwitchEpoch) {
         await _callOpenSplitConversation(newId, isSideQuestion: true);
         // Record the forked trajectory's actual initial step count before
         // sending the side question; parent `lastStepIndex + 1` can be larger
@@ -307,8 +322,14 @@ class SplitChatController {
       if (!_session.disposed &&
           context == _session.serverContext &&
           _state.conversationAccountRevision == account &&
-          _state.sideQuestionEntries.any((e) => e.cascadeId == newId)) {
-        await _queue.sendSplitMessageForId(newId, trimmed, selModel);
+          _state.sideQuestionEntries.any((e) => e.cascadeId == newId) &&
+          (trimmed.isNotEmpty || attachments.isNotEmpty)) {
+        return await _queue.sendSplitMessageForId(
+          newId,
+          trimmed,
+          selModel,
+          attachments: attachments,
+        );
       }
       return true;
     } catch (e) {

@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:ui' show Tristate;
 
 import 'package:agy_client/core/agy_controller.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/session.dart';
 import 'package:agy_client/ui/pages/chat/attachments.dart';
@@ -142,6 +143,7 @@ class _LowComposerController extends HermeticTestController {
   @override
   Future<void> sendSplitMessage(
     String text, {
+    List<PendingAttachment> attachments = const [],
     bool forceImmediate = false,
   }) async {
     splitSent.add(text);
@@ -1622,7 +1624,7 @@ void main() {
       expect(
         find.descendant(
           of: find.byType(Dialog),
-          matching: find.byIcon(Icons.broken_image_outlined),
+          matching: find.byIcon(Symbols.broken_image_rounded),
         ),
         findsOneWidget,
       );

@@ -63,6 +63,9 @@ class ClusterTurns {
     required String profileId,
     required String prompt,
     required String? modelId,
+    ModelOption? modelOption,
+    String? existingCascadeId,
+    int baselineStepCount = 0,
     required String? workspaceUriOverride,
     required bool includeWorkspace,
     bool isCoordinator = false,
@@ -88,26 +91,66 @@ class ClusterTurns {
           (includeWorkspace && workspaceMode != HarnessWorkspaceMode.readOnly
               ? workspaceUri
               : null);
-      final startBody = <String, dynamic>{
-        if (wsUri != null && wsUri.isNotEmpty) 'workspaceUris': [wsUri],
-        if (modelId != null && modelId.isNotEmpty)
-          'requestedModel': {'model': modelId},
-      };
-      final startResp = await _controller.poolRpc(
-        profileId,
-        'StartCascade',
-        startBody,
-      );
-      if (isCancelled()) return '';
-      final cascadeId = (startResp['cascadeId'] ?? startResp['id'] ?? '')
-          .toString();
-      if (cascadeId.isEmpty) {
-        throw StateError('StartCascade did not return a cascadeId');
+      ModelOption? resolvedModel = modelOption;
+      final trimmedModelId = modelId?.trim() ?? '';
+      if (resolvedModel == null && trimmedModelId.isNotEmpty) {
+        for (final m in _controller.models) {
+          if (m.id == trimmedModelId ||
+              m.modelEnum?.toString() == trimmedModelId ||
+              m.alias?.toString() == trimmedModelId) {
+            resolvedModel = m;
+            break;
+          }
+        }
       }
-      onCascadeStarted(cascadeId);
-      String? lastTrajectoryId = extractTrajectoryId(startResp);
-      if (lastTrajectoryId != null) {
-        onTrajectoryId?.call(lastTrajectoryId);
+      final upperModelId = trimmedModelId.toUpperCase();
+      final isAliasFallback = upperModelId.startsWith('MODEL_ALIAS_');
+      final isValidFallbackEnum =
+          trimmedModelId.isNotEmpty &&
+          !trimmedModelId.startsWith('custom:') &&
+          !isAliasFallback &&
+          upperModelId != 'MODEL_UNSPECIFIED' &&
+          upperModelId != 'UNSPECIFIED' &&
+          trimmedModelId != '0';
+      final Object? startModelEnum = resolvedModel != null
+          ? resolvedModel.validPlanModelEnum
+          : (isValidFallbackEnum ? trimmedModelId : null);
+      final Map<String, dynamic>? plannerRequestedModel = resolvedModel != null
+          ? resolvedModel.toRequestedModelOrAliasJson()
+          : (trimmedModelId.isNotEmpty && !trimmedModelId.startsWith('custom:')
+                ? (isAliasFallback
+                      ? {'alias': trimmedModelId}
+                      : {'model': trimmedModelId})
+                : null);
+
+      final String cascadeId;
+      String? lastTrajectoryId;
+      final reusedCascade = existingCascadeId?.trim() ?? '';
+      if (reusedCascade.isNotEmpty) {
+        cascadeId = reusedCascade;
+        onCascadeStarted(cascadeId);
+      } else {
+        final startBody = <String, dynamic>{
+          'source': 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT',
+          'trajectoryType': 'CORTEX_TRAJECTORY_TYPE_CASCADE',
+          if (wsUri != null && wsUri.isNotEmpty) 'workspaceUris': [wsUri],
+          'requestedModel': ?startModelEnum,
+        };
+        final startResp = await _controller.poolRpc(
+          profileId,
+          'StartCascade',
+          startBody,
+        );
+        if (isCancelled()) return '';
+        cascadeId = (startResp['cascadeId'] ?? startResp['id'] ?? '').toString();
+        if (cascadeId.isEmpty) {
+          throw StateError('StartCascade did not return a cascadeId');
+        }
+        onCascadeStarted(cascadeId);
+        lastTrajectoryId = extractTrajectoryId(startResp);
+        if (lastTrajectoryId != null) {
+          onTrajectoryId?.call(lastTrajectoryId);
+        }
       }
       void recordTrajectory(Object? payload) {
         final found = extractTrajectoryId(payload);
@@ -120,6 +163,35 @@ class ClusterTurns {
 
       final streamId = 'harness_${runId}_$streamTag';
       final steps = <int, ChatStep>{};
+      final isReusedCascade = reusedCascade.isNotEmpty;
+      var effectiveBaselineStepCount = baselineStepCount;
+      if (isReusedCascade) {
+        try {
+          final initialResp = await _controller.poolRpc(
+            profileId,
+            'GetCascadeTrajectorySteps',
+            {'cascadeId': cascadeId},
+            kLanguageServerService,
+            const Duration(seconds: 10),
+          );
+          if (isCancelled()) return '';
+          recordTrajectory(initialResp);
+          final initialRaw = initialResp['steps'] as List<dynamic>? ?? const [];
+          for (var i = 0; i < initialRaw.length; i++) {
+            final item = initialRaw[i];
+            if (item is Map<String, dynamic>) {
+              steps[i] = ChatStep.fromJson(i, item);
+            }
+          }
+          if (initialRaw.length > effectiveBaselineStepCount) {
+            effectiveBaselineStepCount = initialRaw.length;
+          }
+        } catch (e) {
+          reportCaughtError('HARNESS_REUSE_BASELINE', e, null, 'DEBUG');
+        }
+      }
+      final postSendStepIndices = <int>{};
+      var sendDispatched = !isReusedCascade;
       final completer = Completer<String>();
       completer.future.ignore();
       _activeStreams.add(streamId);
@@ -130,6 +202,9 @@ class ClusterTurns {
           ..sort((a, b) => a.key.compareTo(b.key));
         final responses = <String>[];
         for (final entry in sorted) {
+          if (isReusedCascade && !postSendStepIndices.contains(entry.key)) {
+            continue;
+          }
           final step = entry.value;
           if (step.kind == ChatStepKind.plannerResponse &&
               step.text.trim().isNotEmpty) {
@@ -302,12 +377,19 @@ class ClusterTurns {
               updated = true;
             }
             steps[idx] = parsed;
-            if (parsed.kind == ChatStepKind.plannerResponse) {
-              observedRunningOrResponse = true;
+            if (sendDispatched) {
+              if (!isReusedCascade ||
+                  idx >= effectiveBaselineStepCount ||
+                  (prev != null && stepChanged(prev, parsed))) {
+                postSendStepIndices.add(idx);
+                if (parsed.kind == ChatStepKind.plannerResponse) {
+                  observedRunningOrResponse = true;
+                }
+              }
             }
           }
         }
-        if (anyRawChanged) {
+        if (anyRawChanged && sendDispatched) {
           onProgress(
             latestOutput(),
             latestThinking(),
@@ -320,7 +402,7 @@ class ClusterTurns {
       }
 
       void finishFromStatus(String status) {
-        if (completer.isCompleted || isCancelled()) return;
+        if (completer.isCompleted || isCancelled() || !sendDispatched) return;
         final upper = status.toUpperCase();
         if (_cancelledStatusRe.hasMatch(upper)) {
           completer.completeError(const HarnessTurnCancelled());
@@ -369,7 +451,7 @@ class ClusterTurns {
           final status = (mainTraj?['status'] ?? update['status'] ?? '')
               .toString();
           final upperStatus = status.toUpperCase();
-          if (upperStatus.contains('RUNNING')) {
+          if (sendDispatched && upperStatus.contains('RUNNING')) {
             observedRunningOrResponse = true;
           }
           final prevWaitingStep = findWaitingStep();
@@ -379,6 +461,7 @@ class ClusterTurns {
           if (stepsUpdate != null) {
             hadStepUpdate = handleStepsUpdate(stepsUpdate);
           }
+          if (!sendDispatched) return;
           final waitingStep = findWaitingStep();
           if (upperStatus.contains('WAITING') || waitingStep != null) {
             waitingEpoch++;
@@ -438,6 +521,14 @@ class ClusterTurns {
           ? 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW'
           : _controller.effectivePermissionPreset;
 
+      final autoExecPolicy = switch (effectivePreset) {
+        'AGENT_PERMISSION_PRESET_TURBO' =>
+          'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER',
+        'AGENT_PERMISSION_PRESET_REQUEST_REVIEW' =>
+          'CASCADE_COMMANDS_AUTO_EXECUTION_OFF',
+        _ => 'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO',
+      };
+
       final sendBody = <String, dynamic>{
         'cascadeId': cascadeId,
         'items': [
@@ -445,8 +536,8 @@ class ClusterTurns {
         ],
         'cascadeConfig': {
           'plannerConfig': {
-            if (modelId != null && modelId.isNotEmpty)
-              'requestedModel': {'model': modelId},
+            'planModel': ?startModelEnum,
+            'requestedModel': ?plannerRequestedModel,
             'conversational': {
               'plannerMode': plannerModeEnum,
               'agenticMode': !isCoordinator,
@@ -455,12 +546,18 @@ class ClusterTurns {
               'permissionConfig': {
                 'effectivePermissionPreset': effectivePreset,
               },
+              'runCommand': {
+                'autoCommandConfig': {
+                  'autoExecutionPolicy': autoExecPolicy,
+                },
+              },
             },
           },
         },
       };
 
       try {
+        sendDispatched = true;
         await _controller.poolRpc(profileId, 'SendUserCascadeMessage', sendBody);
         if (isCancelled()) {
           await cancelCascade(profileId, cascadeId);
@@ -520,8 +617,14 @@ class ClusterTurns {
                   stepsChanged = true;
                 }
                 steps[i] = parsed;
-                if (parsed.kind == ChatStepKind.plannerResponse) {
-                  observedRunningOrResponse = true;
+                if (sendDispatched &&
+                    (!isReusedCascade ||
+                        i >= effectiveBaselineStepCount ||
+                        (prev != null && stepChanged(prev, parsed)))) {
+                  postSendStepIndices.add(i);
+                  if (parsed.kind == ChatStepKind.plannerResponse) {
+                    observedRunningOrResponse = true;
+                  }
                 }
               }
             }

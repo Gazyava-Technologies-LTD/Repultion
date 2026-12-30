@@ -481,6 +481,7 @@ class RunWorktrees {
     required String? workspaceUri,
     required void Function(String) reportFailure,
     bool detached = false,
+    bool failSliceOnError = true,
   }) async {
     final preparation = _prepareWorktrees(
       runId,
@@ -489,6 +490,7 @@ class RunWorktrees {
       workspaceUri,
       reportFailure,
       detached: detached,
+      failSliceOnError: failSliceOnError,
     );
     _worktreePreparations[runId] = preparation;
     try {
@@ -505,10 +507,11 @@ class RunWorktrees {
     String? workspaceUri,
     void Function(String) reportFailure, {
     bool detached = false,
+    bool failSliceOnError = true,
   }) async {
     void fail(HarnessSlice slice, String error) {
       reportFailure('${slice.accountLabel}: $error');
-      if (detached) return;
+      if (detached || !failSliceOnError) return;
       updateSlice(
         slice.profileId,
         (s) => s.copyWith(
@@ -523,6 +526,10 @@ class RunWorktrees {
     try {
       repo = await _git.resolveGitTopLevel(workspaceUri);
     } catch (e) {
+      if (!failSliceOnError) {
+        reportCaughtError('HARNESS_SILENT_WORKTREE_FALLBACK', e, null, 'DEBUG');
+        return;
+      }
       for (final slice in runnable) {
         if (stale()) return;
         fail(slice, 'Worktree setup failed: $e');
@@ -601,6 +608,7 @@ class RunWorktrees {
     HarnessSlice? slice, {
     int? runId,
     required bool isRunning,
+    bool Function()? isCancelled,
   }) async {
     if (isDisposed()) {
       return (ok: false, message: 'Cluster controller is disposed.');
@@ -735,12 +743,21 @@ class RunWorktrees {
               'Merge refused: main repository has uncommitted changes. Commit or stash them before merging.',
         );
       }
-      final st = await _gitRunner(['-C', wtPath, 'status', '--porcelain']);
+      final st = await _gitRunner([
+        '-C',
+        wtPath,
+        'status',
+        '--porcelain',
+        '--untracked-files=all',
+      ]);
       if (st.exitCode != 0) {
         return (
           ok: false,
           message: 'git status failed in worktree: ${st.stderr.trim()}',
         );
+      }
+      if (isDisposed() || (isCancelled?.call() ?? false)) {
+        return (ok: false, message: 'Merge cancelled.');
       }
       if (st.stdout.trim().isNotEmpty) {
         final add = await _gitRunner(['-C', wtPath, 'add', '-A']);
@@ -749,6 +766,9 @@ class RunWorktrees {
             ok: false,
             message: 'git add in worktree failed: ${add.stderr.trim()}',
           );
+        }
+        if (isDisposed() || (isCancelled?.call() ?? false)) {
+          return (ok: false, message: 'Merge cancelled.');
         }
         final commit = await _gitRunner([
           '-C',
@@ -763,6 +783,9 @@ class RunWorktrees {
             message: 'Commit in worktree failed: ${commit.stderr.trim()}',
           );
         }
+      }
+      if (isDisposed() || (isCancelled?.call() ?? false)) {
+        return (ok: false, message: 'Merge cancelled.');
       }
       final merge = await _gitRunner([
         '-C',
@@ -833,6 +856,133 @@ class RunWorktrees {
     }
   }
 
+  /// Silently integrates worktrees produced by [runId]:
+  /// - Worktrees with no uncommitted edits, no untracked/ignored outputs, and
+  ///   no new commits are removed safely (without `--force`).
+  /// - Only completed (`done`) worktrees with edits are auto-merged into the
+  ///   repository; clean merges are then removed safely so no stale copies remain.
+  /// - Worktrees from failed/cancelled/timed-out workers or with merge conflicts
+  ///   are preserved untouched and reported in `pendingConflicts`.
+  Future<
+    ({
+      List<String> mergedProfiles,
+      List<String> cleanedEmptyProfiles,
+      Map<String, String> pendingConflicts,
+    })
+  >
+  autoIntegrateRun(
+    int runId,
+    List<HarnessSlice> slices, {
+    required bool isRunning,
+    bool Function()? isCancelled,
+  }) async {
+    final merged = <String>[];
+    final cleanedEmpty = <String>[];
+    final pendingConflicts = <String, String>{};
+    bool stopped() => isDisposed() || (isCancelled?.call() ?? false);
+    if (stopped()) {
+      return (
+        mergedProfiles: merged,
+        cleanedEmptyProfiles: cleanedEmpty,
+        pendingConflicts: pendingConflicts,
+      );
+    }
+    final entries = _worktrees[runId];
+    if (entries == null || entries.isEmpty) {
+      return (
+        mergedProfiles: merged,
+        cleanedEmptyProfiles: cleanedEmpty,
+        pendingConflicts: pendingConflicts,
+      );
+    }
+
+    final sliceByProfile = {for (final s in slices) s.profileId: s};
+    for (final profileId in entries.keys.toList()) {
+      if (stopped()) break;
+      final wt = _worktrees[runId]?[profileId];
+      if (wt == null || wt.removed || wt.detached || wt.merged) continue;
+
+      final slice = sliceByProfile[profileId];
+      final hasChanges = await _worktreeHasChanges(wt);
+      if (stopped()) break;
+      if (!hasChanges) {
+        final cleanup = await discardWorktree(
+          runId,
+          profileId,
+          force: false,
+          protectActiveRun: false,
+          isCancelled: isCancelled,
+        );
+        if (cleanup.removed > 0) {
+          cleanedEmpty.add(profileId);
+        }
+        continue;
+      }
+
+      if (slice == null || slice.status != HarnessNodeRunStatus.completed) {
+        pendingConflicts[profileId] =
+            'Skipped auto-merge because worker finished with status ${slice?.status.name ?? 'unknown'}; changes preserved in ${wt.branch}.';
+        continue;
+      }
+
+      final mergeRes = await mergeWorktreeSlice(
+        profileId,
+        slice,
+        runId: runId,
+        isRunning: isRunning,
+        isCancelled: isCancelled,
+      );
+      if (stopped()) {
+        if (mergeRes.ok) {
+          merged.add(profileId);
+        }
+        break;
+      }
+      if (mergeRes.ok) {
+        merged.add(profileId);
+        await discardWorktree(
+          runId,
+          profileId,
+          force: false,
+          protectActiveRun: false,
+          isCancelled: isCancelled,
+        );
+      } else {
+        pendingConflicts[profileId] = mergeRes.message;
+      }
+    }
+
+    return (
+      mergedProfiles: merged,
+      cleanedEmptyProfiles: cleanedEmpty,
+      pendingConflicts: pendingConflicts,
+    );
+  }
+
+  Future<bool> _worktreeHasChanges(HarnessWorktree wt) async {
+    final status = await _gitRunner([
+      '-C',
+      wt.path,
+      'status',
+      '--porcelain',
+      '--untracked-files=all',
+      '--ignored=matching',
+    ]);
+    if (status.exitCode != 0) return true;
+    if (status.stdout.trim().isNotEmpty) return true;
+    if (wt.baseCommit.isEmpty) return false;
+    final revList = await _gitRunner([
+      '-C',
+      wt.path,
+      'rev-list',
+      '--count',
+      '${wt.baseCommit}..HEAD',
+    ]);
+    if (revList.exitCode != 0) return true;
+    final count = int.tryParse(revList.stdout.trim()) ?? 0;
+    return count > 0;
+  }
+
   Future<WorktreeCleanupResult> cleanupWorktrees({
     required bool force,
     required bool protectActiveRun,
@@ -860,8 +1010,11 @@ class RunWorktrees {
     String profileId, {
     bool force = true,
     bool protectActiveRun = false,
+    bool Function()? isCancelled,
   }) async {
-    if (isDisposed()) return const WorktreeCleanupResult();
+    if (isDisposed() || (isCancelled?.call() ?? false)) {
+      return const WorktreeCleanupResult();
+    }
     if (protectActiveRun && runId == currentRunId) {
       return const WorktreeCleanupResult(
         failed: ['Cannot discard worktree while the run is active'],
@@ -894,6 +1047,7 @@ class RunWorktrees {
         profileId,
         wt,
         force: force,
+        isCancelled: isCancelled,
       );
       if (entries.isEmpty) {
         _worktrees.remove(runId);
@@ -957,7 +1111,10 @@ class RunWorktrees {
     String profileId,
     HarnessWorktree wt, {
     required bool force,
+    bool Function()? isCancelled,
   }) async {
+    bool stopped() => isDisposed() || (isCancelled?.call() ?? false);
+    if (stopped()) return const WorktreeCleanupResult(kept: 1);
     try {
       var branchMissing = false;
       if (wt.removed && !wt.detached) {
@@ -970,15 +1127,42 @@ class RunWorktrees {
           'refs/heads/${wt.branch}',
         ]);
         branchMissing = verify.exitCode == 1;
+        if (stopped()) return const WorktreeCleanupResult(kept: 1);
+      }
+      if (!wt.removed) {
+        final release = releaseWorker;
+        if (release != null) {
+          final released = await release(profileId);
+          if (stopped()) return const WorktreeCleanupResult(kept: 1);
+          if (!released) {
+            reportCaughtError(
+              'HARNESS_WORKTREE_CLEANUP',
+              StateError(
+                'releaseWorker returned false for $profileId before removing ${wt.path}',
+              ),
+              null,
+              'DEBUG',
+            );
+            if (!force) {
+              throw _KeepWorktreeException(
+                'Keeping ${wt.path}: worker $profileId is not quiescent',
+              );
+            }
+          }
+        }
       }
       if (!force) {
         if (!wt.removed) {
+          if (stopped()) return const WorktreeCleanupResult(kept: 1);
           final status = await _gitRunner([
             '-C',
             wt.path,
             'status',
             '--porcelain',
+            '--untracked-files=all',
+            '--ignored=matching',
           ]);
+          if (stopped()) return const WorktreeCleanupResult(kept: 1);
           if (status.exitCode != 0) {
             throw _KeepWorktreeException(
               'Keeping ${wt.path}: git status failed: ${status.stderr.trim()}',
@@ -997,6 +1181,7 @@ class RunWorktrees {
             (wt.repo, branchRef, 'HEAD'),
             if (!wt.removed) (wt.path, 'HEAD', branchRef),
           ]) {
+            if (stopped()) return const WorktreeCleanupResult(kept: 1);
             final merged = await _gitRunner([
               '-C',
               dir,
@@ -1005,6 +1190,7 @@ class RunWorktrees {
               source,
               target,
             ]);
+            if (stopped()) return const WorktreeCleanupResult(kept: 1);
             if (merged.exitCode != 0) {
               final reason = merged.exitCode == 1
                   ? '$source is not merged into $target in $dir'
@@ -1016,21 +1202,8 @@ class RunWorktrees {
           }
         }
       }
+      if (stopped()) return const WorktreeCleanupResult(kept: 1);
       if (!wt.removed) {
-        final release = releaseWorker;
-        if (release != null) {
-          final released = await release(profileId);
-          if (!released) {
-            reportCaughtError(
-              'HARNESS_WORKTREE_CLEANUP',
-              StateError(
-                'releaseWorker returned false for $profileId before removing ${wt.path}',
-              ),
-              null,
-              'DEBUG',
-            );
-          }
-        }
         final result = await _removeWorktreeWithRetry(
           wt,
           force: force,

@@ -980,13 +980,11 @@ class ChatComposerState extends State<ChatComposer> {
     final text = _inputCtrl.serializedText.trim();
     final staged = List<PendingAttachment>.from(_attachments);
     if (text.isEmpty && staged.isEmpty) return;
-    final isBtwCommand =
-        staged.isEmpty &&
-        RegExp(
-          r'^/btw(?:\s+.*)?$',
-          caseSensitive: false,
-          dotAll: true,
-        ).hasMatch(text);
+    final isBtwCommand = RegExp(
+      r'^/btw(?:\s+.*)?$',
+      caseSensitive: false,
+      dotAll: true,
+    ).hasMatch(text);
     if (!isBtwCommand && !ctrl.canSendWithActiveModel) {
       await ctrl.sendMessage(
         text,
@@ -1002,8 +1000,11 @@ class ChatComposerState extends State<ChatComposer> {
         '',
       );
       final target = ctrl.captureChatDraft();
-      if (!await ctrl.askSideQuestion(question)) {
+      if (!await ctrl.askSideQuestion(question, attachments: staged)) {
         ctrl.appendToChatDraft(text, target: target);
+        if (staged.isNotEmpty) {
+          ctrl.addChatDraftAttachments(target, staged);
+        }
       }
       return;
     }
@@ -1319,7 +1320,7 @@ class ChatComposerState extends State<ChatComposer> {
                 child: Row(
                   children: [
                     Icon(
-                      Icons.warning_amber_rounded,
+                      Symbols.warning_rounded,
                       size: 16,
                       color: scheme.tertiary,
                     ),
@@ -1357,7 +1358,7 @@ class ChatComposerState extends State<ChatComposer> {
                       child: Padding(
                         padding: const EdgeInsets.all(2),
                         child: Icon(
-                          Icons.close_rounded,
+                          Symbols.close_rounded,
                           size: 14,
                           color: scheme.onSurfaceVariant,
                         ),
@@ -1451,13 +1452,13 @@ class ChatComposerState extends State<ChatComposer> {
           if (onlyBgTasks)
             AgyFourDotSpinner(
               key: const ValueKey('composer_bg_task_spinner'),
-              size: 14,
+              size: 18,
               color: scheme.primary,
             )
           else
             const AgyExpressiveLoadingIndicator(
               key: ValueKey('composer_working_indicator'),
-              size: 22,
+              size: 28,
               contained: true,
             ),
           const SizedBox(width: 9),
@@ -1517,7 +1518,7 @@ class ChatComposerState extends State<ChatComposer> {
             ? Duration.zero
             : ExpressiveMotion.durationFast,
         shape: RoundedRectangleBorder(
-          borderRadius: const BorderRadius.all(Radius.circular(10)),
+          borderRadius: ExpressiveShape.radius(ExpressiveShape.largeIncreased),
           side: BorderSide(
             color: _inputFocusNode.hasFocus
                 ? scheme.primary
@@ -1631,7 +1632,7 @@ class ChatComposerState extends State<ChatComposer> {
                                 : context.tr('Planning mode (click to switch to Fast)'),
                             child: InkWell(
                               borderRadius: ExpressiveShape.radius(
-                                ExpressiveShape.small,
+                                ExpressiveShape.full,
                               ),
                               onTap: () => ctrl.setPlannerMode(
                                 isFast ? 'planning' : 'fast',
@@ -1646,8 +1647,8 @@ class ChatComposerState extends State<ChatComposer> {
                                   children: [
                                     Icon(
                                       isFast
-                                          ? Icons.bolt_rounded
-                                          : Icons.architecture_rounded,
+                                          ? Symbols.bolt_rounded
+                                          : Symbols.architecture_rounded,
                                       size: 16,
                                       color: isFast
                                           ? scheme.primary
@@ -1837,7 +1838,7 @@ class ChatComposerState extends State<ChatComposer> {
                   child: Row(
                     children: [
                       Icon(
-                        Icons.image_outlined,
+                        Symbols.image_rounded,
                         size: 16,
                         color: scheme.primary,
                       ),
@@ -1855,7 +1856,7 @@ class ChatComposerState extends State<ChatComposer> {
                         tooltip: dialogCtx.tr('Close'),
                         visualDensity: VisualDensity.compact,
                         onPressed: () => Navigator.of(dialogCtx).pop(),
-                        icon: const Icon(Icons.close_rounded, size: 18),
+                        icon: const Icon(Symbols.close_rounded, size: 18),
                       ),
                     ],
                   ),
@@ -1881,7 +1882,7 @@ class ChatComposerState extends State<ChatComposer> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(
-                                Icons.broken_image_outlined,
+                                Symbols.broken_image_rounded,
                                 size: 32,
                                 color: scheme.onSurfaceVariant,
                               ),
@@ -2007,7 +2008,10 @@ class _DraftBranchPickerState extends State<DraftBranchPicker> {
             padding: EdgeInsets.all(12),
             child: SizedBox.square(
               dimension: 16,
-              child: CircularProgressIndicator(strokeWidth: 2),
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                padding: EdgeInsets.zero,
+              ),
             ),
           )
         else if (_branches.isEmpty)
@@ -2016,7 +2020,7 @@ class _DraftBranchPickerState extends State<DraftBranchPicker> {
           for (final b in _branches)
             MenuItemButton(
               leadingIcon: Icon(
-                b.isCurrent ? Icons.check_rounded : Icons.account_tree_outlined,
+                b.isCurrent ? Symbols.check_rounded : Symbols.account_tree_rounded,
                 size: 15,
               ),
               onPressed: b.isCurrent ? null : () => unawaited(_checkout(b.name)),
@@ -2037,7 +2041,7 @@ class _DraftBranchPickerState extends State<DraftBranchPicker> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(
-                  Icons.account_tree_outlined,
+                  Symbols.account_tree_rounded,
                   size: 13.5,
                   color: scheme.onSurfaceVariant,
                 ),
@@ -2054,7 +2058,7 @@ class _DraftBranchPickerState extends State<DraftBranchPicker> {
                   ),
                 ),
                 Icon(
-                  Icons.arrow_drop_down_rounded,
+                  Symbols.arrow_drop_down_rounded,
                   size: 16,
                   color: scheme.onSurfaceVariant,
                 ),

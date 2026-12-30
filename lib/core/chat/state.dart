@@ -252,6 +252,7 @@ class ConversationState {
   bool splitIsSideQuestion = false;
   int splitSelectionRevision = 0;
   int activeSelectionRevision = 0;
+  int conversationSwitchEpoch = 0;
   int conversationAccountRevision = 0;
   final Set<(String, String)> startingConversations = {};
 

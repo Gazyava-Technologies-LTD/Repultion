@@ -156,7 +156,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                 Row(
                   children: [
                     Icon(
-                      Icons.terminal_rounded,
+                      Symbols.terminal_rounded,
                       size: 18,
                       color: scheme.primary,
                     ),
@@ -174,13 +174,13 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                       tooltip: context.tr('Refresh hosts'),
                       visualDensity: VisualDensity.compact,
                       onPressed: connecting ? null : ctrl.refreshRemotes,
-                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      icon: const Icon(Symbols.refresh_rounded, size: 18),
                     ),
                     IconButton(
                       tooltip: context.tr('Close'),
                       visualDensity: VisualDensity.compact,
                       onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(Icons.close_rounded, size: 18),
+                      icon: const Icon(Symbols.close_rounded, size: 18),
                     ),
                   ],
                 ),
@@ -209,7 +209,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                           context,
                           hintText: context.tr('user@host or ~/.ssh/config alias…'),
                         ).copyWith(
-                          prefixIcon: const Icon(Icons.dns_outlined, size: 16),
+                          prefixIcon: const Icon(Symbols.dns_rounded, size: 16),
                         ),
                       ),
                     ),
@@ -234,10 +234,11 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                         Row(
                           children: [
                             SizedBox(
-                              width: 14,
-                              height: 14,
+                              width: 15,
+                              height: 15,
                               child: CircularProgressIndicator(
                                 strokeWidth: 2,
+                                padding: EdgeInsets.zero,
                                 color: scheme.primary,
                               ),
                             ),
@@ -369,7 +370,10 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                       child: SizedBox(
                         width: 18,
                         height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          padding: EdgeInsets.zero,
+                        ),
                       ),
                     ),
                   )
@@ -431,7 +435,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                                 Navigator.of(context).pop(null);
                               }
                             },
-                      icon: const Icon(Icons.desktop_windows_outlined, size: 16),
+                      icon: const Icon(Symbols.desktop_windows_rounded, size: 16),
                       label: Text(context.tr('Switch to This Computer')),
                     ),
                   ),
@@ -475,7 +479,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
             child: Row(
               children: [
                 Icon(
-                  Icons.terminal_rounded,
+                  Symbols.terminal_rounded,
                   size: 16,
                   color: active
                       ? scheme.onSecondaryContainer
@@ -528,7 +532,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                   Padding(
                     padding: const EdgeInsets.only(right: 4),
                     child: Icon(
-                      Icons.check_rounded,
+                      Symbols.check_rounded,
                       size: 16,
                       color: scheme.onSecondaryContainer,
                     ),
@@ -539,7 +543,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                     visualDensity: VisualDensity.compact,
                     onPressed: disabled ? null : onDisconnect,
                     icon: Icon(
-                      Icons.link_off_rounded,
+                      Symbols.link_off_rounded,
                       size: 15,
                       color: active
                           ? scheme.onSecondaryContainer

@@ -1,4 +1,5 @@
 import '../../l10n/strings.dart';
+import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'popover_motion.dart';
@@ -62,7 +63,7 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
         color: _portalCtrl.isShowing
             ? scheme.surfaceContainerHigh
             : Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.full),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: _toggle,
@@ -105,8 +106,8 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
                       const SizedBox(width: 2),
                       Icon(
                         _portalCtrl.isShowing
-                            ? Icons.keyboard_arrow_up_rounded
-                            : Icons.keyboard_arrow_down_rounded,
+                            ? Symbols.keyboard_arrow_up_rounded
+                            : Symbols.keyboard_arrow_down_rounded,
                         size: 16,
                         color: scheme.onSurfaceVariant,
                       ),
@@ -148,7 +149,7 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
                 color: scheme.surfaceContainerHigh,
                 elevation: 6,
                 shadowColor: scheme.shadow,
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
                 clipBehavior: Clip.antiAlias,
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.all(6),
@@ -181,7 +182,7 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
       padding: const EdgeInsets.symmetric(vertical: 1),
       child: Material(
         color: selected ? scheme.secondaryContainer : Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: () {
@@ -229,7 +230,7 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
                                 ),
                                 const SizedBox(width: 3),
                                 Icon(
-                                  Icons.info_outline_rounded,
+                                  Symbols.info_rounded,
                                   size: 12,
                                   color: secondary,
                                 ),
@@ -249,7 +250,7 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
                 if (selected) ...[
                   const SizedBox(width: 8),
                   Icon(
-                    Icons.check_rounded,
+                    Symbols.check_rounded,
                     size: 18,
                     color: scheme.onSecondaryContainer,
                   ),
@@ -266,17 +267,17 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
     kPresetRequestReview => _PresetMeta(
       label: context.tr('Request Review'),
       description: context.tr('Run commands in sandbox; ask before sensitive operations.'),
-      icon: Icons.lock_outline_rounded,
+      icon: Symbols.lock_rounded,
     ),
     kPresetTurbo => _PresetMeta(
       label: 'Turbo',
       description: context.tr('Run all commands without restrictions.'),
-      icon: Icons.gpp_maybe_outlined,
+      icon: Symbols.gpp_maybe_rounded,
     ),
     _ => _PresetMeta(
       label: context.tr('Auto'),
       description: context.tr('Automatically decide if commands run.'),
-      icon: Icons.shield_outlined,
+      icon: Symbols.shield_rounded,
     ),
   };
 }

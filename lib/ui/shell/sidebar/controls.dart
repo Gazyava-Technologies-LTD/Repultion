@@ -19,7 +19,7 @@ Widget sectionHeaderRow(
           child: Align(
             alignment: AlignmentDirectional.centerStart,
             child: InkWell(
-              borderRadius: BorderRadius.circular(6),
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
               onTap: onToggle,
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
@@ -44,7 +44,7 @@ Widget sectionHeaderRow(
                       duration: motionDuration(context),
                       curve: ExpressiveMotion.emphasizedDecelerate,
                       child: Icon(
-                        Icons.keyboard_arrow_down_rounded,
+                        Symbols.keyboard_arrow_down_rounded,
                         size: 14,
                         color: scheme.onSurfaceVariant,
                       ),
@@ -92,7 +92,9 @@ Widget navRow(
     child: Material(
       color: background,
       animationDuration: motionDuration(context),
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+      borderRadius: ExpressiveShape.radius(
+        primary ? ExpressiveShape.full : ExpressiveShape.medium,
+      ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,

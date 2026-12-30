@@ -29,7 +29,7 @@ class SettingsNavigation extends StatefulWidget {
 class _SettingsNavigationState extends State<SettingsNavigation> {
   static const _navEntries = <(SettingsPageId, IconData, String, String)>[
     (
-      SettingsPageId.general, Icons.tune_rounded,
+      SettingsPageId.general, Symbols.tune_rounded,
       'General',
       'language valoda saskarne atļaujas izkārtojums balss mikrofons ievade ziņojumi '
           'язык интерфейс разрешения макет голос микрофон диктовка ввод сообщения очередь отправка терминал песочница интернет файлы '
@@ -39,7 +39,7 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
           'non-workspace file access queue queued messages send message ctrl+enter',
     ),
     (
-      SettingsPageId.application, Icons.apps_rounded,
+      SettingsPageId.application, Symbols.apps_rounded,
       'Application',
       'serveris versija atjauninājumi attālā vadība '
           'сервер версия обновления удалённое управление спящий режим автозапуск папка серверов каталог серверов путь бинарник лог журналы регион '
@@ -47,7 +47,7 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
           'check for updates app update ota region fix wsl ssh connect host backends folder binary path',
     ),
     (
-      SettingsPageId.appearance, Icons.palette_outlined,
+      SettingsPageId.appearance, Symbols.palette_rounded,
       'Appearance',
       'motīvs krāsa fonts sarunas '
           'тема внешний вид оформление тёмная светлая системная цвет динамический шрифт размер чаты размышления шаги контекст ширина '
@@ -55,31 +55,31 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
           'thinking blocks tool execution steps context window indicator conversation width',
     ),
     (
-      SettingsPageId.shortcuts, Icons.keyboard_rounded,
+      SettingsPageId.shortcuts, Symbols.keyboard_rounded,
       'Shortcuts',
       'горячие клавиши сочетания клавиатура палитра сайдбар инспектор '
           'keyboard hotkeys ctrl enter keys shortcuts palette sidebar toggle inspector \\ backslash',
     ),
     (
-      SettingsPageId.notifications, Icons.notifications_none_rounded,
+      SettingsPageId.notifications, Symbols.notifications_none_rounded,
       'Notifications',
       'skaņas уведомления звуки оповещения завершение разрешения запросы '
           'alerts sound agent completed task permission question prompts',
     ),
     (
       SettingsPageId.models,
-      Icons.auto_awesome_outlined,
+      Symbols.auto_awesome_rounded,
       'Models',
       'kvotas patēriņš квота квоты лимиты расход модели по умолчанию quota usage gemini claude default',
     ),
     (
-      SettingsPageId.environment, Icons.computer_rounded,
+      SettingsPageId.environment, Symbols.computer_rounded,
       'Environment',
       'mākonis darbvieta žurnāli окружение среда облако рабочая область журналы логи диагностика локальный '
           'local cloud workspace cli default execution target language server logs diagnostics',
     ),
     (
-      SettingsPageId.browser, Icons.language_rounded,
+      SettingsPageId.browser, Symbols.language_rounded,
       'Browser',
       'kredīti norēķini браузер веб кредиты оплата биллинг '
           'web subagent headless use ai credits billing',
@@ -176,7 +176,7 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
                 if (showAccountInSearch)
                   _leftNavItem(
                     context,
-                    icon: Icons.person_outline_rounded,
+                    icon: Symbols.person_outline_rounded,
                     label: context.tr('Account'),
                     selected: widget.activePage == SettingsPageId.account,
                     onTap: () => widget.onSelect(SettingsPageId.account),
@@ -189,7 +189,7 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
                 for (final proj in filteredProjects)
                   _leftNavItem(
                     context,
-                    icon: Icons.folder_outlined,
+                    icon: Symbols.folder_rounded,
                     label: proj.name,
                     selected:
                         widget.activePage == SettingsPageId.project &&
@@ -201,8 +201,8 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
                   _leftNavItem(
                     context,
                     icon: _showAllProjects
-                        ? Icons.expand_less_rounded
-                        : Icons.expand_more_rounded,
+                        ? Symbols.expand_less_rounded
+                        : Symbols.expand_more_rounded,
                     label: _showAllProjects ? context.tr('Show Less') : context.tr('Show All'),
                     muted: true,
                     selected: false,
@@ -218,7 +218,7 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
                 _navSectionTitle(context, context.tr('Not in Project')),
                 _leftNavItem(
                   context,
-                  icon: Icons.forum_outlined,
+                  icon: Symbols.forum_rounded,
                   label: context.tr('Conversations'),
                   selected: widget.activePage == SettingsPageId.conversations,
                   onTap: () => widget.onSelect(SettingsPageId.conversations),

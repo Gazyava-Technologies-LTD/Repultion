@@ -312,16 +312,40 @@ class _ChatPageState extends State<_ChatPageContent> {
           final horizontalInset = constraints.maxWidth < 480
               ? ExpressiveSpacing.medium
               : ExpressiveSpacing.extraLarge;
-          return Column(
+          final scheme = Theme.of(context).colorScheme;
+          return Stack(
+            fit: StackFit.expand,
             children: [
-              Expanded(
-                child: ListenableBuilder(
-                  listenable: slices,
-                  builder: (context, _) =>
-                      _buildPage(context, ctrl, constraints, horizontalInset),
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: ListenableBuilder(
+                    listenable: ctrl.mainConversationChanges,
+                    builder: (context, _) => RepaintBoundary(
+                      child: CustomPaint(
+                        key: const ValueKey('chat_ambient_backdrop'),
+                        painter: _ChatAmbientBackdropPainter(
+                          brightness: scheme.brightness,
+                          primary: scheme.primary,
+                          tertiary: scheme.tertiary,
+                          isEmptyDraft: _isEmptyDraft(ctrl),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
-              _buildComposerSlot(ctrl, slices, constraints, horizontalInset),
+              Column(
+                children: [
+                  Expanded(
+                    child: ListenableBuilder(
+                      listenable: slices,
+                      builder: (context, _) =>
+                          _buildPage(context, ctrl, constraints, horizontalInset),
+                    ),
+                  ),
+                  _buildComposerSlot(ctrl, slices, constraints, horizontalInset),
+                ],
+              ),
             ],
           );
         },
@@ -484,7 +508,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                           IconButton(
                             tooltip: context.tr('Close search (Esc)'),
                             onPressed: _closeChatSearch,
-                            icon: const Icon(Icons.close_rounded, size: 16),
+                            icon: const Icon(Symbols.close_rounded, size: 16),
                           ),
                         ],
                       ),
@@ -528,7 +552,7 @@ class _ChatPageState extends State<_ChatPageContent> {
             IconButton(
               tooltip: context.tr('Expand sidebar (Ctrl+B)'),
               onPressed: () => _page.onToggleSidebar(),
-              icon: const Icon(Icons.view_sidebar_outlined, size: 19),
+              icon: const Icon(Symbols.view_sidebar_rounded, size: 19),
             ),
           ],
         ),
@@ -554,17 +578,17 @@ class _ChatPageState extends State<_ChatPageContent> {
     );
     final tools = {
       InspectorTab.files: (
-        Icons.folder_copy_outlined,
+        Symbols.folder_copy_rounded,
         context.tr('Files & Editor'),
       ),
       InspectorTab.diffs: (
-        Icons.difference_outlined,
+        Symbols.difference_rounded,
         context.tr('Changes & Diffs'),
       ),
-      InspectorTab.terminal: (Icons.terminal_rounded, context.tr('Terminal')),
-      InspectorTab.swarm: (Icons.hub_outlined, context.tr('Swarm')),
+      InspectorTab.terminal: (Symbols.terminal_rounded, context.tr('Terminal')),
+      InspectorTab.swarm: (Symbols.hub_rounded, context.tr('Swarm')),
       InspectorTab.sidecars: (
-        Icons.devices_other_rounded,
+        Symbols.devices_other_rounded,
         context.tr('Device Hub & Compose Preview'),
       ),
     };
@@ -583,7 +607,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                 IconButton(
                   tooltip: context.tr('Expand sidebar (Ctrl+B)'),
                   onPressed: () => _page.onToggleSidebar(),
-                  icon: const Icon(Icons.view_sidebar_outlined, size: 19),
+                  icon: const Icon(Symbols.view_sidebar_rounded, size: 19),
                 ),
               Expanded(
                 child: ConversationHeading(
@@ -670,7 +694,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                   label: Text('${ctrl.activeDiffs.length}'),
                   child: _topActionPill(
                     context,
-                    icon: Icons.dashboard_outlined,
+                    icon: Symbols.dashboard_rounded,
                     tooltip: context.tr('Overview'),
                     active:
                         _page.overviewOpen ||
@@ -682,7 +706,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                 const SizedBox(width: 4),
                 _topActionPill(
                   context,
-                  icon: Icons.vertical_split_outlined,
+                  icon: Symbols.vertical_split_rounded,
                   tooltip: context.tr('Toggle inspector'),
                   active:
                       _page.inspectorOpen &&
@@ -720,7 +744,7 @@ class _ChatPageState extends State<_ChatPageContent> {
         foregroundColor: active
             ? scheme.onSecondaryContainer
             : scheme.onSurfaceVariant,
-        shape: ExpressiveShape.border(ExpressiveShape.small),
+        shape: ExpressiveShape.border(ExpressiveShape.full),
       ),
       icon: Icon(icon),
     );
@@ -765,7 +789,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                           ? Center(
                               key: const ValueKey('connecting'),
                               child: AgyLoadingIndicator(
-                                size: 32,
+                                size: 42,
                                 color: scheme.primary,
                               ),
                             )
@@ -813,7 +837,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                     const SizedBox(height: 16),
                     FilledButton.tonalIcon(
                       onPressed: ctrl.startServer,
-                      icon: const Icon(Icons.play_arrow_rounded),
+                      icon: const Icon(Symbols.play_arrow_rounded),
                       label: Text(
                         context.tr('Start language_server'),
                         textAlign: TextAlign.center,
@@ -858,9 +882,16 @@ class _ChatPageState extends State<_ChatPageContent> {
         (entryIndex == entries.length - 1 ||
             entries[entryIndex + 1].step?.kind == ChatStepKind.userInput);
     int? latestFinalResponseEntryIndex;
+    var lastUserEntryIndex = -1;
     for (var i = entries.length - 1; i >= 0; i--) {
-      if (isFinalTurnResponse(i)) {
+      if (latestFinalResponseEntryIndex == null && isFinalTurnResponse(i)) {
         latestFinalResponseEntryIndex = i;
+      }
+      if (lastUserEntryIndex == -1 &&
+          entries[i].step?.kind == ChatStepKind.userInput) {
+        lastUserEntryIndex = i;
+      }
+      if (latestFinalResponseEntryIndex != null && lastUserEntryIndex != -1) {
         break;
       }
     }
@@ -992,6 +1023,27 @@ class _ChatPageState extends State<_ChatPageContent> {
                                         cascadeId: ctrl.activeCascadeId,
                                       ),
                                     ),
+                            onSubmitElicitation:
+                                ({required String action, String? contentJson}) =>
+                                    unawaited(
+                                      ctrl.submitElicitation(
+                                        entry.step!.index,
+                                        action: action,
+                                        contentJson: contentJson,
+                                        cascadeId: ctrl.activeCascadeId,
+                                      ),
+                                    ),
+                            showProceedArtifact:
+                                !ctrl.activeIsRunning &&
+                                entry.step!.isArtifact &&
+                                entry.step!.requestFeedback &&
+                                entryIndex > lastUserEntryIndex,
+                            onProceedArtifact: () =>
+                                ctrl.approveArtifactFeedback(
+                                  artifactUri: entry.step!.fileUri ?? '',
+                                  artifactName: entry.step!.text,
+                                  cascadeId: ctrl.activeCascadeId,
+                                ),
                             onRevertHere:
                                 entry.step!.index >= 0 &&
                                     (entry.step!.kind ==
@@ -1311,4 +1363,89 @@ class _ChatPageState extends State<_ChatPageContent> {
       },
     );
   }
+}
+
+/// Soft semantic Material 3 tonal gradient backdrop for the main conversation
+/// canvas. Keeps text contrast intact while giving the empty welcome screen
+/// and active conversation area gentle atmospheric depth.
+class _ChatAmbientBackdropPainter extends CustomPainter {
+  const _ChatAmbientBackdropPainter({
+    required this.brightness,
+    required this.primary,
+    required this.tertiary,
+    required this.isEmptyDraft,
+  });
+
+  final Brightness brightness;
+  final Color primary;
+  final Color tertiary;
+  final bool isEmptyDraft;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final rect = Offset.zero & size;
+    final isDark = brightness == Brightness.dark;
+
+    // 1. Subtle top-to-bottom ambient tonal wash.
+    final topAlpha = isDark
+        ? (isEmptyDraft ? 0.10 : 0.06)
+        : (isEmptyDraft ? 0.07 : 0.04);
+    final bottomAlpha = isDark
+        ? (isEmptyDraft ? 0.07 : 0.04)
+        : (isEmptyDraft ? 0.05 : 0.03);
+    final linearPaint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [
+          primary.withValues(alpha: topAlpha),
+          primary.withValues(alpha: 0.0),
+          tertiary.withValues(alpha: bottomAlpha),
+        ],
+        stops: const [0.0, 0.52, 1.0],
+      ).createShader(rect);
+    canvas.drawRect(rect, linearPaint);
+
+    // 2. Soft upper radial tint anchored near the hero / conversation header.
+    final primaryGlowAlpha = isDark
+        ? (isEmptyDraft ? 0.12 : 0.065)
+        : (isEmptyDraft ? 0.08 : 0.045);
+    final primaryGlowPaint = Paint()
+      ..shader = RadialGradient(
+        center: const Alignment(-0.22, -0.78),
+        radius: 1.05,
+        colors: [
+          primary.withValues(alpha: primaryGlowAlpha),
+          primary.withValues(alpha: primaryGlowAlpha * 0.35),
+          primary.withValues(alpha: 0.0),
+        ],
+        stops: const [0.0, 0.45, 1.0],
+      ).createShader(rect);
+    canvas.drawRect(rect, primaryGlowPaint);
+
+    // 3. Secondary warm/tertiary radial tint near the lower-right composer edge.
+    final tertiaryGlowAlpha = isDark
+        ? (isEmptyDraft ? 0.09 : 0.05)
+        : (isEmptyDraft ? 0.06 : 0.035);
+    final tertiaryGlowPaint = Paint()
+      ..shader = RadialGradient(
+        center: const Alignment(0.72, 0.88),
+        radius: 0.95,
+        colors: [
+          tertiary.withValues(alpha: tertiaryGlowAlpha),
+          tertiary.withValues(alpha: tertiaryGlowAlpha * 0.3),
+          tertiary.withValues(alpha: 0.0),
+        ],
+        stops: const [0.0, 0.45, 1.0],
+      ).createShader(rect);
+    canvas.drawRect(rect, tertiaryGlowPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _ChatAmbientBackdropPainter oldDelegate) =>
+      oldDelegate.brightness != brightness ||
+      oldDelegate.primary != primary ||
+      oldDelegate.tertiary != tertiary ||
+      oldDelegate.isEmptyDraft != isEmptyDraft;
 }

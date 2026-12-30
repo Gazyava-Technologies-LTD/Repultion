@@ -526,6 +526,17 @@ class ChatController {
           ? cached.lastWaitingStepIndex
           : -1;
     }
+    final closedSplit =
+        switching &&
+        !promotingDraft &&
+        _state.splitCascadeId != null &&
+        _state.splitIsSideQuestion;
+    if (switching && !promotingDraft) {
+      _state.conversationSwitchEpoch++;
+      if (closedSplit) {
+        _closeSplitConversation(notify: false);
+      }
+    }
     if (switching) {
       _onActiveConversationChanged?.call(cascadeId);
       _releaseInactiveCaches();
@@ -535,6 +546,7 @@ class ChatController {
     }
     _notify({
       ChangeSlice.mainConversation,
+      if (closedSplit) ChangeSlice.splitConversation,
       if (restoredFromCache && cached.diffs.isNotEmpty) ChangeSlice.workspace,
     }, shellVisible: true);
     _scheduleNextPoll();
@@ -707,7 +719,15 @@ class ChatController {
     _state.activeContextUsage = null;
     _state.activeExecutionStatus = '';
     _state.lastWaitingStepIndex = -1;
+    final closedSplit =
+        switching &&
+        _state.splitCascadeId != null &&
+        _state.splitIsSideQuestion;
     if (switching) {
+      _state.conversationSwitchEpoch++;
+      if (closedSplit) {
+        _closeSplitConversation(notify: false);
+      }
       _onActiveConversationChanged?.call(null);
       _releaseInactiveCaches();
     }
@@ -716,7 +736,10 @@ class ChatController {
       unawaited(_refreshSlashCommands());
     }
     if (!preserveDraft) _clearDraft(null);
-    _notify({ChangeSlice.mainConversation}, shellVisible: true);
+    _notify({
+      ChangeSlice.mainConversation,
+      if (closedSplit) ChangeSlice.splitConversation,
+    }, shellVisible: true);
   }
 
   Future<String?> createNewConversation({String? workspaceUri}) async {
@@ -1114,6 +1137,126 @@ class ChatController {
       stepIndex: stepIndex,
       interactionPayload: askQuestionDecision(responses, cancelled: cancelled),
     );
+  }
+
+  Future<void> submitElicitation(
+    int stepIndex, {
+    required String action,
+    String? contentJson,
+    String? cascadeId,
+  }) async {
+    await _callRespondToInteraction(
+      cascadeId: cascadeId,
+      stepIndex: stepIndex,
+      interactionPayload: elicitationDecision(
+        action: action,
+        contentJson: contentJson,
+      ),
+    );
+  }
+
+  final Map<
+    String,
+    ({int serverContext, String clientMessageId, int stepCountAtSend})
+  >
+  _pendingProceedRequests = {};
+
+  int _stepCountForCascade(String cascadeId) {
+    if (cascadeId == _state.activeCascadeId) {
+      return _state.activeStepsByIndex.length;
+    }
+    if (cascadeId == _state.splitCascadeId) {
+      return _state.splitStepsByIndex.length;
+    }
+    return 0;
+  }
+
+  /// Approves a `RequestFeedback` artifact (e.g. an implementation plan) and
+  /// tells the agent to proceed, matching Antigravity's `Proceed` action.
+  /// Returns `true` when the approval succeeded (or the server already advanced
+  /// the turn after an ambiguous timeout), and preserves `clientMessageId`
+  /// across retries for the same artifact so retried clicks stay idempotent.
+  Future<bool> approveArtifactFeedback({
+    required String artifactUri,
+    String artifactName = '',
+    String? cascadeId,
+  }) async {
+    final id = cascadeId ?? _state.activeCascadeId;
+    if (id == null || !_session.serverStatus.isRunning) return false;
+    final trimmedUri = artifactUri.trim();
+    final context = _session.serverContext;
+    final pendingKey = '$id|$trimmedUri';
+    final currentStepCount = _stepCountForCascade(id);
+    final existingPending = _pendingProceedRequests[pendingKey];
+    if (existingPending != null && existingPending.serverContext == context) {
+      // If a previous click timed out after the server already accepted it,
+      // the cascade will either be running or have progressed to new steps.
+      if (!_state.stateFor(id).idle ||
+          currentStepCount > existingPending.stepCountAtSend) {
+        _pendingProceedRequests.remove(pendingKey);
+        return true;
+      }
+    }
+    final clientMessageId =
+        (existingPending != null && existingPending.serverContext == context)
+        ? existingPending.clientMessageId
+        : 'proceed_${DateTime.now().microsecondsSinceEpoch}';
+    _pendingProceedRequests[pendingKey] = (
+      serverContext: context,
+      clientMessageId: clientMessageId,
+      stepCountAtSend: currentStepCount,
+    );
+    try {
+      if (trimmedUri.isEmpty) {
+        final label = artifactName.trim().isNotEmpty
+            ? artifactName.trim()
+            : 'the plan';
+        await _rpc('SendUserCascadeMessage', {
+          'cascadeId': id,
+          'clientMessageId': clientMessageId,
+          'items': [
+            {'text': 'Looks good on $label — go ahead and proceed.'},
+          ],
+          'media': const <Map<String, dynamic>>[],
+        });
+      } else {
+        await _rpc('SendUserCascadeMessage', {
+          'cascadeId': id,
+          'clientMessageId': clientMessageId,
+          'items': const <Map<String, dynamic>>[],
+          'media': const <Map<String, dynamic>>[],
+          'artifactComments': [
+            {
+              'artifactUri': trimmedUri,
+              'scope': {'fullFile': <String, dynamic>{}},
+              'approvalStatus': 'ARTIFACT_APPROVAL_STATUS_APPROVED',
+              'comment': '',
+            },
+          ],
+        });
+      }
+      _pendingProceedRequests.remove(pendingKey);
+      if (_session.disposed || context != _session.serverContext) return false;
+      _notify({
+        ..._state.conversationSlicesFor(id),
+        ChangeSlice.sidebar,
+      });
+      _scheduleNextPoll();
+      return true;
+    } catch (e) {
+      if (_session.disposed || context != _session.serverContext) {
+        _pendingProceedRequests.remove(pendingKey);
+        return false;
+      }
+      if (e is TimeoutException) {
+        // Trigger an immediate sync so the UI observes whether the server
+        // accepted the message despite the lost RPC reply.
+        _scheduleNextPoll();
+      }
+      _session.lastError = e.toString();
+      _notify({});
+      return false;
+    }
   }
 
   Future<void> cancelActiveCascade() async {

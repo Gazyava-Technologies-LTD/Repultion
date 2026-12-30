@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:agy_client/core/agy_controller.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/chat/attachments.dart';
 import 'package:agy_client/ui/pages/chat/candidates.dart';
@@ -589,7 +590,7 @@ void main() {
       await tester.pump();
 
       expect(find.byKey(const ValueKey('btn_queue')), findsOneWidget);
-      expect(find.byIcon(Icons.schedule_send_rounded), findsOneWidget);
+      expect(find.byIcon(Symbols.schedule_send_rounded), findsOneWidget);
       expect(
         find.byTooltip(RegExp(r'blocked by failed message', caseSensitive: false)),
         findsOneWidget,

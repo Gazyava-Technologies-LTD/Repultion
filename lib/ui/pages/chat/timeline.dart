@@ -21,8 +21,8 @@ class TimelineEmptyState extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (loading) ...[
-              AgyLoadingIndicator(size: 24, color: scheme.primary),
-              const SizedBox(height: 12),
+              AgyLoadingIndicator(size: 38, color: scheme.primary),
+              const SizedBox(height: 16),
             ],
             Text(
               message ??
@@ -61,7 +61,7 @@ class ScrollToLatestButton extends StatelessWidget {
             minimumSize: const Size(36, 36),
             maximumSize: const Size(36, 36),
           ),
-          child: const Icon(Icons.arrow_downward_rounded, size: 18),
+          child: const Icon(Symbols.arrow_downward_rounded, size: 18),
         ),
       ),
     );

@@ -165,7 +165,7 @@ class InspectorTerminalTab extends StatelessWidget {
       children: [
         FilledButton.tonalIcon(
           onPressed: ctrl.serverStatus.isRunning ? ctrl.createTerminal : null,
-          icon: const Icon(Icons.add_rounded, size: 16),
+          icon: const Icon(Symbols.add_rounded, size: 16),
           label: Text(context.tr('New')),
           style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
         ),
@@ -224,7 +224,7 @@ class InspectorTerminalTab extends StatelessWidget {
               }
             }),
             icon: Icon(
-              Icons.vertical_split_outlined,
+              Symbols.vertical_split_rounded,
               size: 17,
               color: state.splitTerminalMode ? scheme.primary : null,
             ),
@@ -235,7 +235,7 @@ class InspectorTerminalTab extends StatelessWidget {
             tooltip: context.tr('Find in terminal'),
             visualDensity: VisualDensity.compact,
             onPressed: () => state.terminalSearchRequests.value++,
-            icon: const Icon(Icons.search_rounded, size: 18),
+            icon: const Icon(Symbols.search_rounded, size: 18),
           ),
           IconButton(
             key: const ValueKey('terminal_clear_button'),
@@ -244,7 +244,7 @@ class InspectorTerminalTab extends StatelessWidget {
             onPressed: active.output.isEmpty
                 ? null
                 : () => ctrl.clearTerminalOutput(active.terminalId),
-            icon: const Icon(Icons.clear_all_rounded, size: 18),
+            icon: const Icon(Symbols.clear_all_rounded, size: 18),
           ),
           IconButton(
             tooltip: context.tr('Send Ctrl+C'),
@@ -252,7 +252,7 @@ class InspectorTerminalTab extends StatelessWidget {
             onPressed: canSend(active.terminalId)
                 ? () => send(active.terminalId, '\x03')
                 : null,
-            icon: const Icon(Icons.stop_circle_outlined, size: 18),
+            icon: const Icon(Symbols.stop_circle_rounded, size: 18),
           ),
         ],
       ],
@@ -345,7 +345,7 @@ class _TerminalCommandFieldState extends State<_TerminalCommandField> {
               tooltip: context.tr('Run command'),
               visualDensity: VisualDensity.compact,
               onPressed: enabled ? _send : null,
-              icon: const Icon(Icons.arrow_upward_rounded, size: 18),
+              icon: const Icon(Symbols.arrow_upward_rounded, size: 18),
             ),
           ],
         ),

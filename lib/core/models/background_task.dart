@@ -133,9 +133,13 @@ class BackgroundTaskItem {
               : const <String, dynamic>{});
     final id = (raw['id'] ?? raw['taskId'] ?? '').toString().trim();
     final label = (renderInfo['label'] ?? raw['label'] ?? id).toString().trim();
-    final header = (taskView['header'] ?? taskView['command'] ?? '')
-        .toString()
-        .trim();
+    final header =
+        (taskView['commandLine'] ??
+                taskView['command'] ??
+                taskView['header'] ??
+                '')
+            .toString()
+            .trim();
     final logUri = (taskView['logUri'] ?? taskView['log_uri'] ?? '')
         .toString()
         .trim();
@@ -206,9 +210,18 @@ class BackgroundTaskItem {
         st.contains('ERROR') ||
         st.contains('FAIL') ||
         (exitCode != null && exitCode != 0);
-    final command = step.subtitle.trim().isNotEmpty
-        ? step.subtitle.trim()
-        : (step.text.trim().isNotEmpty ? step.text.trim() : label);
+    final rawCommand =
+        (rc['commandLine'] ??
+                rc['proposedCommandLine'] ??
+                rc['command'] ??
+                '')
+            .toString()
+            .trim();
+    final command = rawCommand.isNotEmpty
+        ? rawCommand
+        : (step.text.trim().isNotEmpty
+              ? step.text.trim()
+              : (step.subtitle.trim().isNotEmpty ? step.subtitle.trim() : label));
     final toolName =
         (raw['toolName'] ?? raw['tool_name'] ?? step.rawType).toString();
     return BackgroundTaskItem(

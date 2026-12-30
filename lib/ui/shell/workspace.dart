@@ -36,7 +36,7 @@ class MainWorkspace extends StatelessWidget {
     return RepaintBoundary(
       child: Material(
         color: scheme.surface,
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
         clipBehavior: Clip.hardEdge,
         child: Stack(
           fit: StackFit.expand,
