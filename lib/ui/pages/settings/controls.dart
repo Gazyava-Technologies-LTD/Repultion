@@ -14,6 +14,7 @@ enum SettingsPageId {
   project,
   conversations,
   usage,
+  about,
   account,
 }
 

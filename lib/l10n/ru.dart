@@ -2158,4 +2158,11 @@ const russian = <String, String>{
   'Total by {0}': 'Всего за день к {0}',
   'Full week': 'Вся неделя',
   'To same weekday': 'К этому дню недели',
+
+  // About settings
+  'About': 'О приложении',
+  'Repultion desktop client for Antigravity.':
+      'Десктопный клиент Repultion для Antigravity.',
+  'This project wouldn\'t be possible without these people':
+      'Этот проект не был бы возможен без этих людей',
 };

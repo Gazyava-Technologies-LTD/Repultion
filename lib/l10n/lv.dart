@@ -1849,4 +1849,11 @@ const latvian = <String, String>{
   'Total by {0}': 'Kopā līdz {0}',
   'Full week': 'Visa nedēļa',
   'To same weekday': 'Līdz šai nedēļas dienai',
+
+  // About settings
+  'About': 'Par lietotni',
+  'Repultion desktop client for Antigravity.':
+      'Repultion darbvirsmas klients Antigravity.',
+  'This project wouldn\'t be possible without these people':
+      'Šis projekts nebūtu iespējams bez šiem cilvēkiem',
 };

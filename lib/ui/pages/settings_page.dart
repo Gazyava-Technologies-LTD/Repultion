@@ -19,6 +19,7 @@ import 'settings/appearance.dart';
 import 'settings/conversations.dart';
 import 'settings/memrova.dart';
 import 'settings/usage.dart';
+import 'settings/about.dart';
 import 'settings/account.dart';
 
 export 'settings/diagnostics.dart' show redactSupportLogLine, formatSupportDiagnostics, exportSupportDiagnostics;
@@ -181,6 +182,7 @@ class _SettingsPageState extends State<SettingsPage> {
         _expandedBreakdowns,
       ),
       SettingsPageId.usage => QuotaUsageSettings(ctrl),
+      SettingsPageId.about => AboutSettings(ctrl),
       SettingsPageId.account => AccountSettings(ctrl, authCodeCtrl),
     };
   }

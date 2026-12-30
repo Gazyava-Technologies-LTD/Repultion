@@ -142,6 +142,11 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
       'расход лимиты лимит квота квоты статистика сжигание часы дни недели аккумулятор '
       'usage quota limits burn statistics hours days weeks battery',
     );
+    final showAboutInNav = matches(
+      'par lietotni autori veidotāji versija '
+      'о приложении о программе авторы разработчики контрибьюторы версия спасибо '
+      'about contributors authors credits version github repultion kuroleesov cybertveu staaoposten',
+    );
     final showAccountInSearch =
         q.isNotEmpty &&
         matches(
@@ -166,6 +171,7 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
                   filteredProjects.isEmpty &&
                   !showNotInProject &&
                   !showUsageInNav &&
+                  !showAboutInNav &&
                   !showAccountInSearch)
                 Padding(
                   padding: const EdgeInsets.all(12),
@@ -222,7 +228,7 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
                         setState(() => _showAllProjects = !_showAllProjects),
                   ),
               ],
-              if (showNotInProject || showUsageInNav) ...[
+              if (showNotInProject || showUsageInNav || showAboutInNav) ...[
                 if (filteredNav.isNotEmpty ||
                     showAccountInSearch ||
                     filteredProjects.isNotEmpty)
@@ -243,6 +249,14 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
                     label: context.tr('Usage'),
                     selected: widget.activePage == SettingsPageId.usage,
                     onTap: () => widget.onSelect(SettingsPageId.usage),
+                  ),
+                if (showAboutInNav)
+                  _leftNavItem(
+                    context,
+                    icon: Symbols.info_rounded,
+                    label: context.tr('About'),
+                    selected: widget.activePage == SettingsPageId.about,
+                    onTap: () => widget.onSelect(SettingsPageId.about),
                   ),
               ],
             ],
