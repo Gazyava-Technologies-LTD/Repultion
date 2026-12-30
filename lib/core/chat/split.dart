@@ -67,7 +67,6 @@ class SplitChatController {
         : null;
     final restoredFromCache =
         hydratedSteps != null && hydratedSteps.isNotEmpty;
-    _state.optimisticSplitStep = null;
     _state.splitCascadeId = cascadeId;
     _state.splitIsSideQuestion = isSideQuestion;
     _state.splitStepsByIndex.clear();
@@ -75,7 +74,7 @@ class SplitChatController {
       _state.splitStepsByIndex.addAll(hydratedSteps);
       _state.observeStepsModel(cascadeId, _state.splitStepsByIndex.values);
     }
-    _state.invalidateSteps(split: true);
+    _queue.restoreOptimisticStep(cascadeId, split: true);
     if (switching) _releaseInactiveCaches();
     _notify({ChangeSlice.splitConversation}, shellVisible: true);
 

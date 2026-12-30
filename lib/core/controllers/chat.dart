@@ -506,7 +506,7 @@ class ChatController {
         _state.observeStepsModel(cascadeId, _state.activeStepsByIndex.values);
       }
       _state.invalidateSteps(split: false);
-      _state.optimisticUserStep = null;
+      _queue.restoreOptimisticStep(cascadeId, split: false);
       _state.stepTokenUsage.clear();
       _state.genCallUsage.clear();
       if (restoredFromCache) {

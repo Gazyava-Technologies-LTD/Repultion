@@ -1176,7 +1176,7 @@ class TrajectoryController {
           _cancelCloudIdleRetry();
         }
       }
-      if (state != null || newUserStep || userStepUpdated) {
+      if (state != null || newUserStep || userStepUpdated || bgTasksUpd != null) {
         final observedTurns = _queue.observedPendingTurns(
           activeId,
           _state.activeStepsByIndex.values,
@@ -1184,9 +1184,17 @@ class TrajectoryController {
         final upperStatus = state?.status.toUpperCase() ?? '';
         final isRunningOrWaiting =
             upperStatus.contains('RUNNING') || upperStatus.contains('WAITING');
+        final hasRunningTasksNow =
+            _state.activeRunningBackgroundTasks.isNotEmpty ||
+            _state.activeBackgroundTaskCount > 0;
+        final isIdleNow =
+            !hasRunningTasksNow &&
+            (state != null
+                ? state.idle
+                : (bgTasksUpd != null && _state.stateFor(activeId).idle));
         _queue.updateQueueReadiness(
           activeId,
-          ready: state?.idle == true,
+          ready: isIdleNow,
           observedTurns: observedTurns,
           runningBeforeEpoch:
               isRunningOrWaiting &&

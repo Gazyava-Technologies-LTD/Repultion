@@ -1693,6 +1693,9 @@ class ChatComposerState extends State<ChatComposer> {
                       listenable: ctrl.voiceChanges,
                       builder: (context, _) => ComposerSendButton(
                         generating: ctrl.activeGenerating,
+                        hasBackgroundWork:
+                            ctrl.activeBackgroundTaskCount > 0 ||
+                            ctrl.activeHasRunningSubagents,
                         hasContent: _hasInput || _attachments.isNotEmpty,
                         sendImmediately:
                             ctrl.settings.queuedMessageDelivery == 'immediate',

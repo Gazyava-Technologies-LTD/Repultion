@@ -1310,29 +1310,82 @@ class _ChatPageState extends State<_ChatPageContent> {
     AgyController ctrl, {
     required int runningTaskCount,
   }) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final label = context.tr(
       runningTaskCount == 1 ? '{0} task running' : '{0} tasks running',
       [runningTaskCount],
     );
-    return InkWell(
-      key: const ValueKey('inline_running_tasks_link'),
-      borderRadius: BorderRadius.circular(6),
-      onTap: () {
-        final taskId = ctrl.activeRunningBackgroundTasks.firstOrNull?.id;
-        final openTask = _page.onOpenBackgroundTask;
-        if (openTask != null) {
-          openTask(taskId);
-        } else {
-          _page.onOpenInspectorTab(InspectorTab.backgroundTasks);
-        }
-      },
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
-        child: Text(
-          label,
-          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-            color: scheme.onSurfaceVariant,
+    final firstTask = ctrl.activeRunningBackgroundTasks.firstOrNull;
+    final taskPreview = firstTask?.displayTitle.trim() ?? '';
+    final showPreview = taskPreview.isNotEmpty && taskPreview != label;
+
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: Material(
+        color: scheme.secondaryContainer.withValues(alpha: 0.50),
+        shape: StadiumBorder(
+          side: BorderSide(color: scheme.primary.withValues(alpha: 0.28)),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: const ValueKey('inline_running_tasks_link'),
+          onTap: () {
+            final taskId = firstTask?.id;
+            final openTask = _page.onOpenBackgroundTask;
+            if (openTask != null) {
+              openTask(taskId);
+            } else {
+              _page.onOpenInspectorTab(InspectorTab.backgroundTasks);
+            }
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AgyFourDotSpinner(
+                  key: const ValueKey('inline_running_tasks_spinner'),
+                  size: 14,
+                  color: scheme.primary,
+                ),
+                const SizedBox(width: 7),
+                Text(
+                  label,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: scheme.onSecondaryContainer,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (showPreview) ...[
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    child: Text(
+                      '·',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  Flexible(
+                    child: Text(
+                      taskPreview,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 4),
+                Icon(
+                  Symbols.chevron_right_rounded,
+                  size: 15,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ],
+            ),
           ),
         ),
       ),
