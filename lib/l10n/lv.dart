@@ -1856,4 +1856,5 @@ const latvian = <String, String>{
       'Repultion darbvirsmas klients Antigravity.',
   'This project wouldn\'t be possible without these people':
       'Šis projekts nebūtu iespējams bez šiem cilvēkiem',
+  'Organization': 'Organizācija',
 };

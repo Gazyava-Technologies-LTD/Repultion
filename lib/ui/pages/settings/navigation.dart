@@ -143,9 +143,9 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
       'usage quota limits burn statistics hours days weeks battery',
     );
     final showAboutInNav = matches(
-      'par lietotni autori veidotāji versija '
-      'о приложении о программе авторы разработчики контрибьюторы версия спасибо '
-      'about contributors authors credits version github repultion kuroleesov cybertveu staaoposten',
+      'par lietotni autori veidotāji versija organizācija '
+      'о приложении о программе авторы разработчики контрибьюторы версия спасибо организация '
+      'about contributors authors credits version github repultion organization gazyava kuroleesov cybertveu staaoposten',
     );
     final showAccountInSearch =
         q.isNotEmpty &&

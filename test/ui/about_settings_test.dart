@@ -19,9 +19,18 @@ class _StubContributorsService extends GitHubContributorsService {
   List<RepultionContributor> get currentSnapshot => _list;
 
   @override
+  RepultionContributor get currentOrganizationSnapshot =>
+      kRepultionOrganization;
+
+  @override
   Future<List<RepultionContributor>> fetchCoreContributors({
     bool forceRefresh = false,
   }) async => _list;
+
+  @override
+  Future<RepultionContributor> fetchOrganization({
+    bool forceRefresh = false,
+  }) async => kRepultionOrganization;
 }
 
 void main() {
@@ -87,6 +96,20 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('about_contributor_168861277')));
       await tester.pump();
       expect(opened, contains(Uri.parse('https://github.com/Cybertveu')));
+
+      // Organization card appears below contributors and opens its GitHub page.
+      final orgTile = find.byKey(const ValueKey('about_organization_369405578'));
+      expect(find.text('Организация'), findsOneWidget);
+      expect(find.text('Gazyava Technologies LTD.'), findsOneWidget);
+      expect(find.text('@Gazyava-Technologies-LTD'), findsOneWidget);
+      await Scrollable.ensureVisible(tester.element(orgTile), alignment: 0.5);
+      await tester.pumpAndSettle();
+      await tester.tap(orgTile);
+      await tester.pump();
+      expect(
+        opened,
+        contains(Uri.parse('https://github.com/Gazyava-Technologies-LTD')),
+      );
     },
   );
 

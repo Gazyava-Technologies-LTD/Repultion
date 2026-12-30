@@ -158,5 +158,32 @@ void main() {
         'staaoposten',
       ]);
     });
+
+    test('resolves organization profile by permanent numeric ID', () async {
+      final service = GitHubContributorsService(
+        httpClientFactory: () => _FakeHttpClient((uri) {
+          if (uri.path == '/user/369405578') {
+            return _FakeHttpResponse(
+              HttpStatus.ok,
+              jsonEncode({
+                'id': 369405578,
+                'login': 'Gazyava-Technologies-LTD',
+                'name': 'Gazyava Technologies LTD.',
+                'html_url': 'https://github.com/Gazyava-Technologies-LTD',
+                'avatar_url':
+                    'https://avatars.githubusercontent.com/u/369405578?v=4',
+              }),
+            );
+          }
+          return _FakeHttpResponse(HttpStatus.notFound, '{}');
+        }),
+      );
+
+      final org = await service.fetchOrganization();
+      expect(org.id, 369405578);
+      expect(org.displayName, 'Gazyava Technologies LTD.');
+      expect(org.login, 'Gazyava-Technologies-LTD');
+      expect(org.profileUrl, 'https://github.com/Gazyava-Technologies-LTD');
+    });
   });
 }

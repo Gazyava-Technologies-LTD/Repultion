@@ -28,6 +28,7 @@ class AboutSettings extends StatefulWidget {
 
 class _AboutSettingsState extends State<AboutSettings> {
   late List<RepultionContributor> _contributors;
+  late RepultionContributor _organization;
 
   GitHubContributorsService get _service =>
       widget.contributorsService ?? GitHubContributorsService.instance;
@@ -36,13 +37,20 @@ class _AboutSettingsState extends State<AboutSettings> {
   void initState() {
     super.initState();
     _contributors = _service.currentSnapshot;
-    unawaited(_loadContributors());
+    _organization = _service.currentOrganizationSnapshot;
+    unawaited(_loadProfiles());
   }
 
-  Future<void> _loadContributors() async {
-    final fresh = await _service.fetchCoreContributors();
+  Future<void> _loadProfiles() async {
+    final results = await Future.wait<Object>([
+      _service.fetchCoreContributors(),
+      _service.fetchOrganization(),
+    ]);
     if (!mounted) return;
-    setState(() => _contributors = fresh);
+    setState(() {
+      _contributors = results[0] as List<RepultionContributor>;
+      _organization = results[1] as RepultionContributor;
+    });
   }
 
   Future<void> _openUrl(String rawUrl) async {
@@ -153,11 +161,26 @@ class _AboutSettingsState extends State<AboutSettings> {
           children: [
             for (var i = 0; i < _contributors.length; i++)
               _ContributorTile(
+                tileKey: ValueKey('about_contributor_${_contributors[i].id}'),
                 contributor: _contributors[i],
                 accent: ExpressiveAccent
                     .values[i % ExpressiveAccent.values.length],
                 onTap: () => unawaited(_openUrl(_contributors[i].profileUrl)),
               ),
+          ],
+        ),
+
+        ExpressiveSectionHeader(context.tr('Organization')),
+
+        // Organization card in the same KeqDroid style
+        ExpressiveGroup(
+          children: [
+            _ContributorTile(
+              tileKey: ValueKey('about_organization_${_organization.id}'),
+              contributor: _organization,
+              accent: ExpressiveAccent.primary,
+              onTap: () => unawaited(_openUrl(_organization.profileUrl)),
+            ),
           ],
         ),
       ],
@@ -167,11 +190,13 @@ class _AboutSettingsState extends State<AboutSettings> {
 
 class _ContributorTile extends StatelessWidget {
   const _ContributorTile({
+    required this.tileKey,
     required this.contributor,
     required this.accent,
     required this.onTap,
   });
 
+  final Key tileKey;
   final RepultionContributor contributor;
   final ExpressiveAccent accent;
   final VoidCallback onTap;
@@ -184,7 +209,7 @@ class _ContributorTile extends StatelessWidget {
     const avatarSize = 52.0;
 
     return ExpressiveGroupTile(
-      key: ValueKey('about_contributor_${contributor.id}'),
+      key: tileKey,
       padding: const EdgeInsets.all(16),
       onTap: onTap,
       child: Row(

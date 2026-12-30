@@ -68,6 +68,13 @@ const List<RepultionContributor> kRepultionCoreContributors = [
   ),
 ];
 
+/// GitHub organization behind Repultion pinned by its permanent numeric ID.
+const RepultionContributor kRepultionOrganization = RepultionContributor(
+  id: 369405578,
+  login: 'Gazyava-Technologies-LTD',
+  displayName: 'Gazyava Technologies LTD.',
+);
+
 const String kRepultionRepoUrl =
     'https://github.com/Gazyava-Technologies-LTD/Repultion';
 
@@ -94,14 +101,63 @@ class GitHubContributorsService {
   DateTime? _cachedAt;
   Future<List<RepultionContributor>>? _inflight;
 
+  RepultionContributor? _cachedOrg;
+  DateTime? _cachedOrgAt;
+  Future<RepultionContributor>? _inflightOrg;
+
   List<RepultionContributor> get currentSnapshot =>
       List.unmodifiable(_cached ?? kRepultionCoreContributors);
+
+  RepultionContributor get currentOrganizationSnapshot =>
+      _cachedOrg ?? kRepultionOrganization;
 
   @visibleForTesting
   void clearCache() {
     _cached = null;
     _cachedAt = null;
     _inflight = null;
+    _cachedOrg = null;
+    _cachedOrgAt = null;
+    _inflightOrg = null;
+  }
+
+  Future<RepultionContributor> fetchOrganization({
+    bool forceRefresh = false,
+  }) {
+    final now = _now();
+    if (!forceRefresh &&
+        _cachedOrg != null &&
+        _cachedOrgAt != null &&
+        now.difference(_cachedOrgAt!) < cacheTtl) {
+      return Future.value(_cachedOrg!);
+    }
+    if (!forceRefresh && _inflightOrg != null) {
+      return _inflightOrg!;
+    }
+    final future = _refreshOrganization();
+    _inflightOrg = future;
+    return future.whenComplete(() {
+      if (identical(_inflightOrg, future)) {
+        _inflightOrg = null;
+      }
+    });
+  }
+
+  Future<RepultionContributor> _refreshOrganization() async {
+    final baseline = _cachedOrg ?? kRepultionOrganization;
+    final client = _httpClientFactory();
+    client.connectionTimeout = requestTimeout;
+    try {
+      final updated = await _fetchOne(client, baseline);
+      if (updated != null) {
+        _cachedOrg = updated;
+        _cachedOrgAt = _now();
+        return updated;
+      }
+      return baseline;
+    } finally {
+      client.close(force: true);
+    }
   }
 
   Future<List<RepultionContributor>> fetchCoreContributors({

@@ -2165,4 +2165,5 @@ const russian = <String, String>{
       'Десктопный клиент Repultion для Antigravity.',
   'This project wouldn\'t be possible without these people':
       'Этот проект не был бы возможен без этих людей',
+  'Organization': 'Организация',
 };
