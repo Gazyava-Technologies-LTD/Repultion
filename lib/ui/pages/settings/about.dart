@@ -81,10 +81,24 @@ class _AboutSettingsState extends State<AboutSettings> {
               onTap: () => unawaited(_openUrl(kRepultionRepoUrl)),
               child: Row(
                 children: [
-                  const ExpressiveIconBadge(
-                    icon: Symbols.bolt_rounded,
-                    size: 52,
-                    iconSize: 26,
+                  Container(
+                    width: 52,
+                    height: 52,
+                    padding: const EdgeInsets.all(7),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(15),
+                    ),
+                    child: Image.asset(
+                      'assets/icons/repultion.png',
+                      fit: BoxFit.contain,
+                      filterQuality: FilterQuality.medium,
+                      errorBuilder: (_, _, _) => Icon(
+                        Symbols.bolt_rounded,
+                        size: 26,
+                        color: scheme.primary,
+                      ),
+                    ),
                   ),
                   const SizedBox(width: ExpressiveSpacing.large),
                   Expanded(
