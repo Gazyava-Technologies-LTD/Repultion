@@ -19,6 +19,7 @@ import '../pages/chat/voice_controls.dart';
 import 'chat_composer_shortcuts.dart';
 import 'chat_step_card.dart';
 import 'chat_timeline_view.dart';
+import 'image_lightbox.dart';
 import 'model_picker_popover.dart';
 import 'plugin_chat_widgets.dart';
 import 'work_steps_group.dart';
@@ -1344,53 +1345,7 @@ class _SplitComposerState extends State<_SplitComposer> {
   ) async {
     final bytes = decodeAttachmentBase64Cached(att);
     if (bytes == null || !context.mounted) return;
-    await showDialog<void>(
-      context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.82),
-      animationStyle: MediaQuery.disableAnimationsOf(context)
-          ? AnimationStyle.noAnimation
-          : null,
-      builder: (dialogCtx) {
-        final scheme = Theme.of(dialogCtx).colorScheme;
-        return Dialog(
-          backgroundColor: scheme.surfaceContainerLow,
-          insetPadding: const EdgeInsets.all(24),
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 10, 8, 6),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        att.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(dialogCtx).textTheme.titleSmall,
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: dialogCtx.tr('Close'),
-                      onPressed: () => Navigator.of(dialogCtx).pop(),
-                      icon: const Icon(Symbols.close_rounded, size: 18),
-                    ),
-                  ],
-                ),
-              ),
-              Flexible(
-                child: InteractiveViewer(
-                  minScale: 0.5,
-                  maxScale: 4,
-                  child: Image.memory(bytes, fit: BoxFit.contain),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
+    await showImageLightboxDialog(context, title: att.name, bytes: bytes);
   }
 
   void _onInputChanged() {

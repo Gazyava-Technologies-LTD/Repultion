@@ -16,6 +16,7 @@ import '../pages/chat/voice_controls.dart' show VoiceModeIcon;
 import '../theme.dart' show kCodeFontFamily;
 import 'agy_animated_size.dart';
 import 'file_icon.dart';
+import 'image_lightbox.dart';
 import 'markdown_view.dart';
 import 'plugin_chat_widgets.dart';
 import 'work_steps_group.dart' show VirtualizedStepCodeBox;
@@ -910,96 +911,11 @@ class _ChatStepCardState extends State<ChatStepCard> {
         : null;
     if (bytes == null && file == null) return;
     if (!context.mounted) return;
-    await showDialog<void>(
-      context: context,
-      animationStyle: MediaQuery.disableAnimationsOf(context)
-          ? AnimationStyle.noAnimation
-          : null,
-      barrierColor: Colors.black.withValues(alpha: 0.82),
-      builder: (dialogCtx) {
-        final scheme = Theme.of(dialogCtx).colorScheme;
-        final cacheWidth = boundedImageCachePxForDpr(
-          2560,
-          MediaQuery.devicePixelRatioOf(dialogCtx),
-          maxPx: 4096,
-        );
-        return Dialog(
-          backgroundColor: Colors.transparent,
-          insetPadding: const EdgeInsets.all(24),
-          child: Material(
-            color: scheme.surfaceContainerLow,
-            borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-            clipBehavior: Clip.antiAlias,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 1080, maxHeight: 780),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 10, 10, 8),
-                    child: Row(
-                      children: [
-                        Icon(Symbols.image_rounded, size: 16, color: scheme.primary),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            att.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(dialogCtx).textTheme.labelLarge?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: dialogCtx.tr('Close'),
-                          visualDensity: VisualDensity.compact,
-                          onPressed: () => Navigator.of(dialogCtx).pop(),
-                          icon: const Icon(Symbols.close_rounded, size: 18),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Flexible(
-                    child: Container(
-                      color: scheme.surfaceContainerLowest,
-                      padding: const EdgeInsets.all(12),
-                      child: InteractiveViewer(
-                        minScale: 0.5,
-                        maxScale: 6.0,
-                        child: Center(
-                          child: bytes != null
-                              ? Image.memory(
-                                  bytes,
-                                  fit: BoxFit.contain,
-                                  filterQuality: FilterQuality.medium,
-                                  cacheWidth: cacheWidth,
-                                  errorBuilder: (_, _, _) => const Icon(
-                                    Symbols.broken_image_rounded,
-                                    size: 32,
-                                  ),
-                                )
-                              : Image.file(
-                                  file!,
-                                  fit: BoxFit.contain,
-                                  filterQuality: FilterQuality.medium,
-                                  cacheWidth: cacheWidth,
-                                  errorBuilder: (_, _, _) => const Icon(
-                                    Symbols.broken_image_rounded,
-                                    size: 32,
-                                  ),
-                                ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
+    await showImageLightboxDialog(
+      context,
+      title: att.name,
+      bytes: bytes,
+      file: file,
     );
   }
 

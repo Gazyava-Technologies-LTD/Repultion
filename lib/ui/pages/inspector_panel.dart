@@ -752,12 +752,13 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
                           builder: (context, _) => _headerTabPill(
                             context,
                             icon: Symbols.folder_rounded,
-                            filePath: ctrl.openedFileUri,
-                            label: ctrl.openedFileUri != null
-                                ? p.basename(fileUriToPath(ctrl.openedFileUri!))
-                                : context.tr('Files'),
+                            label: context.tr('Files'),
                             selected: widget.activeTab == InspectorTab.files,
-                            tooltip: ctrl.openedFileUri == null ? null : context.tr('Ctrl+Shift+Tab moves focus out of the editor'),
+                            tooltip: ctrl.openedFileUri == null
+                                ? null
+                                : context.tr(
+                                    'Ctrl+Shift+Tab moves focus out of the editor',
+                                  ),
                             onTap: () =>
                                 widget.onTabChanged(InspectorTab.files),
                           ),

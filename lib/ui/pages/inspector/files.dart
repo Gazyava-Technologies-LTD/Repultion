@@ -646,7 +646,7 @@ class InspectorFilesTab extends StatelessWidget {
           final mainArea = Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (state.openFileTabs.isNotEmpty) _fileTabs(context),
+              if (state.openFileTabs.length > 1) _fileTabs(context),
               Expanded(
                 child: hasOpenedFile
                     ? _editorPaneBody(
@@ -684,7 +684,7 @@ class InspectorFilesTab extends StatelessWidget {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (state.openFileTabs.isNotEmpty) _fileTabs(context),
+                if (state.openFileTabs.length > 1) _fileTabs(context),
                 Expanded(child: sidebar),
               ],
             );
@@ -1396,9 +1396,23 @@ class InspectorFilesTab extends StatelessWidget {
         ctrl.isFileDirty(uri)) {
       return;
     }
-    state.updatePanel(() => state.openFileTabs.remove(uri));
-    if (ctrl.openedFileUri == uri && state.openFileTabs.isNotEmpty) {
-      await ctrl.openFile(state.openFileTabs.last);
+    state.updatePanel(() {
+      state.openFileTabs.remove(uri);
+      if (state.splitFileUri == uri) {
+        state.splitFileUri = null;
+        state.splitFileContent = '';
+      }
+    });
+    if (ctrl.openedFileUri == uri) {
+      if (state.openFileTabs.isNotEmpty) {
+        await ctrl.openFile(state.openFileTabs.last);
+      } else {
+        state.updatePanel(() {
+          state.editMode = false;
+          state.fileFindOpen = false;
+        });
+        ctrl.closeOpenedFile();
+      }
     }
   }
 
@@ -1499,24 +1513,72 @@ class InspectorFilesTab extends StatelessWidget {
     bool isWideLayout = true,
   }) {
     final theme = Theme.of(context);
-    final filePath = fileUriToPath(ctrl.openedFileUri!);
-    final fileName = Tooltip(
-      message: filePath,
-      excludeFromSemantics: true,
-      child: Text(
-        p.basename(filePath),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: theme.textTheme.labelMedium?.copyWith(
-          color: theme.colorScheme.onSurface,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
+    final scheme = theme.colorScheme;
+    final openedUri = ctrl.openedFileUri!;
+    final filePath = fileUriToPath(openedUri);
+    final baseName = p.basename(filePath);
+    final hasTabStrip = state.openFileTabs.length > 1;
+    final parentDir = state.relativeDirFor(openedUri, ctrl);
+
+    final Widget titleLabel;
+    if (hasTabStrip) {
+      // Active filename + close button already live in _fileTabs above; avoid
+      // repeating the basename in the toolbar.
+      titleLabel = parentDir.isEmpty
+          ? const SizedBox.shrink()
+          : Tooltip(
+              message: filePath,
+              excludeFromSemantics: true,
+              child: Text(
+                parentDir,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            );
+    } else {
+      titleLabel = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AgyFileIcon(filePath, size: 15),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Tooltip(
+              message: filePath,
+              excludeFromSemantics: true,
+              child: Text(
+                ctrl.openedFileDirty ? '$baseName •' : baseName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: scheme.onSurface,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: context.tr('Close {0}', [baseName]),
+            style: IconButton.styleFrom(
+              minimumSize: const Size.square(26),
+              padding: EdgeInsets.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            constraints: const BoxConstraints.tightFor(width: 26, height: 26),
+            iconSize: 15,
+            color: scheme.onSurfaceVariant,
+            onPressed: () => _closeFileTab(context, openedUri),
+            icon: const Icon(Symbols.close_rounded),
+          ),
+        ],
+      );
+    }
     final title = ctrl.openedFileDirty
         ? Row(
             children: [
-              Expanded(child: fileName),
+              Expanded(child: titleLabel),
               IconButton(
                 tooltip: context.tr('Revert file'),
                 constraints: const BoxConstraints.tightFor(
@@ -1528,15 +1590,12 @@ class InspectorFilesTab extends StatelessWidget {
                 iconSize: 16,
                 onPressed: ctrl.savingOpenedFile
                     ? null
-                    : () => _confirmDiscardEditorChanges(
-                        context,
-                        ctrl.openedFileUri!,
-                      ),
+                    : () => _confirmDiscardEditorChanges(context, openedUri),
                 icon: const Icon(Symbols.undo_rounded),
               ),
             ],
           )
-        : fileName;
+        : titleLabel;
     final actions = _editorActions(
       context,
       showSidebarToggle: showSidebarToggle,
@@ -1553,7 +1612,7 @@ class InspectorFilesTab extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          if (constraints.maxWidth < 320 ||
+          if (constraints.maxWidth < 360 ||
               MediaQuery.textScalerOf(context).scale(14) >= 21) {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1566,7 +1625,7 @@ class InspectorFilesTab extends StatelessWidget {
               Expanded(child: title),
               ConstrainedBox(
                 constraints: BoxConstraints(
-                  maxWidth: constraints.maxWidth - 84,
+                  maxWidth: constraints.maxWidth - 116,
                 ),
                 child: actions,
               ),

@@ -16,6 +16,7 @@ import '../../../core/models.dart';
 import '../../widgets/chat_composer_shortcuts.dart';
 import '../../widgets/composer_popovers.dart';
 import '../../widgets/create_project_dialog.dart';
+import '../../widgets/image_lightbox.dart';
 import '../../widgets/model_picker_popover.dart';
 import '../../widgets/permission_picker_popover.dart';
 import '../../widgets/ssh_host_dialog.dart';
@@ -1815,96 +1816,7 @@ class ChatComposerState extends State<ChatComposer> {
   ) async {
     final bytes = decodeAttachmentBase64Cached(att);
     if (bytes == null || !context.mounted) return;
-    await showDialog<void>(
-      context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.82),
-      animationStyle: MediaQuery.disableAnimationsOf(context)
-          ? AnimationStyle.noAnimation
-          : null,
-      builder: (dialogCtx) {
-        final scheme = Theme.of(dialogCtx).colorScheme;
-        return Dialog(
-          backgroundColor: scheme.surfaceContainerLow,
-          insetPadding: const EdgeInsets.all(24),
-          clipBehavior: Clip.antiAlias,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1080, maxHeight: 780),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 10, 8),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Symbols.image_rounded,
-                        size: 16,
-                        color: scheme.primary,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          att.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(dialogCtx).textTheme.labelLarge
-                              ?.copyWith(fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: dialogCtx.tr('Close'),
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () => Navigator.of(dialogCtx).pop(),
-                        icon: const Icon(Symbols.close_rounded, size: 18),
-                      ),
-                    ],
-                  ),
-                ),
-                Flexible(
-                  child: Container(
-                    color: scheme.surfaceContainerLowest,
-                    padding: const EdgeInsets.all(12),
-                    child: InteractiveViewer(
-                      minScale: 0.5,
-                      maxScale: 6.0,
-                      child: Center(
-                        child: Image.memory(
-                          bytes,
-                          fit: BoxFit.contain,
-                          filterQuality: FilterQuality.medium,
-                          cacheWidth: boundedImageCachePxForDpr(
-                            2560,
-                            MediaQuery.devicePixelRatioOf(dialogCtx),
-                            maxPx: 4096,
-                          ),
-                          errorBuilder: (_, _, _) => Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Symbols.broken_image_rounded,
-                                size: 32,
-                                color: scheme.onSurfaceVariant,
-                              ),
-                              const SizedBox(height: 8),
-                              Text(
-                                dialogCtx.tr('Could not decode image preview'),
-                                style: Theme.of(dialogCtx).textTheme.bodySmall
-                                    ?.copyWith(color: scheme.onSurfaceVariant),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
+    await showImageLightboxDialog(context, title: att.name, bytes: bytes);
   }
 }
 

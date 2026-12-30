@@ -86,6 +86,8 @@ mixin WorkspaceApi {
   Future<void> openFile(String fileUri, {bool recordHistory = true}) =>
       workspaceController.openFile(fileUri, recordHistory: recordHistory);
 
+  void closeOpenedFile() => workspaceController.closeOpenedFile();
+
   void updateOpenedFileContent(String next) =>
       workspaceController.updateOpenedFileContent(next);
 
