@@ -65,27 +65,36 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     final closing = widget.child == null;
     final child = widget.child ?? _closing?.child;
     final layoutWidth = _closing?.width ?? widget.targetWidth;
-    return SizedBox(
-      width: widget.width,
-      child: child == null
-          ? null
-          : ClipRect(
-              child: IgnorePointer(
-                ignoring: closing,
-                child: ExcludeSemantics(
+    final ratio = layoutWidth > 0
+        ? (widget.width / layoutWidth).clamp(0.0, 1.0)
+        : 1.0;
+    // Gently fade the panel only in the final 35% of its slide so text stays
+    // crisp while moving and avoids a harsh clip pop at the edge.
+    final edgeOpacity = MediaQuery.disableAnimationsOf(context)
+        ? 1.0
+        : (ratio / 0.35).clamp(0.0, 1.0);
+    Widget? panelContent = child == null
+        ? null
+        : ClipRect(
+            child: IgnorePointer(
+              ignoring: closing,
+              child: ExcludeSemantics(
+                excluding: closing,
+                child: ExcludeFocus(
                   excluding: closing,
-                  child: ExcludeFocus(
-                    excluding: closing,
-                    child: OverflowBox(
-                      alignment: widget.alignment,
-                      minWidth: layoutWidth,
-                      maxWidth: layoutWidth,
-                      child: child,
-                    ),
+                  child: OverflowBox(
+                    alignment: widget.alignment,
+                    minWidth: layoutWidth,
+                    maxWidth: layoutWidth,
+                    child: child,
                   ),
                 ),
               ),
             ),
-    );
+          );
+    if (panelContent != null && edgeOpacity < 0.999) {
+      panelContent = Opacity(opacity: edgeOpacity, child: panelContent);
+    }
+    return SizedBox(width: widget.width, child: panelContent);
   }
 }

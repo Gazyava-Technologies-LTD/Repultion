@@ -255,36 +255,22 @@ class WorkspacePanelSwitcher extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-
-    Widget tab(String label, {required bool inspector}) {
-      final selected = inspector == inspectorSelected;
-      return Expanded(
-        child: Semantics(
-          selected: selected,
-          child: TextButton(
-            style: TextButton.styleFrom(
-              backgroundColor: selected ? scheme.secondaryContainer : null,
-              foregroundColor: selected
-                  ? scheme.onSecondaryContainer
-                  : scheme.onSurfaceVariant,
-            ),
-            onPressed: () {
-              if (!selected) onSelect(inspector);
-            },
-            child: Text(label),
-          ),
-        ),
-      );
-    }
-
     return Padding(
       padding: const EdgeInsets.only(bottom: ExpressiveSpacing.extraSmall),
-      child: Row(
-        children: [
-          tab(context.tr('Split view'), inspector: false),
-          const SizedBox(width: ExpressiveSpacing.extraSmall),
-          tab(context.tr('Inspector'), inspector: true),
+      child: ExpressiveSlidingToggle<bool>(
+        compact: true,
+        corner: ExpressiveShape.medium,
+        selected: inspectorSelected,
+        onSelected: onSelect,
+        options: [
+          ExpressiveToggleOption<bool>(
+            value: false,
+            label: context.tr('Split view'),
+          ),
+          ExpressiveToggleOption<bool>(
+            value: true,
+            label: context.tr('Inspector'),
+          ),
         ],
       ),
     );

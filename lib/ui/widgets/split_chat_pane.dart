@@ -382,6 +382,7 @@ class _SplitHeader extends StatelessWidget {
   Widget _buildHeader(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final cid = ctrl.splitCascadeId;
     final conv = ctrl.conversations
         .where((c) => c.cascadeId == cid)
@@ -405,13 +406,25 @@ class _SplitHeader extends StatelessWidget {
           Expanded(
             child: Tooltip(
               message: title,
-              child: Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: textTheme.titleSmall?.copyWith(
-                  color: scheme.onSurface,
-                  fontWeight: FontWeight.w600,
+              child: AnimatedSwitcher(
+                duration: reduceMotion
+                    ? Duration.zero
+                    : ExpressiveMotion.durationFast,
+                switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+                switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+                layoutBuilder: (current, previous) => Stack(
+                  alignment: AlignmentDirectional.centerStart,
+                  children: [...previous, ?current],
+                ),
+                child: Text(
+                  title,
+                  key: ValueKey((cid, title)),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.titleSmall?.copyWith(
+                    color: scheme.onSurface,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ),
@@ -497,13 +510,21 @@ class _SplitHistoryState extends State<_SplitHistory> {
   }) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    return Container(
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final duration = reduceMotion ? Duration.zero : ExpressiveMotion.durationFast;
+    return AnimatedContainer(
+      duration: duration,
+      curve: ExpressiveMotion.emphasizedDecelerate,
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: scheme.surfaceContainerHighest.withValues(alpha: 0.7),
+        color: _showInheritedContext
+            ? scheme.secondaryContainer.withValues(alpha: 0.55)
+            : scheme.surfaceContainerHighest.withValues(alpha: 0.7),
         borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
         border: Border.all(
-          color: scheme.outlineVariant.withValues(alpha: 0.35),
+          color: _showInheritedContext
+              ? scheme.primary.withValues(alpha: 0.35)
+              : scheme.outlineVariant.withValues(alpha: 0.35),
         ),
       ),
       child: Row(
@@ -512,7 +533,9 @@ class _SplitHistoryState extends State<_SplitHistory> {
           Icon(
             Symbols.subdirectory_arrow_left_rounded,
             size: 13,
-            color: scheme.onSurfaceVariant,
+            color: _showInheritedContext
+                ? scheme.onSecondaryContainer
+                : scheme.onSurfaceVariant,
           ),
           const SizedBox(width: 6),
           Flexible(
@@ -526,7 +549,9 @@ class _SplitHistoryState extends State<_SplitHistory> {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: textTheme.labelSmall?.copyWith(
-                color: scheme.onSurfaceVariant,
+                color: _showInheritedContext
+                    ? scheme.onSecondaryContainer
+                    : scheme.onSurfaceVariant,
               ),
             ),
           ),
@@ -538,13 +563,21 @@ class _SplitHistoryState extends State<_SplitHistory> {
             ),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              child: Text(
-                _showInheritedContext
-                    ? context.tr('Hide')
-                    : context.tr('Show'),
-                style: textTheme.labelSmall?.copyWith(
-                  color: scheme.onSurface,
-                  fontWeight: FontWeight.w600,
+              child: AnimatedSwitcher(
+                duration: duration,
+                switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+                switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+                child: Text(
+                  _showInheritedContext
+                      ? context.tr('Hide')
+                      : context.tr('Show'),
+                  key: ValueKey(_showInheritedContext),
+                  style: textTheme.labelSmall?.copyWith(
+                    color: _showInheritedContext
+                        ? scheme.onSecondaryContainer
+                        : scheme.onSurface,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ),
@@ -814,22 +847,46 @@ class _SplitHistoryState extends State<_SplitHistory> {
 
     final showFallbackBanner =
         isSideQuestion && inheritedVisible.isNotEmpty && !showInlineChip;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final Widget body = !showFallbackBanner
+        ? timeline
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+                child: _buildStartedFromChip(
+                  context,
+                  snippet: startedFromSnippet,
+                  inheritedCount: inheritedVisible.length,
+                ),
+              ),
+              Expanded(child: timeline),
+            ],
+          );
 
-    if (!showFallbackBanner) return timeline;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
-          child: _buildStartedFromChip(
-            context,
-            snippet: startedFromSnippet,
-            inheritedCount: inheritedVisible.length,
-          ),
-        ),
-        Expanded(child: timeline),
-      ],
+    // Smooth GPU fade + micro-slide whenever the user switches split
+    // conversations or toggles inherited /btw context, without mounting two
+    // simultaneous Scrollables on the same ScrollController.
+    if (reduceMotion) return body;
+    return RepaintBoundary(
+      child: TweenAnimationBuilder<double>(
+        key: ValueKey((cascadeId, _showInheritedContext)),
+        tween: Tween<double>(begin: 0.0, end: 1.0),
+        duration: ExpressiveMotion.durationFast,
+        curve: ExpressiveMotion.emphasizedDecelerate,
+        child: body,
+        builder: (context, t, child) {
+          if (t >= 0.999) return child!;
+          return Opacity(
+            opacity: t,
+            child: Transform.translate(
+              offset: Offset(0, (1.0 - t) * 6.0),
+              child: child,
+            ),
+          );
+        },
+      ),
     );
   }
 }
@@ -841,28 +898,50 @@ class _SplitQueue extends StatelessWidget {
   final double maxHeight;
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: ctrl.splitConversationChanges,
-    builder: (context, _) => ctrl.splitQueuedMessages.isEmpty
-        ? const SizedBox.shrink()
-        : ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: maxHeight.clamp(0, 120).toDouble(),
-            ),
-            child: ListView.separated(
-              padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-              primary: false,
-              shrinkWrap: true,
-              itemCount: ctrl.splitQueuedMessages.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 4),
-              itemBuilder: (context, i) => _buildQueuedMessage(
-                context,
-                ctrl,
-                ctrl.splitQueuedMessages[i],
-              ),
-            ),
-          ),
-  );
+  Widget build(BuildContext context) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return ListenableBuilder(
+      listenable: ctrl.splitConversationChanges,
+      builder: (context, _) {
+        final hasQueue = ctrl.splitQueuedMessages.isNotEmpty;
+        return AnimatedSize(
+          duration: reduceMotion ? Duration.zero : ExpressiveMotion.durationFast,
+          curve: ExpressiveMotion.emphasizedDecelerate,
+          alignment: Alignment.bottomCenter,
+          clipBehavior: Clip.hardEdge,
+          child: !hasQueue
+              ? const SizedBox(width: double.infinity, height: 0)
+              : TweenAnimationBuilder<double>(
+                  key: const ValueKey('split_queue_visible'),
+                  tween: Tween<double>(begin: 0.0, end: 1.0),
+                  duration: reduceMotion
+                      ? Duration.zero
+                      : ExpressiveMotion.durationFast,
+                  curve: ExpressiveMotion.emphasizedDecelerate,
+                  builder: (context, t, child) =>
+                      t >= 0.999 ? child! : Opacity(opacity: t, child: child),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: maxHeight.clamp(0, 120).toDouble(),
+                    ),
+                    child: ListView.separated(
+                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                      primary: false,
+                      shrinkWrap: true,
+                      itemCount: ctrl.splitQueuedMessages.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 4),
+                      itemBuilder: (context, i) => _buildQueuedMessage(
+                        context,
+                        ctrl,
+                        ctrl.splitQueuedMessages[i],
+                      ),
+                    ),
+                  ),
+                ),
+        );
+      },
+    );
+  }
 
   Widget _buildQueuedMessage(
     BuildContext context,
@@ -1465,47 +1544,70 @@ class _SplitComposerState extends State<_SplitComposer> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (showSplitStatusStrip)
-          Padding(
-            key: const ValueKey('split_running_status_strip'),
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                const AgyExpressiveLoadingIndicator(
-                  size: 24,
-                  contained: true,
-                ),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: ComposerStatusText(
-                    key: const ValueKey('split_composer_status_text'),
-                    fallbackText: context.tr('Working…'),
-                    isCanceling: ctrl.splitIsCanceling,
-                    executionStatus: ctrl.splitExecutionStatus,
-                    modelRequestStatus: ctrl.splitModelRequestStatus,
-                    activeHook: ctrl.splitActiveHook,
-                    isCheckpointCompacting: ctrl.splitIsCheckpointCompacting,
-                    maxLines: 1,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w500,
+        AnimatedSize(
+          duration: reduceMotion
+              ? Duration.zero
+              : ExpressiveMotion.durationFast,
+          curve: ExpressiveMotion.emphasizedDecelerate,
+          alignment: Alignment.bottomCenter,
+          clipBehavior: Clip.hardEdge,
+          child: showSplitStatusStrip
+              ? TweenAnimationBuilder<double>(
+                  key: const ValueKey('split_running_status_enter'),
+                  tween: Tween<double>(begin: 0.0, end: 1.0),
+                  duration: reduceMotion
+                      ? Duration.zero
+                      : ExpressiveMotion.durationFast,
+                  curve: ExpressiveMotion.emphasizedDecelerate,
+                  builder: (context, t, child) =>
+                      t >= 0.999 ? child! : Opacity(opacity: t, child: child),
+                  child: Padding(
+                    key: const ValueKey('split_running_status_strip'),
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        const AgyExpressiveLoadingIndicator(
+                          size: 24,
+                          contained: true,
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: ComposerStatusText(
+                            key: const ValueKey('split_composer_status_text'),
+                            fallbackText: context.tr('Working…'),
+                            isCanceling: ctrl.splitIsCanceling,
+                            executionStatus: ctrl.splitExecutionStatus,
+                            modelRequestStatus: ctrl.splitModelRequestStatus,
+                            activeHook: ctrl.splitActiveHook,
+                            isCheckpointCompacting:
+                                ctrl.splitIsCheckpointCompacting,
+                            maxLines: 1,
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                          ),
+                        ),
+                        if (showSplitRunningModel) ...[
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: RunningModelBadge(
+                              key: const ValueKey('split_running_model_pill'),
+                              modelLabel: splitRunningModel,
+                              tooltip: context.tr('Running on {0}', [
+                                splitRunningModel,
+                              ]),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
-                ),
-                if (showSplitRunningModel) ...[
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: RunningModelBadge(
-                      key: const ValueKey('split_running_model_pill'),
-                      modelLabel: splitRunningModel,
-                      tooltip: context.tr('Running on {0}', [splitRunningModel]),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
+                )
+              : const SizedBox(width: double.infinity, height: 0),
+        ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10),
           child: ComposerVoiceStrip(
@@ -1533,14 +1635,35 @@ class _SplitComposerState extends State<_SplitComposer> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (_attachments.isNotEmpty) ...[
-                ComposerAttachments(
-                  attachments: _attachments,
-                  onRemove: _removeAttachment,
-                  onPreview: _openAttachmentImagePreview,
-                ),
-                const SizedBox(height: 8),
-              ],
+              AnimatedSize(
+                duration: reduceMotion
+                    ? Duration.zero
+                    : ExpressiveMotion.durationFast,
+                curve: ExpressiveMotion.emphasizedDecelerate,
+                alignment: Alignment.topCenter,
+                clipBehavior: Clip.hardEdge,
+                child: _attachments.isEmpty
+                    ? const SizedBox(width: double.infinity, height: 0)
+                    : TweenAnimationBuilder<double>(
+                        key: const ValueKey('split_attachments_visible'),
+                        tween: Tween<double>(begin: 0.0, end: 1.0),
+                        duration: reduceMotion
+                            ? Duration.zero
+                            : ExpressiveMotion.durationFast,
+                        curve: ExpressiveMotion.emphasizedDecelerate,
+                        builder: (context, t, child) => t >= 0.999
+                            ? child!
+                            : Opacity(opacity: t, child: child),
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: ComposerAttachments(
+                            attachments: _attachments,
+                            onRemove: _removeAttachment,
+                            onPreview: _openAttachmentImagePreview,
+                          ),
+                        ),
+                      ),
+              ),
               TextField(
                 controller: _inputCtrl,
                 focusNode: _inputFocusNode,
