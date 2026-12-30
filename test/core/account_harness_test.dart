@@ -437,6 +437,7 @@ void main() {
     final ctrl = createHermeticController(backend: backend);
     await ctrl.initialize();
     try {
+      ctrl.harness.setMode(HarnessMode.autoSplit);
       await ctrl.harness.startRun('Inspect architecture');
 
       expect(ctrl.harness.phase, HarnessPhase.completed);
@@ -466,6 +467,7 @@ void main() {
     final ctrl = createHermeticController(backend: backend);
     await ctrl.initialize();
     try {
+      ctrl.harness.setMode(HarnessMode.autoSplit);
       ctrl.harness.setWorkspaceMode(HarnessWorkspaceMode.sharedWorkspace);
       final runFuture = ctrl.harness.startRun('Run checks across modules');
 
@@ -516,6 +518,7 @@ void main() {
     final ctrl = createHermeticController(backend: backend);
     await ctrl.initialize();
     try {
+      ctrl.harness.setMode(HarnessMode.autoSplit);
       ctrl.harness.setWorkspaceMode(HarnessWorkspaceMode.sharedWorkspace);
       final runFuture = ctrl.harness.startRun('Verify cluster trajectory lookup');
 
@@ -573,6 +576,7 @@ void main() {
     final ctrl = createHermeticController(backend: backend);
     await ctrl.initialize();
     try {
+      ctrl.harness.setMode(HarnessMode.autoSplit);
       await ctrl.harness.startRun('Parallel audit with failover');
 
       expect(ctrl.harness.phase, HarnessPhase.completed);
@@ -664,6 +668,7 @@ void main() {
     await ctrl.initialize();
     final harness1 = AccountHarnessOrchestrator(ctrl, historyFileOverride: histFile);
     try {
+      harness1.setMode(HarnessMode.autoSplit);
       harness1.setAutoSleepMinutes(-1); // Immediately after run
       await harness1.startRun('Persist and auto-sleep');
 

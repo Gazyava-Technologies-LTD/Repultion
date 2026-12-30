@@ -25,6 +25,7 @@ class _SwarmTestBackend extends FakeNativeBackend {
   _SwarmTestBackend({
     required ClientSettings settings,
     required this.onPrompt,
+    this.replayStaleSnapshotAfterReuseSend = false,
   }) : super(
          nativeLoaded: false,
          serverState: 'running',
@@ -32,9 +33,11 @@ class _SwarmTestBackend extends FakeNativeBackend {
        );
 
   final _SwarmReplyBuilder onPrompt;
+  final bool replayStaleSnapshotAfterReuseSend;
   final Map<String, ServerStatus> workers = {};
   final Map<String, String> streamByCascade = {};
   final Map<String, int> stepIndexByCascade = {};
+  final Map<String, List<Map<String, dynamic>>> stepsByCascade = {};
   final List<({String profileId, String method, Map<String, dynamic> body})>
   rpcLog = [];
   final List<CoreEvent> _events = [];
@@ -70,6 +73,11 @@ class _SwarmTestBackend extends FakeNativeBackend {
   void _emitReply(String streamId, String cid, String text) {
     final stepIdx = stepIndexByCascade[cid] ?? 0;
     stepIndexByCascade[cid] = stepIdx + 1;
+    final stepJson = {
+      'status': 'CORTEX_STEP_STATUS_DONE',
+      'plannerResponse': {'response': text},
+    };
+    stepsByCascade.putIfAbsent(cid, () => []).add(stepJson);
     _events.add(
       CoreEvent(
         type: 'streamMessage',
@@ -83,12 +91,33 @@ class _SwarmTestBackend extends FakeNativeBackend {
                 'status': 'CASCADE_RUN_STATUS_IDLE',
                 'stepsUpdate': {
                   'indices': [stepIdx],
-                  'steps': [
-                    {
-                      'status': 'CORTEX_STEP_STATUS_DONE',
-                      'plannerResponse': {'response': text},
-                    },
-                  ],
+                  'steps': [stepJson],
+                },
+              },
+            },
+          },
+        },
+      ),
+    );
+  }
+
+  void _emitStaleReplay(String streamId, String cid) {
+    final history = stepsByCascade[cid];
+    if (history == null || history.isEmpty) return;
+    _events.add(
+      CoreEvent(
+        type: 'streamMessage',
+        raw: {
+          'type': 'streamMessage',
+          'streamId': streamId,
+          'payload': {
+            'update': {
+              'conversationId': cid,
+              'mainTrajectoryUpdate': {
+                'status': 'CASCADE_RUN_STATUS_IDLE',
+                'stepsUpdate': {
+                  'indices': [for (var i = 0; i < history.length; i++) i],
+                  'steps': List<Map<String, dynamic>>.of(history),
                 },
               },
             },
@@ -121,6 +150,9 @@ class _SwarmTestBackend extends FakeNativeBackend {
           },
         ],
       };
+    } else if (method == 'GetCascadeTrajectorySteps') {
+      final cid = body['cascadeId']?.toString() ?? '';
+      data = {'steps': List<Map<String, dynamic>>.of(stepsByCascade[cid] ?? const [])};
     } else if (method == 'StartCascade') {
       final cid = 'cid_${profileId}_${++_cascadeSeq}';
       data = {'cascadeId': cid, 'trajectoryId': 'traj_$cid'};
@@ -132,10 +164,40 @@ class _SwarmTestBackend extends FakeNativeBackend {
           : '';
       final streamId = streamByCascade[cid];
       final callIndex = ++_sendSeq;
+      final hadHistory = (stepsByCascade[cid]?.isNotEmpty ?? false);
       Future<void>(() async {
-        final reply = await onPrompt(profileId, cid, prompt, callIndex);
-        if (streamId != null) {
-          _emitReply(streamId, cid, reply);
+        try {
+          if (replayStaleSnapshotAfterReuseSend &&
+              hadHistory &&
+              streamId != null) {
+            // Simulate a delayed initial stream snapshot arriving AFTER sendDispatched.
+            _emitStaleReplay(streamId, cid);
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+          }
+          final reply = await onPrompt(profileId, cid, prompt, callIndex);
+          if (streamId != null) {
+            _emitReply(streamId, cid, reply);
+          }
+        } catch (e) {
+          if (streamId != null) {
+            _events.add(
+              CoreEvent(
+                type: 'streamMessage',
+                raw: {
+                  'type': 'streamMessage',
+                  'streamId': streamId,
+                  'payload': {
+                    'update': {
+                      'conversationId': cid,
+                      'mainTrajectoryUpdate': {
+                        'status': 'CASCADE_RUN_STATUS_ERROR',
+                      },
+                    },
+                  },
+                },
+              ),
+            );
+          }
         }
       });
     }
@@ -252,6 +314,11 @@ Future<Directory> _initTempGitRepo() async {
     }
   });
   expect((await _runRealGit(['init', '-b', 'main', dir.path])).exitCode, 0);
+  expect(
+    (await _runRealGit(['-C', dir.path, 'config', 'core.autocrlf', 'false']))
+        .exitCode,
+    0,
+  );
   await File(p.join(dir.path, 'README.md')).writeAsString('initial\n');
   expect((await _runRealGit(['-C', dir.path, 'add', '-A'])).exitCode, 0);
   expect(
@@ -442,7 +509,7 @@ void main() {
   );
 
   test(
-    'Silent auto-copy preserves edits when main tree is dirty without blocking startup',
+    'Silent auto-copy warns on dirty main tree and preserves edits once explicitly allowed',
     () async {
       final repo = await _initTempGitRepo();
       await File(p.join(repo.path, 'README.md')).writeAsString('user WIP\n');
@@ -482,9 +549,13 @@ void main() {
           }
         });
 
+        // First call stops at dirty-tree preflight without running workers.
         await harness.startRun('Draft changes');
+        expect(harness.dirtyWorktreeWarning, isNotNull);
+        expect(harness.phase, HarnessPhase.idle);
 
-        // Startup was not blocked by a dirty-tree warning.
+        // Explicit confirmation proceeds using isolated HEAD copies and keeps WIP safe.
+        await harness.startRun('Draft changes', allowDirtyWorktree: true);
         expect(harness.dirtyWorktreeWarning, isNull);
         expect(harness.phase, HarnessPhase.completed);
         // Untouched @node-2 copy was cleaned, while @node-1's unmerged edits stay safe.
@@ -495,6 +566,301 @@ void main() {
           await File(p.join(repo.path, 'README.md')).readAsString(),
           'user WIP\n',
         );
+      } finally {
+        await harness.cleanupWorktrees(force: true);
+        harness.dispose();
+        ctrl.dispose();
+      }
+    },
+  );
+
+  test(
+    'Swarm fails closed without write RPCs when worktree creation fails (non-git workspace)',
+    () async {
+      final nonGitDir = await Directory.systemTemp.createTemp('swarm_nongit_');
+      addTearDown(() async {
+        if (await nonGitDir.exists()) {
+          await nonGitDir.delete(recursive: true);
+        }
+      });
+      final wsUri = pathToFileUri(nonGitDir.path);
+      final workerPrompts = <String>[];
+
+      final backend = _SwarmTestBackend(
+        settings: _twoSwarmAccounts(workspaceUri: wsUri),
+        onPrompt: (profileId, cid, prompt, _) async {
+          if (prompt.contains('Split the following user request')) {
+            return jsonEncode([
+              {'title': 'Edit A', 'prompt': 'Modify a.txt'},
+              {'title': 'Edit B', 'prompt': 'Modify b.txt'},
+            ]);
+          }
+          workerPrompts.add(prompt);
+          return 'Should never run';
+        },
+      );
+      final ctrl = createHermeticController(backend: backend);
+      await ctrl.initialize();
+      final harness = AccountHarnessOrchestrator(ctrl, gitRunner: _runRealGit);
+      try {
+        harness.setAutoSleepMinutes(0);
+        await harness.startRun('Edit non-git directory');
+
+        expect(workerPrompts, isEmpty);
+        expect(
+          harness.slices.every((s) => s.status == HarnessNodeRunStatus.failed),
+          isTrue,
+        );
+        expect(harness.outcome, HarnessRunOutcome.failed);
+      } finally {
+        await harness.cleanupWorktrees(force: true);
+        harness.dispose();
+        ctrl.dispose();
+      }
+    },
+  );
+
+  test(
+    'Swarm never auto-merges partial edits from a failed worker and preserves them',
+    () async {
+      final repo = await _initTempGitRepo();
+      final wsUri = pathToFileUri(repo.path);
+      String? node1Worktree;
+
+      final backend = _SwarmTestBackend(
+        settings: _twoSwarmAccounts(workspaceUri: wsUri),
+        onPrompt: (profileId, cid, prompt, _) async {
+          if (prompt.contains('Split the following user request')) {
+            return jsonEncode([
+              {'title': 'Risky edit', 'prompt': 'Edit half.txt'},
+              {'title': 'Check', 'prompt': 'Inspect'},
+            ]);
+          }
+          if (prompt.contains('Synthesize them into one clear')) {
+            return 'Partial summary.';
+          }
+          if (profileId == 'default' && node1Worktree != null) {
+            await File(
+              p.join(node1Worktree!, 'half.txt'),
+            ).writeAsString('incomplete work\n');
+            throw StateError('worker crashed mid-edit');
+          }
+          return 'Inspection ok.';
+        },
+      );
+      final ctrl = createHermeticController(backend: backend);
+      await ctrl.initialize();
+      final harness = AccountHarnessOrchestrator(ctrl, gitRunner: _runRealGit);
+      try {
+        harness.setAutoSleepMinutes(0);
+        harness.setAutoFailover(false);
+        harness.addListener(() {
+          for (final s in harness.slices) {
+            if (s.profileId == 'default' && s.worktreePath != null) {
+              node1Worktree = s.worktreePath;
+            }
+          }
+        });
+
+        await harness.startRun('Run risky edit');
+
+        // Incomplete edit from failed worker must NOT land in main repo.
+        expect(await File(p.join(repo.path, 'half.txt')).exists(), isFalse);
+        // Its worktree must be preserved for inspection, not auto-deleted.
+        expect(harness.unmergedWorktrees, hasLength(1));
+        expect(harness.unmergedWorktrees.single.profileId, 'default');
+      } finally {
+        await harness.cleanupWorktrees(force: true);
+        harness.dispose();
+        ctrl.dispose();
+      }
+    },
+  );
+
+  test(
+    'Reused cascade ignores delayed stale stream snapshot arriving after SendUserCascadeMessage',
+    () async {
+      var node2Turns = 0;
+      final backend = _SwarmTestBackend(
+        settings: _twoSwarmAccounts(),
+        replayStaleSnapshotAfterReuseSend: true,
+        onPrompt: (profileId, cid, prompt, _) {
+          if (prompt.contains('Split the following user request')) {
+            return jsonEncode([
+              {'title': 'Backend', 'prompt': 'Inspect backend'},
+              {'title': 'UI', 'prompt': 'Inspect UI'},
+            ]);
+          }
+          if (prompt.contains('Synthesize them into one clear')) {
+            return 'Synthesis done.';
+          }
+          if (profileId == 'default') {
+            return 'Backend found issue. @node-2 verify fresh reply.';
+          }
+          node2Turns++;
+          if (node2Turns == 1) {
+            return 'STALE_INITIAL_UI_REPLY';
+          }
+          return 'FRESH_SECOND_TURN_REPLY';
+        },
+      );
+      final ctrl = createHermeticController(backend: backend);
+      await ctrl.initialize();
+      try {
+        await ctrl.harness.startRun('Verify reused cascade snapshot guard');
+        expect(ctrl.harness.phase, HarnessPhase.completed);
+        expect(node2Turns, 2);
+        final node2BoardBodies = ctrl.harness.boardMessages
+            .where((m) => m.author == 'node-2')
+            .map((m) => m.body)
+            .toList();
+        expect(node2BoardBodies, [
+          'STALE_INITIAL_UI_REPLY',
+          'FRESH_SECOND_TURN_REPLY',
+        ]);
+      } finally {
+        ctrl.dispose();
+      }
+    },
+  );
+
+  test(
+    'Board follow-up after clean auto-merge recreates isolated worktree and disables posting in history view',
+    () async {
+      final repo = await _initTempGitRepo();
+      final wsUri = pathToFileUri(repo.path);
+      final worktreesSeen = <String, String>{};
+      var node1Round = 0;
+
+      final backend = _SwarmTestBackend(
+        settings: _twoSwarmAccounts(workspaceUri: wsUri),
+        onPrompt: (profileId, cid, prompt, _) async {
+          if (prompt.contains('Split the following user request')) {
+            return jsonEncode([
+              {'title': 'Edit 1', 'prompt': 'Write first.txt'},
+              {'title': 'Read', 'prompt': 'Inspect'},
+            ]);
+          }
+          if (prompt.contains('Synthesize them into one clear')) {
+            return 'Done.';
+          }
+          if (profileId == 'default') {
+            node1Round++;
+            final wt = worktreesSeen['default'];
+            expect(wt, isNotNull);
+            expect(await Directory(wt!).exists(), isTrue);
+            if (node1Round == 1) {
+              await File(p.join(wt, 'first.txt')).writeAsString('v1\n');
+              return 'Wrote first.txt';
+            }
+            await File(p.join(wt, 'second.txt')).writeAsString('v2\n');
+            return 'Wrote second.txt in recreated worktree';
+          }
+          return 'Inspected.';
+        },
+      );
+      final ctrl = createHermeticController(backend: backend);
+      await ctrl.initialize();
+      final harness = AccountHarnessOrchestrator(ctrl, gitRunner: _runRealGit);
+      try {
+        harness.setAutoSleepMinutes(0);
+        harness.addListener(() {
+          for (final s in harness.slices) {
+            if (s.worktreePath != null && s.worktreePath!.isNotEmpty) {
+              worktreesSeen[s.profileId] = s.worktreePath!;
+            }
+          }
+        });
+
+        await harness.startRun('Create first.txt');
+        expect(harness.phase, HarnessPhase.completed);
+        expect(await File(p.join(repo.path, 'first.txt')).exists(), isTrue);
+        final firstWorktree = worktreesSeen['default']!;
+        expect(await Directory(firstWorktree).exists(), isFalse);
+
+        // Follow-up must recreate an isolated worktree and start a fresh cascade.
+        final startsBefore = backend.rpcLog
+            .where((r) => r.profileId == 'default' && r.method == 'StartCascade')
+            .length;
+        await harness.postBoardMessage('@node-1 now create second.txt');
+        expect(harness.phase, HarnessPhase.completed);
+        expect(await File(p.join(repo.path, 'second.txt')).exists(), isTrue);
+        final startsAfter = backend.rpcLog
+            .where((r) => r.profileId == 'default' && r.method == 'StartCascade')
+            .length;
+        expect(startsAfter, greaterThan(startsBefore));
+
+        // Viewing history disables board posting.
+        expect(harness.runHistory, isNotEmpty);
+        harness.loadHistoryRun(harness.runHistory.first);
+        expect(harness.isViewingHistory, isTrue);
+        expect(harness.canPostBoardMessage, isFalse);
+      } finally {
+        await harness.cleanupWorktrees(force: true);
+        harness.dispose();
+        ctrl.dispose();
+      }
+    },
+  );
+
+  test(
+    'Cancelling during auto-integrate aborts merge before touching main repo',
+    () async {
+      final repo = await _initTempGitRepo();
+      final wsUri = pathToFileUri(repo.path);
+      String? node1Worktree;
+      late AccountHarnessOrchestrator harness;
+      var cancelledDuringIntegrate = false;
+
+      Future<({int exitCode, String stdout, String stderr})> cancellingGit(
+        List<String> args,
+      ) async {
+        // Trigger cancel right when auto-integrate begins committing/merging.
+        if (!cancelledDuringIntegrate && args.contains('commit')) {
+          cancelledDuringIntegrate = true;
+          harness.cancelRun();
+        }
+        return _runRealGit(args);
+      }
+
+      final backend = _SwarmTestBackend(
+        settings: _twoSwarmAccounts(workspaceUri: wsUri),
+        onPrompt: (profileId, cid, prompt, _) async {
+          if (prompt.contains('Split the following user request')) {
+            return jsonEncode([
+              {'title': 'Edit', 'prompt': 'Write cancel.txt'},
+              {'title': 'Inspect', 'prompt': 'Check'},
+            ]);
+          }
+          if (prompt.contains('Synthesize them into one clear')) {
+            return 'Done.';
+          }
+          if (profileId == 'default' && node1Worktree != null) {
+            await File(
+              p.join(node1Worktree!, 'cancel.txt'),
+            ).writeAsString('should not merge\n');
+            return 'Wrote cancel.txt';
+          }
+          return 'Inspected.';
+        },
+      );
+      final ctrl = createHermeticController(backend: backend);
+      await ctrl.initialize();
+      harness = AccountHarnessOrchestrator(ctrl, gitRunner: cancellingGit);
+      try {
+        harness.setAutoSleepMinutes(0);
+        harness.addListener(() {
+          for (final s in harness.slices) {
+            if (s.profileId == 'default' && s.worktreePath != null) {
+              node1Worktree = s.worktreePath;
+            }
+          }
+        });
+
+        await harness.startRun('Write cancel.txt');
+        expect(cancelledDuringIntegrate, isTrue);
+        expect(harness.phase, HarnessPhase.cancelled);
+        expect(await File(p.join(repo.path, 'cancel.txt')).exists(), isFalse);
       } finally {
         await harness.cleanupWorktrees(force: true);
         harness.dispose();

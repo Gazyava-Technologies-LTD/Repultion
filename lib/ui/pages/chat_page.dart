@@ -1038,13 +1038,12 @@ class _ChatPageState extends State<_ChatPageContent> {
                                 entry.step!.isArtifact &&
                                 entry.step!.requestFeedback &&
                                 entryIndex > lastUserEntryIndex,
-                            onProceedArtifact: () => unawaited(
-                              ctrl.approveArtifactFeedback(
-                                artifactUri: entry.step!.fileUri ?? '',
-                                artifactName: entry.step!.text,
-                                cascadeId: ctrl.activeCascadeId,
-                              ),
-                            ),
+                            onProceedArtifact: () =>
+                                ctrl.approveArtifactFeedback(
+                                  artifactUri: entry.step!.fileUri ?? '',
+                                  artifactName: entry.step!.text,
+                                  cascadeId: ctrl.activeCascadeId,
+                                ),
                             onRevertHere:
                                 entry.step!.index >= 0 &&
                                     (entry.step!.kind ==

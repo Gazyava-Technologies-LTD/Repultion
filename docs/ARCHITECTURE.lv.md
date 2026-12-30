@@ -31,10 +31,10 @@ language_server
 
 Ar `disableSidecars` izlaiž `--enable_sidecars`, piemēram, `poolStartProbeWorkerAsync` pārbaudēm. Izolētiem profiliem `--gemini_dir <~/.gemini>` ļauj koplietot sarunas, projektus, `brain` un MCP. `parse_listening_endpoint` no palaišanas žurnāla nolasa portu un protokolu. Sākot ar 2.42.0, serveris izmanto HTTP, agrākās versijas izmanto HTTPS.
 
-`build_server_env_overrides` un `profile_env_overrides` iestata `ANTIGRAVITY_SERVER_CSRF_TOKEN` un `AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP=1`. Izolētiem kontiem `resolve_profile_isolation` atgriež `force_file_token_storage = true` un `profiles/<folder>/home`. Ar `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` pilnvaru glabā failā `jetski-standalone-oauth-token`. Šie mainīgie norāda uz profila mājas mapi vai tās apakšmapēm.
+`build_server_env_overrides` un `profile_env_overrides_with` iestata `ANTIGRAVITY_SERVER_CSRF_TOKEN` un `AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP=1`. Izolētiem kontiem `resolve_profile_isolation` atgriež `force_file_token_storage = true` un `profiles/<folder>/home`. Ar `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` pilnvaru glabā failā `jetski-standalone-oauth-token` profila mājas mapē, vienlaikus saglabājot resursdatora akreditācijas un rīkkopu ceļus aģenta un termināļa procesiem:
 
-- Windows — `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`
-- Unix — `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`
+- Windows — izolē `USERPROFILE`, saglabā mantotos `APPDATA` un `LOCALAPPDATA`, piesaista neiestatītos `CARGO_HOME`/`RUSTUP_HOME` un izveido `profiles/<folder>/home/.gitconfig`, kas iekļauj resursdatora Git konfigurācijas pareizajā prioritātes secībā.
+- Unix — izolē `HOME`, piesaista neiestatītos `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `CARGO_HOME`, `RUSTUP_HOME`, `PUB_CACHE` īstajai mājas mapei un izveido `profiles/<folder>/home/.gitconfig` ar norādi uz `~/.gitconfig`, saglabājot gan XDG, gan globālo Git konfigurāciju.
 
 **Zināms ierobežojums (RC-15).** Citi tā paša lietotāja procesi varētu nolasīt CSRF pilnvaru no vides, un to var mantot bērnprocesi. Cits nodošanas veids nav pārbaudīts, jo testa vidē nebija darbināma servera izpildfaila.
 

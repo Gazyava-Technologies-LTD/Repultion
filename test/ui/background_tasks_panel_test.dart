@@ -320,6 +320,29 @@ void main() {
       expect(task.displayCommand, 'flutter analyze --no-pub');
     });
 
+    test('resolveSelectedBackgroundTask prefers running task consistently', () {
+      const doneA = BackgroundTaskItem(
+        id: 't-done',
+        label: 'Finished task A',
+        command: 'echo a',
+        isRunning: false,
+      );
+      const runB = BackgroundTaskItem(
+        id: 't-run',
+        label: 'Running task B',
+        command: 'echo b',
+        isRunning: true,
+      );
+      expect(
+        resolveSelectedBackgroundTask(const [doneA, runB], null)?.id,
+        't-run',
+      );
+      expect(
+        resolveSelectedBackgroundTask(const [doneA, runB], 't-done')?.id,
+        't-done',
+      );
+    });
+
     testWidgets(
       'Overview Background Tasks item tap opens side panel instead of AlertDialog',
       (tester) async {

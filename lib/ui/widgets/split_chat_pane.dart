@@ -656,6 +656,21 @@ class _SplitHistoryState extends State<_SplitHistory> {
         isSideQuestion &&
         inheritedVisible.isNotEmpty &&
         firstOwnUserStep != null;
+    var lastOwnUserStepIndex = -1;
+    for (final s in ownVisible) {
+      if (s.kind == ChatStepKind.userInput && s.index > lastOwnUserStepIndex) {
+        lastOwnUserStepIndex = s.index;
+      }
+    }
+    var latestPendingFeedbackStepIndex = -1;
+    for (final s in ownVisible) {
+      if (s.isArtifact &&
+          s.requestFeedback &&
+          s.index > lastOwnUserStepIndex &&
+          s.index > latestPendingFeedbackStepIndex) {
+        latestPendingFeedbackStepIndex = s.index;
+      }
+    }
 
     final timeline = LayoutBuilder(
       builder: (context, constraints) => ChatTimelineView(
@@ -783,13 +798,12 @@ class _SplitHistoryState extends State<_SplitHistory> {
             showProceedArtifact:
                 !ctrl.splitIsRunning &&
                 step.isArtifact &&
-                step.requestFeedback,
-            onProceedArtifact: () => unawaited(
-              ctrl.approveArtifactFeedback(
-                artifactUri: step.fileUri ?? '',
-                artifactName: step.text,
-                cascadeId: cascadeId,
-              ),
+                step.requestFeedback &&
+                step.index == latestPendingFeedbackStepIndex,
+            onProceedArtifact: () => ctrl.approveArtifactFeedback(
+              artifactUri: step.fileUri ?? '',
+              artifactName: step.text,
+              cascadeId: cascadeId,
             ),
           );
         },

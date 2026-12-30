@@ -1157,13 +1157,15 @@ class ChatController {
 
   /// Approves a `RequestFeedback` artifact (e.g. an implementation plan) and
   /// tells the agent to proceed, matching Antigravity's `Proceed` action.
-  Future<void> approveArtifactFeedback({
+  /// Returns `true` only when the RPC succeeded, so callers can re-enable the
+  /// button on failure.
+  Future<bool> approveArtifactFeedback({
     required String artifactUri,
     String artifactName = '',
     String? cascadeId,
   }) async {
     final id = cascadeId ?? _state.activeCascadeId;
-    if (id == null || !_session.serverStatus.isRunning) return;
+    if (id == null || !_session.serverStatus.isRunning) return false;
     final trimmedUri = artifactUri.trim();
     final context = _session.serverContext;
     final clientMessageId = 'proceed_${DateTime.now().microsecondsSinceEpoch}';
@@ -1196,16 +1198,18 @@ class ChatController {
           ],
         });
       }
-      if (_session.disposed || context != _session.serverContext) return;
+      if (_session.disposed || context != _session.serverContext) return false;
       _notify({
         ..._state.conversationSlicesFor(id),
         ChangeSlice.sidebar,
       });
       _scheduleNextPoll();
+      return true;
     } catch (e) {
-      if (_session.disposed || context != _session.serverContext) return;
+      if (_session.disposed || context != _session.serverContext) return false;
       _session.lastError = e.toString();
       _notify({});
+      return false;
     }
   }
 

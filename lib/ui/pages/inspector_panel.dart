@@ -752,22 +752,6 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
         widget.activeTab == InspectorTab.diffs;
     final isBackgroundTasks = widget.activeTab == InspectorTab.backgroundTasks;
 
-    BackgroundTaskItem? activeBgTask;
-    if (isBackgroundTasks) {
-      final tasks = ctrl.activeBackgroundTasks;
-      final wantedId =
-          _selectedBackgroundTaskId ?? widget.focusedBackgroundTaskId;
-      if (wantedId != null && wantedId.isNotEmpty) {
-        for (final t in tasks) {
-          if (t.id == wantedId) {
-            activeBgTask = t;
-            break;
-          }
-        }
-      }
-      activeBgTask ??= tasks.isNotEmpty ? tasks.first : null;
-    }
-
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 4, 5, 4),
       child: Row(
@@ -810,54 +794,66 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
                     ],
                   )
                 : isBackgroundTasks
-                ? Align(
-                    alignment: Alignment.centerLeft,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 320),
-                      child: Material(
-                        color: scheme.surfaceContainerHigh,
-                        borderRadius: ExpressiveShape.radius(
-                          ExpressiveShape.full,
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 5,
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            spacing: 6,
-                            children: [
-                              Icon(
-                                activeBgTask?.isTimer == true
-                                    ? Symbols.timer_rounded
-                                    : (activeBgTask?.isFailed == true
-                                          ? Symbols.cancel_rounded
-                                          : Symbols.terminal_rounded),
-                                size: 15,
-                                color: activeBgTask?.isFailed == true
-                                    ? scheme.error
-                                    : scheme.onSurfaceVariant,
+                ? ListenableBuilder(
+                    listenable: ctrl.conversationChanges,
+                    builder: (context, _) {
+                      final activeBgTask = resolveSelectedBackgroundTask(
+                        ctrl.activeBackgroundTasks,
+                        _selectedBackgroundTaskId ??
+                            widget.focusedBackgroundTaskId,
+                      );
+                      return Align(
+                        alignment: Alignment.centerLeft,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 320),
+                          child: Material(
+                            color: scheme.surfaceContainerHigh,
+                            borderRadius: ExpressiveShape.radius(
+                              ExpressiveShape.full,
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 5,
                               ),
-                              Flexible(
-                                child: Text(
-                                  activeBgTask?.displayTitle ??
-                                      context.tr('Background Tasks'),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.labelMedium
-                                      ?.copyWith(
-                                        color: scheme.onSurface,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                spacing: 6,
+                                children: [
+                                  Icon(
+                                    activeBgTask?.isTimer == true
+                                        ? Symbols.timer_rounded
+                                        : (activeBgTask?.isFailed == true
+                                              ? Symbols.cancel_rounded
+                                              : Symbols.terminal_rounded),
+                                    size: 15,
+                                    color: activeBgTask?.isFailed == true
+                                        ? scheme.error
+                                        : scheme.onSurfaceVariant,
+                                  ),
+                                  Flexible(
+                                    child: Text(
+                                      activeBgTask?.displayTitle ??
+                                          context.tr('Background Tasks'),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .labelMedium
+                                          ?.copyWith(
+                                            color: scheme.onSurface,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                    ),
+                                  ),
+                                ],
                               ),
-                            ],
+                            ),
                           ),
                         ),
-                      ),
-                    ),
+                      );
+                    },
                   )
                 : Row(
                     children: [

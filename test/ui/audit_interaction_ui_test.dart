@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/chat/interaction_decision.dart';
@@ -459,7 +460,10 @@ void main() {
               showThinking: false,
               codeFontSize: 13,
               showProceedArtifact: true,
-              onProceedArtifact: () => proceeded = true,
+              onProceedArtifact: () async {
+                proceeded = true;
+                return true;
+              },
             ),
           ),
         ),
@@ -472,6 +476,191 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('artifact_proceed_6')));
       await tester.pump();
       expect(proceeded, isTrue);
+
+      // 4. Proceed re-enables on RPC failure so the user can retry.
+      var attempts = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAgyTheme(
+            brightness: Brightness.dark,
+            seedColor: const Color(kAgyDefaultSeedArgb),
+          ),
+          home: Scaffold(
+            body: ChatStepCard(
+              key: const ValueKey('artifact_retry_card'),
+              step: artifactStep,
+              showThinking: false,
+              codeFontSize: 13,
+              showProceedArtifact: true,
+              onProceedArtifact: () async {
+                attempts++;
+                return attempts >= 2;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final proceedBtn = find.byKey(const ValueKey('artifact_proceed_6'));
+      await tester.tap(proceedBtn);
+      await tester.pumpAndSettle();
+      expect(attempts, 1);
+      // Button must still be enabled after failure.
+      expect(tester.widget<FilledButton>(proceedBtn).onPressed, isNotNull);
+      await tester.tap(proceedBtn);
+      await tester.pumpAndSettle();
+      expect(attempts, 2);
+      expect(tester.widget<FilledButton>(proceedBtn).onPressed, isNull);
+
+      // 5. Elicitation validates required integer/constraints and omits unset optional boolean.
+      String? validatedJson;
+      final strictElicitationStep = ChatStep.fromJson(7, {
+        'type': 'CORTEX_STEP_TYPE_MCP_TOOL',
+        'status': 'CORTEX_STEP_STATUS_WAITING',
+        'requestedInteraction': {
+          'elicitation': {
+            'serverName': 'forms',
+            'message': 'Provide details',
+            'requestedSchemaJson': jsonEncode({
+              'type': 'object',
+              'required': ['age'],
+              'properties': {
+                'age': {'type': 'integer', 'title': 'Age', 'minimum': 1},
+                'optFlag': {'type': 'boolean', 'title': 'Optional flag'},
+              },
+            }),
+          },
+        },
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAgyTheme(
+            brightness: Brightness.dark,
+            seedColor: const Color(kAgyDefaultSeedArgb),
+          ),
+          home: Scaffold(
+            body: ChatStepCard(
+              step: strictElicitationStep,
+              showThinking: false,
+              codeFontSize: 13,
+              onSubmitElicitation: ({required action, contentJson}) {
+                validatedJson = contentJson;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Invalid integer must show error and NOT submit.
+      await tester.enterText(find.byType(TextField), 'abc');
+      await tester.tap(find.widgetWithText(FilledButton, 'Accept'));
+      await tester.pump();
+      expect(validatedJson, isNull);
+      expect(find.text('Enter a valid integer'), findsOneWidget);
+
+      // Valid integer submits without fabricating false for unset optional boolean.
+      await tester.enterText(find.byType(TextField), '25');
+      await tester.tap(find.widgetWithText(FilledButton, 'Accept'));
+      await tester.pump();
+      expect(validatedJson, '{"age":25}');
+    },
+  );
+
+  testWidgets(
+    'split_chat_pane shows Proceed only on latest pending requestFeedback after latest own userInput',
+    (tester) async {
+      final gate = Completer<Map<String, dynamic>>();
+      final backend = _UiBackend();
+      final ctrl = _UiController(backend: backend, gate: gate);
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+      await ctrl.openSplitConversation('split-proceed');
+
+      backend.enqueueEvent(
+        CoreEvent(
+          type: 'streamMessage',
+          raw: {
+            'streamId': 'agent_state_split',
+            'payload': {
+              'update': {
+                'conversationId': 'split-proceed',
+                'mainTrajectoryUpdate': {
+                  'stepsUpdate': {
+                    'indices': [0, 1, 2, 3],
+                    'steps': [
+                      {
+                        'type': 'CORTEX_STEP_TYPE_CODE_ACTION',
+                        'status': 'CORTEX_STEP_STATUS_DONE',
+                        'codeAction': {
+                          'isArtifactFile': true,
+                          'actionSpec': {
+                            'targetFileUri': 'file:///workspace/old_plan.md',
+                          },
+                          'artifactMetadata': {
+                            'requestFeedback': true,
+                            'summary': 'Old plan already answered.',
+                          },
+                        },
+                      },
+                      {
+                        'type': 'CORTEX_STEP_TYPE_USER_INPUT',
+                        'status': 'CORTEX_STEP_STATUS_DONE',
+                        'userInput': {'userResponse': 'Proceed'},
+                      },
+                      {
+                        'type': 'CORTEX_STEP_TYPE_CODE_ACTION',
+                        'status': 'CORTEX_STEP_STATUS_DONE',
+                        'codeAction': {
+                          'isArtifactFile': true,
+                          'actionSpec': {
+                            'targetFileUri': 'file:///workspace/mid_plan.md',
+                          },
+                          'artifactMetadata': {
+                            'requestFeedback': true,
+                            'summary': 'Superseded plan.',
+                          },
+                        },
+                      },
+                      {
+                        'type': 'CORTEX_STEP_TYPE_CODE_ACTION',
+                        'status': 'CORTEX_STEP_STATUS_DONE',
+                        'codeAction': {
+                          'isArtifactFile': true,
+                          'actionSpec': {
+                            'targetFileUri': 'file:///workspace/latest_plan.md',
+                          },
+                          'artifactMetadata': {
+                            'requestFeedback': true,
+                            'summary': 'Latest plan awaiting approval.',
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAgyTheme(
+            brightness: Brightness.dark,
+            seedColor: const Color(kAgyDefaultSeedArgb),
+          ),
+          home: Scaffold(
+            body: SplitChatPane(controller: ctrl, onOpenFile: (_) {}),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('artifact_proceed_0')), findsNothing);
+      expect(find.byKey(const ValueKey('artifact_proceed_2')), findsNothing);
+      expect(find.byKey(const ValueKey('artifact_proceed_3')), findsOneWidget);
     },
   );
 }

@@ -1627,14 +1627,47 @@ fn profile_env_overrides_with(
         if !is_windows && !env_is_nonempty(&lookup_env, "PUB_CACHE") {
             vars.push(("PUB_CACHE", real_home.join(".pub-cache").into_os_string()));
         }
-        if !env_is_nonempty(&lookup_env, "GIT_CONFIG_GLOBAL") {
-            let real_gitconfig = real_home.join(".gitconfig");
-            if real_gitconfig.is_file() {
-                vars.push(("GIT_CONFIG_GLOBAL", real_gitconfig.into_os_string()));
-            }
-        }
     }
     vars
+}
+
+/// Formats a filesystem path for Git `[include] path = ...` without relying on
+/// `GIT_CONFIG_GLOBAL` (which would suppress `$XDG_CONFIG_HOME/git/config`).
+fn format_gitconfig_include_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let normalized = if cfg!(windows) {
+        raw.replace('\\', "/")
+    } else {
+        raw.into_owned()
+    };
+    let escaped = normalized.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+/// Writes an isolated profile `.gitconfig` that includes the host's global Git
+/// configuration in Git's native precedence order (XDG config first on Windows
+/// when `XDG_CONFIG_HOME` is unset, then `~/.gitconfig`) without setting
+/// `GIT_CONFIG_GLOBAL`, so `$XDG_CONFIG_HOME/git/config` stays active.
+pub(crate) fn sync_profile_gitconfig(
+    profile_home_dir: &Path,
+    real_home_dir: &Path,
+    is_windows: bool,
+    has_explicit_xdg_config_home: bool,
+) -> std::io::Result<()> {
+    let mut contents = String::from(
+        "# Managed by Repultion to preserve host global git config inside isolated profile HOME.\n",
+    );
+    if is_windows && !has_explicit_xdg_config_home {
+        let xdg_git = real_home_dir.join(".config").join("git").join("config");
+        contents.push_str("[include]\n\tpath = ");
+        contents.push_str(&format_gitconfig_include_path(&xdg_git));
+        contents.push('\n');
+    }
+    let real_gitconfig = real_home_dir.join(".gitconfig");
+    contents.push_str("[include]\n\tpath = ");
+    contents.push_str(&format_gitconfig_include_path(&real_gitconfig));
+    contents.push('\n');
+    std::fs::write(profile_home_dir.join(".gitconfig"), contents)
 }
 
 pub(crate) fn build_server_env_overrides_with(
@@ -1725,6 +1758,22 @@ where
     let real_home_dir = BaseDirs::new().map(|b| b.home_dir().to_path_buf());
     let native_gemini_str = if let Some(ref home_dir) = profile_home_dir {
         std::fs::create_dir_all(home_dir.join(".gemini"))?;
+        if let Some(ref real_home) = real_home_dir {
+            let has_xdg = std::env::var_os("XDG_CONFIG_HOME")
+                .is_some_and(|v| !v.is_empty());
+            if let Err(err) = sync_profile_gitconfig(
+                home_dir,
+                real_home,
+                cfg!(target_os = "windows"),
+                has_xdg,
+            ) {
+                crate::diag_log::log_line(
+                    "WARN",
+                    "SERVER_ENV",
+                    &format!("failed to write profile .gitconfig: {err}"),
+                );
+            }
+        }
         real_home_dir
             .as_ref()
             .map(|home| home.join(".gemini").to_string_lossy().to_string())
@@ -2687,10 +2736,7 @@ while True:
             linux_iso.get("PUB_CACHE"),
             Some(&real_home_path.join(".pub-cache").into_os_string())
         );
-        assert_eq!(
-            linux_iso.get("GIT_CONFIG_GLOBAL"),
-            Some(&real_home_path.join(".gitconfig").into_os_string())
-        );
+        assert!(!linux_iso.contains_key("GIT_CONFIG_GLOBAL"));
         assert!(!linux_iso.contains_key("USERPROFILE"));
         assert!(!linux_iso.contains_key("APPDATA"));
         assert!(!linux_iso.contains_key("LOCALAPPDATA"));
@@ -2725,10 +2771,7 @@ while True:
             win_iso.get("RUSTUP_HOME"),
             Some(&real_home_path.join(".rustup").into_os_string())
         );
-        assert_eq!(
-            win_iso.get("GIT_CONFIG_GLOBAL"),
-            Some(&real_home_path.join(".gitconfig").into_os_string())
-        );
+        assert!(!win_iso.contains_key("GIT_CONFIG_GLOBAL"));
 
         // Existing user env vars (e.g. custom CARGO_HOME/RUSTUP_HOME/XDG_CONFIG_HOME)
         // must never be clobbered, and GIT_CONFIG_GLOBAL is omitted if ~/.gitconfig is absent.
@@ -2757,6 +2800,73 @@ while True:
             preserved.get("XDG_DATA_HOME"),
             Some(&bare_home.path().join(".local").join("share").into_os_string())
         );
+    }
+
+    #[test]
+    fn profile_gitconfig_preserves_xdg_and_home_precedence() {
+        let git_available = std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !git_available {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let real_home = dir.path().join("real-home");
+        let profile_home = dir.path().join("profile-home");
+        let xdg_git_dir = real_home.join(".config").join("git");
+        std::fs::create_dir_all(&xdg_git_dir).unwrap();
+        std::fs::create_dir_all(&profile_home).unwrap();
+
+        std::fs::write(
+            xdg_git_dir.join("config"),
+            "[credential]\n\thelper = xdg-store\n[user]\n\temail = xdg@example.com\n",
+        )
+        .unwrap();
+        std::fs::write(
+            real_home.join(".gitconfig"),
+            "[user]\n\tname = Host User\n\temail = home@example.com\n",
+        )
+        .unwrap();
+
+        let work_dir = dir.path().join("work");
+        std::fs::create_dir_all(&work_dir).unwrap();
+
+        let is_windows = cfg!(target_os = "windows");
+        sync_profile_gitconfig(&profile_home, &real_home, is_windows, false).unwrap();
+
+        // Use plain `git config --get` (the lookup mode Git commands use, which
+        // respects `[include]` directives by default, unlike `--global` without
+        // `--includes`) with `GIT_CONFIG_NOSYSTEM=1` so host system config cannot
+        // affect the assertions.
+        let run_git = |key: &str| -> String {
+            let mut cmd = std::process::Command::new("git");
+            cmd.current_dir(&work_dir)
+                .args(["config", "--get", key])
+                .env_remove("GIT_CONFIG_GLOBAL")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env_remove("XDG_CONFIG_HOME")
+                .env("HOME", &profile_home);
+            if is_windows {
+                cmd.env("USERPROFILE", &profile_home);
+            } else {
+                cmd.env("XDG_CONFIG_HOME", real_home.join(".config"));
+            }
+            let out = cmd.output().unwrap();
+            assert!(
+                out.status.success(),
+                "git config --get {key} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+
+        // XDG-only setting must stay visible.
+        assert_eq!(run_git("credential.helper"), "xdg-store");
+        // ~/.gitconfig-only setting must stay visible.
+        assert_eq!(run_git("user.name"), "Host User");
+        // ~/.gitconfig must take precedence over XDG config.
+        assert_eq!(run_git("user.email"), "home@example.com");
     }
 
     #[cfg(target_os = "linux")]

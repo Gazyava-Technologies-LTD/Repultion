@@ -164,6 +164,32 @@ class ClusterTurns {
       final streamId = 'harness_${runId}_$streamTag';
       final steps = <int, ChatStep>{};
       final isReusedCascade = reusedCascade.isNotEmpty;
+      var effectiveBaselineStepCount = baselineStepCount;
+      if (isReusedCascade) {
+        try {
+          final initialResp = await _controller.poolRpc(
+            profileId,
+            'GetCascadeTrajectorySteps',
+            {'cascadeId': cascadeId},
+            kLanguageServerService,
+            const Duration(seconds: 10),
+          );
+          if (isCancelled()) return '';
+          recordTrajectory(initialResp);
+          final initialRaw = initialResp['steps'] as List<dynamic>? ?? const [];
+          for (var i = 0; i < initialRaw.length; i++) {
+            final item = initialRaw[i];
+            if (item is Map<String, dynamic>) {
+              steps[i] = ChatStep.fromJson(i, item);
+            }
+          }
+          if (initialRaw.length > effectiveBaselineStepCount) {
+            effectiveBaselineStepCount = initialRaw.length;
+          }
+        } catch (e) {
+          reportCaughtError('HARNESS_REUSE_BASELINE', e, null, 'DEBUG');
+        }
+      }
       final postSendStepIndices = <int>{};
       var sendDispatched = !isReusedCascade;
       final completer = Completer<String>();
@@ -353,9 +379,8 @@ class ClusterTurns {
             steps[idx] = parsed;
             if (sendDispatched) {
               if (!isReusedCascade ||
-                  idx >= baselineStepCount ||
-                  prev == null ||
-                  stepChanged(prev, parsed)) {
+                  idx >= effectiveBaselineStepCount ||
+                  (prev != null && stepChanged(prev, parsed))) {
                 postSendStepIndices.add(idx);
                 if (parsed.kind == ChatStepKind.plannerResponse) {
                   observedRunningOrResponse = true;
@@ -594,9 +619,8 @@ class ClusterTurns {
                 steps[i] = parsed;
                 if (sendDispatched &&
                     (!isReusedCascade ||
-                        i >= baselineStepCount ||
-                        prev == null ||
-                        stepChanged(prev, parsed))) {
+                        i >= effectiveBaselineStepCount ||
+                        (prev != null && stepChanged(prev, parsed)))) {
                   postSendStepIndices.add(i);
                   if (parsed.kind == ChatStepKind.plannerResponse) {
                     observedRunningOrResponse = true;

@@ -162,7 +162,7 @@ class ChatStepCard extends StatefulWidget {
   final void Function({required String action, String? contentJson})?
       onSubmitElicitation;
   final bool showProceedArtifact;
-  final VoidCallback? onProceedArtifact;
+  final Future<bool> Function()? onProceedArtifact;
   final bool interactionBusy;
   final bool interactionAnswered;
   final bool? feedbackGiven;
@@ -188,6 +188,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
   bool _hovered = false;
   bool _actionsFocused = false;
   bool _copied = false;
+  bool _proceeding = false;
   bool _proceeded = false;
   bool? _feedbackGiven; // fallback when no controller/feedbackGiven prop
   String _userSelectedText = '';
@@ -222,6 +223,11 @@ class _ChatStepCardState extends State<ChatStepCard> {
     if (oldWidget.step.index != widget.step.index ||
         oldWidget.step.text != widget.step.text) {
       _userSelectedText = '';
+    }
+    if (oldWidget.step.index != widget.step.index ||
+        oldWidget.cascadeId != widget.cascadeId) {
+      _proceeding = false;
+      _proceeded = false;
     }
     _syncThinkingDuration();
   }
@@ -1692,7 +1698,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                     const SizedBox(width: 8),
                     Flexible(
                       child: Text(
-                        _proceeded
+                        _proceeding || _proceeded
                             ? context.tr('Proceeding…')
                             : context.tr('Review plan and proceed'),
                         style: textTheme.labelMedium?.copyWith(
@@ -1716,11 +1722,21 @@ class _ChatStepCardState extends State<ChatStepCard> {
                       ),
                     FilledButton.icon(
                       key: ValueKey('artifact_proceed_${step.index}'),
-                      onPressed: _proceeded
+                      onPressed: (_proceeding || _proceeded)
                           ? null
-                          : () {
-                              setState(() => _proceeded = true);
-                              widget.onProceedArtifact!();
+                          : () async {
+                              setState(() => _proceeding = true);
+                              var ok = false;
+                              try {
+                                ok = await widget.onProceedArtifact!();
+                              } catch (_) {
+                                ok = false;
+                              }
+                              if (!mounted) return;
+                              setState(() {
+                                _proceeding = false;
+                                if (ok) _proceeded = true;
+                              });
                             },
                       icon: const Icon(Symbols.play_arrow_rounded, size: 16),
                       label: Text(context.tr('Proceed')),
@@ -2440,6 +2456,10 @@ class ElicitationField {
     required this.type,
     required this.requiredField,
     this.enumValues = const [],
+    this.minimum,
+    this.maximum,
+    this.minLength,
+    this.maxLength,
   });
 
   final String name;
@@ -2448,6 +2468,10 @@ class ElicitationField {
   final String type;
   final bool requiredField;
   final List<String> enumValues;
+  final num? minimum;
+  final num? maximum;
+  final int? minLength;
+  final int? maxLength;
 }
 
 class ElicitationSpec {
@@ -2496,6 +2520,12 @@ ElicitationSpec _resolveElicitationSpec(ChatStep step) {
             final enumValues = rawEnum is List
                 ? rawEnum.map((e) => e.toString()).toList()
                 : const <String>[];
+            final minimum = val['minimum'] is num ? val['minimum'] as num : null;
+            final maximum = val['maximum'] is num ? val['maximum'] as num : null;
+            final minLength =
+                val['minLength'] is num ? (val['minLength'] as num).toInt() : null;
+            final maxLength =
+                val['maxLength'] is num ? (val['maxLength'] as num).toInt() : null;
             fields.add(
               ElicitationField(
                 name: key,
@@ -2504,6 +2534,10 @@ ElicitationSpec _resolveElicitationSpec(ChatStep step) {
                 type: type,
                 requiredField: reqList.contains(key),
                 enumValues: enumValues,
+                minimum: minimum,
+                maximum: maximum,
+                minLength: minLength,
+                maxLength: maxLength,
               ),
             );
           }
@@ -2541,8 +2575,9 @@ class ElicitationCard extends StatefulWidget {
 
 class _ElicitationCardState extends State<ElicitationCard> {
   final Map<String, TextEditingController> _textCtrls = {};
-  final Map<String, bool> _boolValues = {};
+  final Map<String, bool?> _boolValues = {};
   final Map<String, String> _enumValues = {};
+  final Map<String, String> _fieldErrors = {};
 
   @override
   void dispose() {
@@ -2558,25 +2593,95 @@ class _ElicitationCardState extends State<ElicitationCard> {
       return;
     }
     final payload = <String, dynamic>{};
+    final errors = <String, String>{};
     for (final f in widget.spec.fields) {
       if (f.type == 'boolean') {
-        payload[f.name] = _boolValues[f.name] ?? false;
+        final v = _boolValues[f.name];
+        if (v == null) {
+          if (f.requiredField) {
+            errors[f.name] = context.tr('This field is required');
+          }
+          continue;
+        }
+        payload[f.name] = v;
       } else if (f.enumValues.isNotEmpty) {
         final selected = _enumValues[f.name];
-        if (selected != null && selected.isNotEmpty) {
-          payload[f.name] = selected;
+        if (selected == null || selected.isEmpty) {
+          if (f.requiredField) {
+            errors[f.name] = context.tr('Please select an option');
+          }
+          continue;
         }
+        if (!f.enumValues.contains(selected)) {
+          errors[f.name] = context.tr('Invalid option');
+          continue;
+        }
+        payload[f.name] = selected;
       } else {
         final text = _textCtrls[f.name]?.text.trim() ?? '';
-        if (text.isEmpty) continue;
+        if (text.isEmpty) {
+          if (f.requiredField) {
+            errors[f.name] = context.tr('This field is required');
+          }
+          continue;
+        }
         if (f.type == 'integer') {
-          payload[f.name] = int.tryParse(text) ?? text;
+          final parsed = int.tryParse(text);
+          if (parsed == null) {
+            errors[f.name] = context.tr('Enter a valid integer');
+            continue;
+          }
+          if (f.minimum != null && parsed < f.minimum!) {
+            errors[f.name] = context.tr('Must be at least {0}', [f.minimum]);
+            continue;
+          }
+          if (f.maximum != null && parsed > f.maximum!) {
+            errors[f.name] = context.tr('Must be at most {0}', [f.maximum]);
+            continue;
+          }
+          payload[f.name] = parsed;
         } else if (f.type == 'number') {
-          payload[f.name] = num.tryParse(text) ?? text;
+          final parsed = double.tryParse(text);
+          if (parsed == null || !parsed.isFinite) {
+            errors[f.name] = context.tr('Enter a valid number');
+            continue;
+          }
+          if (f.minimum != null && parsed < f.minimum!) {
+            errors[f.name] = context.tr('Must be at least {0}', [f.minimum]);
+            continue;
+          }
+          if (f.maximum != null && parsed > f.maximum!) {
+            errors[f.name] = context.tr('Must be at most {0}', [f.maximum]);
+            continue;
+          }
+          payload[f.name] = parsed;
         } else {
+          if (f.minLength != null && text.length < f.minLength!) {
+            errors[f.name] = context.tr('Must be at least {0} characters', [
+              f.minLength,
+            ]);
+            continue;
+          }
+          if (f.maxLength != null && text.length > f.maxLength!) {
+            errors[f.name] = context.tr('Must be at most {0} characters', [
+              f.maxLength,
+            ]);
+            continue;
+          }
           payload[f.name] = text;
         }
       }
+    }
+    if (errors.isNotEmpty) {
+      setState(() {
+        _fieldErrors
+          ..clear()
+          ..addAll(errors);
+      });
+      return;
+    }
+    if (_fieldErrors.isNotEmpty) {
+      setState(() => _fieldErrors.clear());
     }
     widget.onSubmit(action: 'accept', contentJson: jsonEncode(payload));
   }
@@ -2628,25 +2733,42 @@ class _ElicitationCardState extends State<ElicitationCard> {
           for (final field in widget.spec.fields) ...[
             const SizedBox(height: 10),
             if (field.type == 'boolean')
-              Row(
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Checkbox(
-                    value: _boolValues[field.name] ?? false,
-                    onChanged: locked
-                        ? null
-                        : (v) => setState(
-                            () => _boolValues[field.name] = v ?? false,
-                          ),
+                  Row(
+                    children: [
+                      Checkbox(
+                        tristate: true,
+                        value: _boolValues[field.name],
+                        onChanged: locked
+                            ? null
+                            : (v) => setState(() {
+                                _boolValues[field.name] = v;
+                                _fieldErrors.remove(field.name);
+                              }),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          field.description.isNotEmpty
+                              ? '${field.label}${field.requiredField ? ' *' : ''} — ${field.description}'
+                              : '${field.label}${field.requiredField ? ' *' : ''}',
+                          style: textTheme.bodySmall,
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      field.description.isNotEmpty
-                          ? '${field.label} — ${field.description}'
-                          : field.label,
-                      style: textTheme.bodySmall,
+                  if (_fieldErrors[field.name] case final err?)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 12, top: 2),
+                      child: Text(
+                        err,
+                        style: textTheme.labelSmall?.copyWith(
+                          color: scheme.error,
+                        ),
+                      ),
                     ),
-                  ),
                 ],
               )
             else if (field.enumValues.isNotEmpty)
@@ -2654,7 +2776,7 @@ class _ElicitationCardState extends State<ElicitationCard> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    field.label,
+                    field.requiredField ? '${field.label} *' : field.label,
                     style: textTheme.labelMedium?.copyWith(
                       fontWeight: FontWeight.w600,
                     ),
@@ -2676,10 +2798,21 @@ class _ElicitationCardState extends State<ElicitationCard> {
                                   } else {
                                     _enumValues.remove(field.name);
                                   }
+                                  _fieldErrors.remove(field.name);
                                 }),
                         ),
                     ],
                   ),
+                  if (_fieldErrors[field.name] case final err?)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        err,
+                        style: textTheme.labelSmall?.copyWith(
+                          color: scheme.error,
+                        ),
+                      ),
+                    ),
                 ],
               )
             else
@@ -2689,6 +2822,11 @@ class _ElicitationCardState extends State<ElicitationCard> {
                   () => TextEditingController(),
                 ),
                 enabled: !locked,
+                onChanged: (_) {
+                  if (_fieldErrors.containsKey(field.name)) {
+                    setState(() => _fieldErrors.remove(field.name));
+                  }
+                },
                 style: textTheme.bodySmall,
                 decoration: InputDecoration(
                   labelText: field.requiredField
@@ -2697,6 +2835,7 @@ class _ElicitationCardState extends State<ElicitationCard> {
                   hintText: field.description.isNotEmpty
                       ? field.description
                       : null,
+                  errorText: _fieldErrors[field.name],
                   filled: true,
                   fillColor: scheme.surfaceContainerLow,
                   border: OutlineInputBorder(

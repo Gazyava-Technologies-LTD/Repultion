@@ -31,10 +31,10 @@ language_server
 
 `disableSidecars` omits `--enable_sidecars`, for example for `poolStartProbeWorkerAsync` probes. Isolated profiles pass `--gemini_dir <~/.gemini>` to share chats, projects, `brain` and MCP. `parse_listening_endpoint` reads the port and scheme from the startup log. Servers from 2.42.0 use HTTP and older versions use HTTPS.
 
-`build_server_env_overrides` and `profile_env_overrides` set `ANTIGRAVITY_SERVER_CSRF_TOKEN` and `AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP=1`. For isolated accounts, `resolve_profile_isolation` returns `force_file_token_storage = true` and `profiles/<folder>/home`. `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` selects `jetski-standalone-oauth-token`. The following variables point into the profile home.
+`build_server_env_overrides` and `profile_env_overrides_with` set `ANTIGRAVITY_SERVER_CSRF_TOKEN` and `AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP=1`. For isolated accounts, `resolve_profile_isolation` returns `force_file_token_storage = true` and `profiles/<folder>/home`. `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` stores the account token in `jetski-standalone-oauth-token` under the profile home, while intentionally preserving host credential and toolchain paths for child tools spawned by the agent or terminal:
 
-- Windows — `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`
-- Unix — `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`
+- Windows — isolates `USERPROFILE`; leaves `APPDATA` and `LOCALAPPDATA` inherited, anchors unset `CARGO_HOME`/`RUSTUP_HOME`, and writes `profiles/<folder>/home/.gitconfig` including host Git configs in native precedence order (XDG config then `~/.gitconfig`).
+- Unix — isolates `HOME`; anchors unset `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `CARGO_HOME`, `RUSTUP_HOME`, `PUB_CACHE` to the real home, and writes `profiles/<folder>/home/.gitconfig` including `~/.gitconfig` so both XDG and global Git configs stay active.
 
 **Known limitation (RC-15).** Other processes running as the same user may be able to read the CSRF token from the environment, and child processes may inherit it. No alternate delivery method was tested because the test environment lacked a live server binary.
 

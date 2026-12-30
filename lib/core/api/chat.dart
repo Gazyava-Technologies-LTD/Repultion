@@ -453,7 +453,7 @@ mixin ChatApi {
     cascadeId: cascadeId,
   );
 
-  Future<void> approveArtifactFeedback({
+  Future<bool> approveArtifactFeedback({
     required String artifactUri,
     String artifactName = '',
     String? cascadeId,

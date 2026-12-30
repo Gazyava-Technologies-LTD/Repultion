@@ -326,6 +326,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   bool get canPostBoardMessage =>
       !_disposed &&
       !isRunning &&
+      !_isViewingHistory &&
       _phase != HarnessPhase.awaitingPlanApproval &&
       _runMode == HarnessMode.swarm &&
       _slices.any(
@@ -645,11 +646,16 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
                 ].join('\n'))
         : trimmedPrompt;
     final isSwarm = _mode == HarnessMode.swarm;
-    if (!isSwarm &&
-        _workspaceMode == HarnessWorkspaceMode.gitWorktree &&
-        !allowDirtyWorktree) {
+    final activeWorkspaceForCheck = _controller.settings.activeWorkspaceUri;
+    final needsDirtyPreflight =
+        !allowDirtyWorktree &&
+        ((isSwarm &&
+                activeWorkspaceForCheck != null &&
+                activeWorkspaceForCheck.isNotEmpty) ||
+            (!isSwarm && _workspaceMode == HarnessWorkspaceMode.gitWorktree));
+    if (needsDirtyPreflight) {
       final seqBefore = _runSeq;
-      final workspaceUriBefore = _controller.settings.activeWorkspaceUri;
+      final workspaceUriBefore = activeWorkspaceForCheck;
       _checkingDirtyWorktree = true;
       String? warning;
       try {
@@ -659,7 +665,8 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       }
       if (_disposed ||
           seqBefore != _runSeq ||
-          _workspaceMode != HarnessWorkspaceMode.gitWorktree ||
+          (!isSwarm && _workspaceMode != HarnessWorkspaceMode.gitWorktree) ||
+          (isSwarm && _mode != HarnessMode.swarm) ||
           _controller.settings.activeWorkspaceUri != workspaceUriBefore) {
         return;
       }
@@ -1081,9 +1088,11 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
           stale,
           workspaceUri: _runWorkspaceUri,
           detached: false,
-          failSliceOnError: false,
-          reportFailure: (message) =>
-              reportCaughtError('HARNESS_SILENT_WORKTREE', message),
+          failSliceOnError: true,
+          reportFailure: (message) {
+            reportCaughtError('HARNESS_SILENT_WORKTREE', message);
+            _preflightNotes = [..._preflightNotes, message];
+          },
         );
         if (stale()) return;
       }
@@ -1271,6 +1280,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       runId,
       _slices,
       isRunning: false,
+      isCancelled: stale,
     );
     if (stale()) return;
 
@@ -1345,23 +1355,102 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       for (final name in targets)
         ?_slices.where((s) => s.rosterName == name).firstOrNull,
     ];
-    await Future.wait([
+    final bootResults = await Future.wait([
       for (final slice in targetSlices)
         _nodes.ensureNodeRunning(slice.effectiveProfileId, isCancelled: stale),
     ]);
     if (stale()) return;
 
-    await Future.wait([
+    final bootedTargetIds = <String>{};
+    for (var i = 0; i < targetSlices.length; i++) {
+      final slice = targetSlices[i];
+      if (bootResults[i]) {
+        bootedTargetIds.add(slice.profileId);
+      } else {
+        _updateSliceByProfile(
+          slice.profileId,
+          (s) => s.copyWith(
+            status: HarnessNodeRunStatus.failed,
+            error: 'Worker account failed to start for board follow-up.',
+            finishedAt: DateTime.now(),
+          ),
+        );
+      }
+    }
+
+    // If a worker's isolated worktree was cleaned up after a previous clean
+    // merge (or no longer exists on disk), recreate a fresh isolated worktree
+    // and start a fresh cascade bound to that worktree instead of reusing a
+    // session whose workspace directory was deleted.
+    final needsFreshWorktree = <HarnessSlice>[];
+    final recreatedCascadeProfileIds = <String>{};
+    if (_runWorkspaceUri != null && _runWorkspaceUri!.isNotEmpty) {
+      for (final slice in targetSlices) {
+        if (!bootedTargetIds.contains(slice.profileId)) continue;
+        final current = _slices
+            .where((s) => s.profileId == slice.profileId)
+            .firstOrNull;
+        final wtPath = current?.worktreePath;
+        final exists = wtPath != null &&
+            wtPath.isNotEmpty &&
+            await Directory(wtPath).exists();
+        if (!exists && current != null) {
+          if (wtPath != null) {
+            _updateSliceByProfile(
+              slice.profileId,
+              (s) => s.copyWith(clearWorktreePath: true),
+            );
+          }
+          needsFreshWorktree.add(current);
+          recreatedCascadeProfileIds.add(slice.profileId);
+        }
+      }
+      if (stale()) return;
+      if (needsFreshWorktree.isNotEmpty) {
+        await _worktrees.prepare(
+          runId,
+          needsFreshWorktree,
+          stale,
+          workspaceUri: _runWorkspaceUri,
+          detached: false,
+          failSliceOnError: true,
+          reportFailure: (message) {
+            reportCaughtError('HARNESS_SILENT_WORKTREE', message);
+            _preflightNotes = [..._preflightNotes, message];
+          },
+        );
+        if (stale()) return;
+      }
+    }
+
+    final runnableTargetSlices = [
       for (final slice in targetSlices)
+        if (bootedTargetIds.contains(slice.profileId))
+          ?_slices
+              .where(
+                (s) =>
+                    s.profileId == slice.profileId &&
+                    s.status != HarnessNodeRunStatus.failed,
+              )
+              .firstOrNull,
+    ];
+
+    await Future.wait([
+      for (final slice in runnableTargetSlices)
         _runNodeSlice(
           runId,
           slice.profileId,
           overridePrompt: buildSwarmBoardDeliveryPrompt(
             rosterName: slice.rosterName,
-            incomingMessages: [userMsg],
+            incomingMessages: recreatedCascadeProfileIds.contains(slice.profileId)
+                ? _boardMessages.sublist(
+                    _boardMessages.length > 10 ? _boardMessages.length - 10 : 0,
+                  )
+                : [userMsg],
             finalRound: maxSwarmRounds <= 1,
           ),
-          reuseExistingCascade: true,
+          reuseExistingCascade:
+              !recreatedCascadeProfileIds.contains(slice.profileId),
           swarmRound: 1,
         ),
     ]);
@@ -1378,7 +1467,31 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     await _autoIntegrateSwarmWorktrees(runId, stale: stale);
     if (stale()) return;
 
-    _finishRun(HarnessRunOutcome.success);
+    final targetIdSet = {for (final s in targetSlices) s.profileId};
+    final finalTargetSlices = _slices
+        .where((s) => targetIdSet.contains(s.profileId))
+        .toList();
+    final doneCount = finalTargetSlices
+        .where((s) => s.status == HarnessNodeRunStatus.completed)
+        .length;
+    final failedCount = finalTargetSlices
+        .where(
+          (s) =>
+              s.status == HarnessNodeRunStatus.failed ||
+              s.status == HarnessNodeRunStatus.timedOut,
+        )
+        .length;
+    final outcome = doneCount == 0
+        ? HarnessRunOutcome.failed
+        : (failedCount > 0
+              ? HarnessRunOutcome.partial
+              : HarnessRunOutcome.success);
+    _finishRun(
+      outcome,
+      outcome == HarnessRunOutcome.failed
+          ? 'All targeted Swarm workers failed during board follow-up.'
+          : null,
+    );
     await _history.flush();
   }
 
@@ -1399,8 +1512,13 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         .firstOrNull;
     if (slice == null) return;
     final wtPath = slice.worktreePath;
-    if (_runMode != HarnessMode.swarm &&
-        _runWorkspaceMode == HarnessWorkspaceMode.gitWorktree &&
+    final requiresIsolatedWorktree =
+        (_runMode == HarnessMode.swarm &&
+            _runWorkspaceUri != null &&
+            _runWorkspaceUri!.isNotEmpty) ||
+        (_runMode != HarnessMode.swarm &&
+            _runWorkspaceMode == HarnessWorkspaceMode.gitWorktree);
+    if (requiresIsolatedWorktree &&
         (wtPath == null || _worktrees.isCleaningRun(runId))) {
       _updateSliceByProfile(
         sliceProfileId,
@@ -1465,8 +1583,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
             : slice.prompt);
 
     final includeWorkerWorkspace = _runMode == HarnessMode.swarm
-        ? (wtUri != null ||
-              (_runWorkspaceUri != null && _runWorkspaceUri!.isNotEmpty))
+        ? wtUri != null
         : switch (_runWorkspaceMode) {
             HarnessWorkspaceMode.sharedWorkspace => true,
             HarnessWorkspaceMode.gitWorktree => wtUri != null,
@@ -1489,7 +1606,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         workspaceMode: _runMode == HarnessMode.swarm
             ? (wtUri != null
                   ? HarnessWorkspaceMode.gitWorktree
-                  : HarnessWorkspaceMode.sharedWorkspace)
+                  : HarnessWorkspaceMode.readOnly)
             : _runWorkspaceMode,
         workspaceUri: _runWorkspaceUri,
         runId: runId,

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/chat/queue.dart';
 import 'package:agy_client/core/models.dart';
@@ -1100,6 +1102,84 @@ void main() {
         expect(find.byType(SplitChatPane), findsNothing);
         expect(find.byType(InspectorPanel), findsNothing);
         await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    test(
+      'askSideQuestion rejects invalid custom model before StartCascade and delayed StartCascade does not open beside another chat',
+      () async {
+        const tinyPng = PendingAttachment(
+          name: 'shot.png',
+          mimeType: 'image/png',
+          base64Data:
+              'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
+        );
+        final startGate = Completer<Map<String, dynamic>>();
+        final ctrl = _BtwTestController(
+          backend: FakeNativeBackend(
+            nativeLoaded: false,
+            serverState: 'running',
+            supportsEventWakeup: true,
+            initialSettings: const ClientSettings(autoStartServer: false),
+          ),
+          rpcHandler: (method, body, _, _) async {
+            if (method == 'StartCascade') {
+              return startGate.future;
+            }
+            if (method == 'GetCascadeTrajectorySteps') {
+              return {'steps': const []};
+            }
+            return const {};
+          },
+        );
+        addTearDown(ctrl.dispose);
+
+        await ctrl.initialize();
+        await ctrl.selectConversation('conv-a');
+
+        // 1. Invalid custom model fails before creating a fork so draft/attachments are preserved.
+        ctrl.selectSplitModel(
+          const ModelOption(
+            id: 'custom:broken',
+            label: 'Broken Custom',
+            isCustom: true,
+          ),
+        );
+        final rejected = await ctrl.askSideQuestion(
+          'check media',
+          attachments: const [tinyPng],
+        );
+        expect(rejected, isFalse);
+        expect(
+          ctrl.rpcCalls.where((c) => c.method == 'StartCascade'),
+          isEmpty,
+        );
+
+        // 2. Delayed StartCascade while user switches from conv-a to conv-b
+        // must NOT open conv-a's fork beside conv-b, while still sending the question.
+        ctrl.selectSplitModel(
+          const ModelOption(
+            id: 'gemini-pro',
+            label: 'Gemini Pro',
+            modelEnum: 'MODEL_PLACEHOLDER_M26',
+          ),
+        );
+        final asking = ctrl.askSideQuestion('delayed side question');
+        await Future<void>.delayed(Duration.zero);
+        await ctrl.selectConversation('conv-b');
+        startGate.complete({'cascadeId': 'sq-delayed', 'trajectoryId': 't-del'});
+        final ok = await asking;
+        expect(ok, isTrue);
+        expect(ctrl.activeCascadeId, 'conv-b');
+        expect(ctrl.splitCascadeId, isNull);
+        expect(
+          ctrl.rpcCalls.any(
+            (c) =>
+                c.method == 'SendUserCascadeMessage' &&
+                c.body['cascadeId'] == 'sq-delayed',
+          ),
+          isTrue,
+        );
       },
     );
   });

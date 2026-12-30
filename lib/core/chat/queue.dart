@@ -572,7 +572,7 @@ class MessageQueue {
     return false;
   }
 
-  Future<void> sendSplitMessageForId(
+  Future<bool> sendSplitMessageForId(
     String cascadeId,
     String text,
     ModelOption? model, {
@@ -584,15 +584,15 @@ class MessageQueue {
         _session.switchingProfile ||
         (trimmed.isEmpty && attachments.isEmpty) ||
         !_session.serverStatus.isRunning) {
-      return;
+      return false;
     }
     if (model != null && model.isCustom && !model.hasValidProtocolModel) {
       _session.lastError =
           'Custom model "${model.label}" has an unknown or unavailable base model.';
       _notify({ChangeSlice.server});
-      return;
+      return false;
     }
-    if (_retryUnconfirmedSend(cascadeId, trimmed, attachments)) return;
+    if (_retryUnconfirmedSend(cascadeId, trimmed, attachments)) return true;
     final request = _buildMessageRequest(
       isCloud: _state.isCloudConversation(cascadeId),
       model: model,
@@ -622,7 +622,7 @@ class MessageQueue {
         ChangeSlice.sidebar,
       });
       unawaited(_dispatchQueuedMessage(cascadeId));
-      return;
+      return true;
     }
     await _sendDirectMessage(
       cascadeId,
@@ -632,6 +632,7 @@ class MessageQueue {
       modelLabel: model?.label,
       immediate: forceImmediate,
     );
+    return true;
   }
 
   Future<void> sendQueuedMessageNow(QueuedChatMessage message) async {

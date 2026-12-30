@@ -10,6 +10,25 @@ import '../../design/design.dart';
 import '../../theme.dart' show kCodeFontFamily;
 import '../../widgets/ansi_terminal_view.dart' show parseAnsiToTextSpans;
 
+/// Resolves the active background task consistently across both the inspector
+/// header pill and the output body: explicit selection wins, otherwise the
+/// first running task, otherwise the first recorded task.
+BackgroundTaskItem? resolveSelectedBackgroundTask(
+  List<BackgroundTaskItem> tasks,
+  String? selectedTaskId,
+) {
+  if (tasks.isEmpty) return null;
+  if (selectedTaskId != null && selectedTaskId.isNotEmpty) {
+    for (final t in tasks) {
+      if (t.id == selectedTaskId) return t;
+    }
+  }
+  for (final t in tasks) {
+    if (t.isRunning) return t;
+  }
+  return tasks.first;
+}
+
 /// Side-panel viewer matching Antigravity 2.0's `Background Task Output`
 /// view: command header, numbered monospace log output, and a collapsible
 /// right-hand `Background Tasks` list.
@@ -95,7 +114,8 @@ class _InspectorBackgroundTasksTabState
     }
     if (widget.focusedTaskId != oldWidget.focusedTaskId &&
         widget.focusedTaskId != null &&
-        widget.focusedTaskId!.isNotEmpty) {
+        widget.focusedTaskId!.isNotEmpty &&
+        widget.focusedTaskId != _selectedTaskId) {
       _selectedTaskId = widget.focusedTaskId;
       _resetOutputForScopeChange();
       _syncSelectionAndPoll();
@@ -180,19 +200,8 @@ class _InspectorBackgroundTasksTabState
     unawaited(_fetchOutput(task, silent: true));
   }
 
-  BackgroundTaskItem? _resolveSelected(List<BackgroundTaskItem> tasks) {
-    if (tasks.isEmpty) return null;
-    final want = _selectedTaskId;
-    if (want != null && want.isNotEmpty) {
-      for (final t in tasks) {
-        if (t.id == want) return t;
-      }
-    }
-    for (final t in tasks) {
-      if (t.isRunning) return t;
-    }
-    return tasks.first;
-  }
+  BackgroundTaskItem? _resolveSelected(List<BackgroundTaskItem> tasks) =>
+      resolveSelectedBackgroundTask(tasks, _selectedTaskId);
 
   void _syncSelectionAndPoll() {
     final tasks = widget.controller.activeBackgroundTasks;
