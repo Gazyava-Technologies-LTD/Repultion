@@ -207,25 +207,24 @@ class _InspectorMemrovaTabState extends State<InspectorMemrovaTab> {
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: SegmentedButton<_MemrovaInspectorSection>(
-            showSelectedIcon: false,
-            segments: [
-              ButtonSegment(
+          child: ExpressiveSlidingToggle<_MemrovaInspectorSection>(
+            options: [
+              ExpressiveToggleOption(
                 value: _MemrovaInspectorSection.context,
-                label: Text(context.tr('Context')),
+                label: context.tr('Context'),
               ),
-              ButtonSegment(
+              ExpressiveToggleOption(
                 value: _MemrovaInspectorSection.handoffs,
-                label: Text(context.tr('Handoffs')),
+                label: context.tr('Handoffs'),
               ),
-              ButtonSegment(
+              ExpressiveToggleOption(
                 value: _MemrovaInspectorSection.search,
-                label: Text(context.tr('Search')),
+                label: context.tr('Search'),
               ),
             ],
-            selected: {_section},
-            onSelectionChanged: (sel) {
-              setState(() => _section = sel.first);
+            selected: _section,
+            onSelected: (next) {
+              setState(() => _section = next);
             },
           ),
         ),
@@ -248,11 +247,22 @@ class _InspectorMemrovaTabState extends State<InspectorMemrovaTab> {
           ),
         const SizedBox(height: 8),
         Expanded(
-          child: switch (_section) {
-            _MemrovaInspectorSection.context => _buildContextSection(context),
-            _MemrovaInspectorSection.handoffs => _buildHandoffsSection(context),
-            _MemrovaInspectorSection.search => _buildSearchSection(context),
-          },
+          child: ExpressiveFadeSlideSwitcher(
+            duration: ExpressiveMotion.durationFast,
+            slideOffset: const Offset(0, 0.014),
+            child: KeyedSubtree(
+              key: ValueKey(_section),
+              child: switch (_section) {
+                _MemrovaInspectorSection.context => _buildContextSection(
+                  context,
+                ),
+                _MemrovaInspectorSection.handoffs => _buildHandoffsSection(
+                  context,
+                ),
+                _MemrovaInspectorSection.search => _buildSearchSection(context),
+              },
+            ),
+          ),
         ),
       ],
     );

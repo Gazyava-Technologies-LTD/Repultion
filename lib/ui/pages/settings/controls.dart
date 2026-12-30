@@ -165,6 +165,42 @@ Widget settingsActionRow({
   },
 );
 
+class _SmoothSettingsListView extends StatefulWidget {
+  const _SmoothSettingsListView({
+    required this.storageKey,
+    required this.padding,
+    required this.children,
+  });
+
+  final Key storageKey;
+  final EdgeInsetsGeometry padding;
+  final List<Widget> children;
+
+  @override
+  State<_SmoothSettingsListView> createState() =>
+      _SmoothSettingsListViewState();
+}
+
+class _SmoothSettingsListViewState extends State<_SmoothSettingsListView> {
+  final SmoothScrollController _scrollCtrl = SmoothScrollController();
+
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      key: widget.storageKey,
+      controller: _scrollCtrl,
+      padding: widget.padding,
+      children: widget.children,
+    );
+  }
+}
+
 Widget pageShell(
   BuildContext context, {
   required SettingsPageId page,
@@ -174,8 +210,8 @@ Widget pageShell(
   required List<Widget> children,
 }) {
   final theme = Theme.of(context);
-  return ListView(
-    key: PageStorageKey((page, projectId)),
+  return _SmoothSettingsListView(
+    storageKey: PageStorageKey((page, projectId)),
     // Leave the close button its own gutter, including while scrolling.
     padding: const EdgeInsetsDirectional.fromSTEB(24, 18, 48, 24),
     children: [
@@ -268,7 +304,8 @@ Widget choiceGroup(
 }) {
   final theme = Theme.of(context);
   final scheme = theme.colorScheme;
-  final duration = MediaQuery.disableAnimationsOf(context)
+  final reduceMotion = MediaQuery.disableAnimationsOf(context);
+  final duration = reduceMotion
       ? Duration.zero
       : ExpressiveMotion.durationFast;
 
@@ -288,6 +325,12 @@ Widget choiceGroup(
               last ? ExpressiveShape.full : ExpressiveShape.small,
             ),
           );
+    final checkBadge = active
+        ? const Padding(
+            padding: EdgeInsetsDirectional.only(end: 4),
+            child: Icon(Symbols.check_rounded, size: 16),
+          )
+        : const SizedBox.shrink();
     return Semantics(
       selected: active,
       inMutuallyExclusiveGroup: true,
@@ -319,10 +362,25 @@ Widget choiceGroup(
           mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            if (active) ...[
-              const Icon(Symbols.check_rounded, size: 16),
-              const SizedBox(width: 4),
-            ],
+            if (reduceMotion)
+              checkBadge
+            else
+              AnimatedSize(
+                duration: duration,
+                curve: ExpressiveMotion.emphasizedDecelerate,
+                alignment: AlignmentDirectional.centerStart,
+                child: AnimatedOpacity(
+                  opacity: active ? 1.0 : 0.0,
+                  duration: duration,
+                  curve: ExpressiveMotion.emphasizedDecelerate,
+                  child: AnimatedScale(
+                    scale: active ? 1.0 : 0.65,
+                    duration: duration,
+                    curve: ExpressiveMotion.emphasizedDecelerate,
+                    child: checkBadge,
+                  ),
+                ),
+              ),
             Flexible(child: Text(label, textAlign: TextAlign.center)),
           ],
         ),
@@ -330,51 +388,57 @@ Widget choiceGroup(
     );
   }
 
-  return LayoutBuilder(
-    builder: (context, constraints) {
-      final scaler = MediaQuery.textScalerOf(context);
-      final direction = Directionality.of(context);
-      // Reserve the check and padding in every segment so a selection never
-      // changes the wrapping or moves the next button out from under the pointer.
-      final widths = [
-        for (final option in options)
-          TextPainter.computeWidth(
-            text: TextSpan(text: option.$2, style: theme.textTheme.labelLarge),
-            textScaler: scaler,
-            textDirection: direction,
-          ).ceilToDouble() + 50,
-      ];
-      const gap = 3.0;
-      final rowWidth = widths.reduce((a, b) => a + b + gap);
-      final fits = rowWidth <= constraints.maxWidth;
-      final pairs = options.length == 4 &&
-          widths.every((w) => w * 2 + gap <= constraints.maxWidth);
-      final columns = fits ? options.length : (pairs ? 2 : 1);
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: 4,
-        children: [
-          for (var start = 0; start < options.length; start += columns)
-            IntrinsicHeight(
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                spacing: gap,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (var i = 0; i < columns; i++)
-                    SizedBox(
-                      width: fits
-                          ? widths[start + i]
-                          : (constraints.maxWidth + gap) / columns - gap,
-                      child: choice(start + i, first: i == 0, last: i == columns - 1),
-                    ),
-                ],
+  return RepaintBoundary(
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        final scaler = MediaQuery.textScalerOf(context);
+        final direction = Directionality.of(context);
+        // Reserve the check and padding in every segment so a selection never
+        // changes the wrapping or moves the next button out from under the pointer.
+        final widths = [
+          for (final option in options)
+            TextPainter.computeWidth(
+              text: TextSpan(text: option.$2, style: theme.textTheme.labelLarge),
+              textScaler: scaler,
+              textDirection: direction,
+            ).ceilToDouble() + 50,
+        ];
+        const gap = 3.0;
+        final rowWidth = widths.reduce((a, b) => a + b + gap);
+        final fits = rowWidth <= constraints.maxWidth;
+        final pairs = options.length == 4 &&
+            widths.every((w) => w * 2 + gap <= constraints.maxWidth);
+        final columns = fits ? options.length : (pairs ? 2 : 1);
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 4,
+          children: [
+            for (var start = 0; start < options.length; start += columns)
+              IntrinsicHeight(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: gap,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var i = 0; i < columns; i++)
+                      SizedBox(
+                        width: fits
+                            ? widths[start + i]
+                            : (constraints.maxWidth + gap) / columns - gap,
+                        child: choice(
+                          start + i,
+                          first: i == 0,
+                          last: i == columns - 1,
+                        ),
+                      ),
+                  ],
+                ),
               ),
-            ),
-        ],
-      );
-    },
+          ],
+        );
+      },
+    ),
   );
 }
 

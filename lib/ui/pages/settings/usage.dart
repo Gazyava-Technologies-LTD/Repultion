@@ -219,15 +219,35 @@ class _QuotaUsageSettingsState extends State<QuotaUsageSettings> {
                     crossAxisAlignment: CrossAxisAlignment.baseline,
                     textBaseline: TextBaseline.alphabetic,
                     children: [
-                      Text(
-                        remainingPct != null ? '$remainingPct' : '—',
-                        key: const ValueKey('usage_remaining_pct'),
-                        style: theme.textTheme.displaySmall?.copyWith(
-                          fontWeight: FontWeight.w600,
-                          color: scheme.onSurface,
-                          fontFeatures: const [FontFeature.tabularFigures()],
+                      if (remainingPct != null)
+                        TweenAnimationBuilder<double>(
+                          tween: Tween<double>(end: remainingPct.toDouble()),
+                          duration: MediaQuery.disableAnimationsOf(context)
+                              ? Duration.zero
+                              : ExpressiveMotion.durationDefault,
+                          curve: ExpressiveMotion.emphasizedDecelerate,
+                          builder: (context, val, _) => Text(
+                            '${val.round()}',
+                            key: const ValueKey('usage_remaining_pct'),
+                            style: theme.textTheme.displaySmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                              color: scheme.onSurface,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        )
+                      else
+                        Text(
+                          '—',
+                          key: const ValueKey('usage_remaining_pct'),
+                          style: theme.textTheme.displaySmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                            color: scheme.onSurface,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
                         ),
-                      ),
                       if (remainingPct != null) ...[
                         const SizedBox(width: 4),
                         Text(
@@ -307,23 +327,29 @@ class _QuotaUsageSettingsState extends State<QuotaUsageSettings> {
                 ],
               ),
               const SizedBox(height: 14),
-              ClipRRect(
-                borderRadius: ExpressiveShape.radius(ExpressiveShape.full),
-                child: Container(
-                  height: 12,
-                  color: scheme.surfaceContainerHighest,
-                  alignment: AlignmentDirectional.centerStart,
-                  child: AnimatedFractionallySizedBox(
-                    duration: MediaQuery.disableAnimationsOf(context)
-                        ? Duration.zero
-                        : ExpressiveMotion.durationDefault,
-                    curve: ExpressiveMotion.emphasizedDecelerate,
-                    widthFactor: remainingFraction ?? 0.0,
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: barColor,
-                        borderRadius: ExpressiveShape.radius(
-                          ExpressiveShape.full,
+              RepaintBoundary(
+                child: ClipRRect(
+                  borderRadius: ExpressiveShape.radius(ExpressiveShape.full),
+                  child: Container(
+                    height: 12,
+                    color: scheme.surfaceContainerHighest,
+                    alignment: AlignmentDirectional.centerStart,
+                    child: AnimatedFractionallySizedBox(
+                      duration: MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : ExpressiveMotion.durationDefault,
+                      curve: ExpressiveMotion.emphasizedDecelerate,
+                      widthFactor: remainingFraction ?? 0.0,
+                      child: AnimatedContainer(
+                        duration: MediaQuery.disableAnimationsOf(context)
+                            ? Duration.zero
+                            : ExpressiveMotion.durationFast,
+                        curve: ExpressiveMotion.emphasizedDecelerate,
+                        decoration: BoxDecoration(
+                          color: barColor,
+                          borderRadius: ExpressiveShape.radius(
+                            ExpressiveShape.full,
+                          ),
                         ),
                       ),
                     ),
@@ -368,26 +394,26 @@ class _QuotaUsageSettingsState extends State<QuotaUsageSettings> {
                 color: scheme.onSurface,
               ),
             ),
-            SegmentedButton<QuotaUsageRange>(
+            ExpressiveSlidingToggle<QuotaUsageRange>(
               key: const ValueKey('usage_range_selector'),
-              showSelectedIcon: false,
-              segments: [
-                ButtonSegment(
+              expand: false,
+              options: [
+                ExpressiveToggleOption(
                   value: QuotaUsageRange.hours,
-                  label: Text(context.tr('Hours')),
+                  label: context.tr('Hours'),
                 ),
-                ButtonSegment(
+                ExpressiveToggleOption(
                   value: QuotaUsageRange.days,
-                  label: Text(context.tr('Days')),
+                  label: context.tr('Days'),
                 ),
-                ButtonSegment(
+                ExpressiveToggleOption(
                   value: QuotaUsageRange.weeks,
-                  label: Text(context.tr('Weeks')),
+                  label: context.tr('Weeks'),
                 ),
               ],
-              selected: {_range},
-              onSelectionChanged: (sel) => setState(() {
-                _range = sel.first;
+              selected: _range,
+              onSelected: (next) => setState(() {
+                _range = next;
                 _selectedBarIndex = null;
               }),
             ),
@@ -403,12 +429,24 @@ class _QuotaUsageSettingsState extends State<QuotaUsageSettings> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                insightText,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w600,
-                  height: 1.35,
-                  color: scheme.onSurface,
+              AnimatedSwitcher(
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : ExpressiveMotion.durationFast,
+                switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+                switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+                layoutBuilder: (current, previous) => Stack(
+                  alignment: AlignmentDirectional.centerStart,
+                  children: [...previous, ?current],
+                ),
+                child: Text(
+                  insightText,
+                  key: ValueKey(insightText),
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    height: 1.35,
+                    color: scheme.onSurface,
+                  ),
                 ),
               ),
               const Divider(height: 24),
@@ -420,51 +458,73 @@ class _QuotaUsageSettingsState extends State<QuotaUsageSettings> {
                   _kpiColumn(
                     context,
                     label: context.tr('Average'),
-                    value: '${chart.averagePct.round()}',
+                    numericValue: chart.averagePct,
                     labelColor: scheme.onSurfaceVariant,
                     valueColor: scheme.onSurfaceVariant,
                   ),
                   _kpiColumn(
                     context,
                     label: currentMetricLabel,
-                    value: '${chart.currentPct.round()}',
+                    numericValue: chart.currentPct,
                     labelColor: scheme.primary,
                     valueColor: scheme.primary,
                   ),
-                  if (selectedBar != null)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.surfaceContainerHigh,
-                        borderRadius: ExpressiveShape.radius(
-                          ExpressiveShape.small,
-                        ),
-                      ),
-                      child: Text(
-                        _range == QuotaUsageRange.hours || selectedBar.isCurrent
-                            ? '${selectedBar.fullLabel} · ${selectedBar.totalPct.round()}%'
-                            : _range == QuotaUsageRange.weeks
-                            ? '${selectedBar.fullLabel} · ${selectedBar.totalPct.round()}% (${context.tr('{0}% to same weekday', [selectedBar.toCurrentCutoffPct.round()])})'
-                            : '${selectedBar.fullLabel} · ${selectedBar.totalPct.round()}% (${context.tr('{0}% by {1}', [selectedBar.toCurrentCutoffPct.round(), clockText])})',
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          color: scheme.onSurface,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                    ),
+                  AnimatedSwitcher(
+                    duration: MediaQuery.disableAnimationsOf(context)
+                        ? Duration.zero
+                        : ExpressiveMotion.durationSnappy,
+                    switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+                    switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+                    child: selectedBar != null
+                        ? Container(
+                            key: ValueKey(
+                              'bar_${_range.name}_${_selectedBarIndex}_${selectedBar.totalPct.round()}',
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: scheme.surfaceContainerHigh,
+                              borderRadius: ExpressiveShape.radius(
+                                ExpressiveShape.small,
+                              ),
+                            ),
+                            child: Text(
+                              _range == QuotaUsageRange.hours ||
+                                      selectedBar.isCurrent
+                                  ? '${selectedBar.fullLabel} · ${selectedBar.totalPct.round()}%'
+                                  : _range == QuotaUsageRange.weeks
+                                  ? '${selectedBar.fullLabel} · ${selectedBar.totalPct.round()}% (${context.tr('{0}% to same weekday', [selectedBar.toCurrentCutoffPct.round()])})'
+                                  : '${selectedBar.fullLabel} · ${selectedBar.totalPct.round()}% (${context.tr('{0}% by {1}', [selectedBar.toCurrentCutoffPct.round(), clockText])})',
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                color: scheme.onSurface,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
                 ],
               ),
               const SizedBox(height: 20),
-              _QuotaBurnBarChart(
-                summary: chart,
-                selectedIndex: _selectedBarIndex,
-                averageLabel: context.tr('Average'),
-                onSelectBar: (idx) => setState(() {
-                  _selectedBarIndex = _selectedBarIndex == idx ? null : idx;
-                }),
+              ExpressiveFadeSlideSwitcher(
+                fillStack: false,
+                duration: ExpressiveMotion.durationFast,
+                slideOffset: const Offset(0, 0.02),
+                child: KeyedSubtree(
+                  key: ValueKey(_range),
+                  child: _QuotaBurnBarChart(
+                    summary: chart,
+                    selectedIndex: _selectedBarIndex,
+                    averageLabel: context.tr('Average'),
+                    onSelectBar: (idx) => setState(() {
+                      _selectedBarIndex = _selectedBarIndex == idx ? null : idx;
+                    }),
+                  ),
+                ),
               ),
               const SizedBox(height: 14),
               Wrap(
@@ -608,11 +668,14 @@ class _QuotaUsageSettingsState extends State<QuotaUsageSettings> {
   Widget _kpiColumn(
     BuildContext context, {
     required String label,
-    required String value,
+    required double numericValue,
     required Color labelColor,
     required Color valueColor,
   }) {
     final theme = Theme.of(context);
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : ExpressiveMotion.durationDefault;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -630,12 +693,17 @@ class _QuotaUsageSettingsState extends State<QuotaUsageSettings> {
           crossAxisAlignment: CrossAxisAlignment.baseline,
           textBaseline: TextBaseline.alphabetic,
           children: [
-            Text(
-              value,
-              style: theme.textTheme.headlineMedium?.copyWith(
-                color: valueColor,
-                fontWeight: FontWeight.w600,
-                fontFeatures: const [FontFeature.tabularFigures()],
+            TweenAnimationBuilder<double>(
+              tween: Tween<double>(end: numericValue),
+              duration: duration,
+              curve: ExpressiveMotion.emphasizedDecelerate,
+              builder: (context, val, _) => Text(
+                '${val.round()}',
+                style: theme.textTheme.headlineMedium?.copyWith(
+                  color: valueColor,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
               ),
             ),
             const SizedBox(width: 2),
@@ -809,13 +877,21 @@ class _QuotaBurnBarChart extends StatelessWidget {
                 children: [
                   // Horizontal average baseline across the chart.
                   if (summary.averagePct > 0.1) ...[
-                    Positioned(
+                    AnimatedPositioned(
+                      duration: MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : ExpressiveMotion.durationDefault,
+                      curve: ExpressiveMotion.emphasizedDecelerate,
                       left: 0,
                       right: 0,
                       bottom: avgBottom,
                       child: Container(height: 1.5, color: lineColor),
                     ),
-                    Positioned(
+                    AnimatedPositioned(
+                      duration: MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : ExpressiveMotion.durationDefault,
+                      curve: ExpressiveMotion.emphasizedDecelerate,
                       right: 0,
                       bottom: avgBottom > chartHeight - 28
                           ? math.max(0.0, avgBottom - 20)
@@ -937,6 +1013,9 @@ class _QuotaBurnBarChart extends StatelessWidget {
             (bar.toCurrentCutoffPct / maxValue).clamp(0.0, 1.0) * chartHeight,
           )
         : 0.0;
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : ExpressiveMotion.durationDefault;
     final tooltip = '${bar.fullLabel}: ${bar.totalPct.round()}%';
 
     return Tooltip(
@@ -948,7 +1027,9 @@ class _QuotaBurnBarChart extends StatelessWidget {
           height: chartHeight,
           child: Align(
             alignment: Alignment.bottomCenter,
-            child: Container(
+            child: AnimatedContainer(
+              duration: duration,
+              curve: ExpressiveMotion.emphasizedDecelerate,
               width: barWidth,
               height: fullHeight,
               decoration: BoxDecoration(
@@ -967,10 +1048,14 @@ class _QuotaBurnBarChart extends StatelessWidget {
               ),
               clipBehavior: Clip.antiAlias,
               alignment: Alignment.bottomCenter,
-              child: !bar.isCurrent && cutoffHeight > 0
-                  ? Container(
+              child: !bar.isCurrent
+                  ? AnimatedContainer(
+                      duration: duration,
+                      curve: ExpressiveMotion.emphasizedDecelerate,
                       width: barWidth,
-                      height: math.min(cutoffHeight, fullHeight),
+                      height: cutoffHeight > 0
+                          ? math.min(cutoffHeight, fullHeight)
+                          : 0.0,
                       decoration: BoxDecoration(
                         color: cutoffColor,
                         borderRadius: BorderRadius.all(radius),

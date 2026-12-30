@@ -84,7 +84,6 @@ class _SettingsPageState extends State<SettingsPage> {
     final ctrl = widget.controller;
     final scheme = Theme.of(context).colorScheme;
 
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return ColoredBox(
       color: scheme.surfaceContainerLow,
       child: Row(
@@ -113,27 +112,9 @@ class _SettingsPageState extends State<SettingsPage> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  AnimatedSwitcher(
-                    duration: reduceMotion ? Duration.zero : ExpressiveMotion.durationFast,
-                    switchInCurve: ExpressiveMotion.emphasizedDecelerate,
-                    switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
-                    layoutBuilder: (current, previous) => Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        for (final page in [...previous, ?current])
-                          ExcludeFocus(
-                            key: page.key,
-                            excluding: page != current,
-                            child: ExcludeSemantics(
-                              excluding: page != current,
-                              child: IgnorePointer(
-                                ignoring: page != current,
-                                child: page,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
+                  ExpressiveFadeSlideSwitcher(
+                    duration: ExpressiveMotion.durationFast,
+                    slideOffset: const Offset(0, 0.014),
                     child: KeyedSubtree(
                       key: ValueKey((_activePage, _selectedProjectId)),
                       child: _buildActivePageContent(ctrl),

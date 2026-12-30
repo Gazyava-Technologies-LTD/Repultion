@@ -599,7 +599,8 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
         children: [
           _buildHeader(context, ctrl),
           Expanded(
-            child: AnimatedSwitcher(
+            child: RepaintBoundary(
+              child: AnimatedSwitcher(
               duration: MediaQuery.disableAnimationsOf(context)
                   ? Duration.zero
                   : ExpressiveMotion.durationFast,
@@ -663,6 +664,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
                 },
               ),
             ),
+            ),
           ),
         ],
       ),
@@ -670,76 +672,43 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   }
 
   Widget _buildSwarmOrClusterTab(BuildContext context, AgyController ctrl) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-
-    Widget subPill(int index, IconData icon, String label) {
-      final active = _swarmSubTab == index;
-      final foreground = active
-          ? scheme.onSecondaryContainer
-          : scheme.onSurfaceVariant;
-      final radius = ExpressiveShape.radius(ExpressiveShape.small);
-      return Expanded(
-        child: Semantics(
-          selected: active,
-          child: Material(
-            color: active ? scheme.secondaryContainer : Colors.transparent,
-            borderRadius: radius,
-            animationDuration: MediaQuery.disableAnimationsOf(context)
-                ? Duration.zero
-                : ExpressiveMotion.durationFast,
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: () => setState(() => _swarmSubTab = index),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 30),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(icon, size: 16, color: foreground),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          label,
-                          textAlign: TextAlign.center,
-                          style: textTheme.labelMedium?.copyWith(
-                            color: foreground,
-                            fontWeight: active ? FontWeight.w600 : null,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(8, 2, 8, 4),
-          child: Row(
-            spacing: 4,
-            children: [
-              subPill(0, Symbols.memory_rounded, context.tr('Account Cluster')),
-              subPill(1, Symbols.hub_rounded, context.tr('Swarm Board')),
+          padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
+          child: ExpressiveSlidingToggle<int>(
+            corner: ExpressiveShape.small,
+            options: [
+              ExpressiveToggleOption(
+                value: 0,
+                label: context.tr('Account Cluster'),
+                icon: Symbols.memory_rounded,
+              ),
+              ExpressiveToggleOption(
+                value: 1,
+                label: context.tr('Swarm Board'),
+                icon: Symbols.hub_rounded,
+              ),
             ],
+            selected: _swarmSubTab,
+            onSelected: (index) => setState(() => _swarmSubTab = index),
           ),
         ),
         Expanded(
-          child: _swarmSubTab == 0
-              ? AccountHarnessPanel(controller: ctrl)
-              : SwarmPanel(controller: ctrl),
+          child: ExpressiveFadeSlideSwitcher(
+            duration: ExpressiveMotion.durationFast,
+            slideOffset: const Offset(0, 0.014),
+            child: _swarmSubTab == 0
+                ? KeyedSubtree(
+                    key: const ValueKey('swarm-sub-cluster'),
+                    child: AccountHarnessPanel(controller: ctrl),
+                  )
+                : KeyedSubtree(
+                    key: const ValueKey('swarm-sub-board'),
+                    child: SwarmPanel(controller: ctrl),
+                  ),
+          ),
         ),
       ],
     );

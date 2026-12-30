@@ -425,6 +425,9 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
   Widget _pillTab(BuildContext context, int idx, String label) {
     final scheme = Theme.of(context).colorScheme;
     final selected = _tab == idx;
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : ExpressiveMotion.durationFast;
     const shape = BorderRadius.all(Radius.circular(7));
     return Semantics(
       key: _tabKeys.putIfAbsent(idx, GlobalKey.new),
@@ -432,9 +435,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
       child: Material(
         color: selected ? scheme.secondaryContainer : Colors.transparent,
         borderRadius: shape,
-        animationDuration: MediaQuery.disableAnimationsOf(context)
-            ? Duration.zero
-            : ExpressiveMotion.durationFast,
+        animationDuration: duration,
         child: InkWell(
           borderRadius: shape,
           onTap: () {
@@ -459,14 +460,21 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
               child: Center(
-                child: Text(
-                  label,
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    color: selected
-                        ? scheme.onSecondaryContainer
-                        : scheme.onSurfaceVariant,
-                  ),
+                child: AnimatedDefaultTextStyle(
+                  duration: duration,
+                  curve: ExpressiveMotion.emphasizedDecelerate,
+                  style:
+                      (Theme.of(context).textTheme.labelMedium ??
+                              const TextStyle())
+                          .copyWith(
+                            fontWeight: selected
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                            color: selected
+                                ? scheme.onSecondaryContainer
+                                : scheme.onSurfaceVariant,
+                          ),
+                  child: Text(label),
                 ),
               ),
             ),

@@ -26,95 +26,28 @@ class SidebarLists extends StatelessWidget {
   }
 
   Widget _viewModeSwitch(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-
-    Widget pill({
-      required String label,
-      required IconData icon,
-      required bool selected,
-      required VoidCallback onTap,
-    }) {
-      return Expanded(
-        child: Semantics(
-          selected: selected,
-          button: true,
-          child: Material(
-            color: selected ? scheme.secondaryContainer : Colors.transparent,
-            borderRadius: ExpressiveShape.radius(ExpressiveShape.full),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: onTap,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      icon,
-                      size: 14,
-                      color: selected
-                          ? scheme.onSecondaryContainer
-                          : scheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 5),
-                    Flexible(
-                      child: Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.labelSmall?.copyWith(
-                          fontWeight: selected
-                              ? FontWeight.w600
-                              : FontWeight.w500,
-                          color: selected
-                              ? scheme.onSecondaryContainer
-                              : scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-      child: Container(
-        padding: const EdgeInsets.all(2),
-        decoration: BoxDecoration(
-          color: scheme.surfaceContainer,
-          borderRadius: ExpressiveShape.radius(ExpressiveShape.full),
-        ),
-        child: Row(
-          children: [
-            pill(
-              label: context.tr('Projects'),
-              icon: Symbols.folder_rounded,
-              selected: !shell.sidebarGroupByTime,
-              onTap: () {
-                if (shell.sidebarGroupByTime) {
-                  shell.updateShell(() => shell.sidebarGroupByTime = false);
-                }
-              },
-            ),
-            const SizedBox(width: 2),
-            pill(
-              label: context.tr('Recent'),
-              icon: Symbols.history_rounded,
-              selected: shell.sidebarGroupByTime,
-              onTap: () {
-                if (!shell.sidebarGroupByTime) {
-                  shell.updateShell(() => shell.sidebarGroupByTime = true);
-                }
-              },
-            ),
-          ],
-        ),
+      child: ExpressiveSlidingToggle<bool>(
+        compact: true,
+        options: [
+          ExpressiveToggleOption(
+            value: false,
+            label: context.tr('Projects'),
+            icon: Symbols.folder_rounded,
+          ),
+          ExpressiveToggleOption(
+            value: true,
+            label: context.tr('Recent'),
+            icon: Symbols.history_rounded,
+          ),
+        ],
+        selected: shell.sidebarGroupByTime,
+        onSelected: (groupByTime) {
+          if (shell.sidebarGroupByTime != groupByTime) {
+            shell.updateShell(() => shell.sidebarGroupByTime = groupByTime);
+          }
+        },
       ),
     );
   }
@@ -334,17 +267,30 @@ class SidebarLists extends StatelessWidget {
           ),
         const SizedBox(height: ExpressiveSpacing.small),
       ],
-      if (shell.sidebarGroupByTime) ...[
-        ..._buildRecentTimeGrouped(
-          context,
-          allMatchingConvs.where((c) => !c.pinned).toList(),
-          projectNameByConvId,
-        ),
-      ] else ...[
-        SidebarProjects(shell, ctrl, visibleProjects, convById, query),
-        const SizedBox(height: ExpressiveSpacing.small),
-        SidebarConversations(shell, ctrl, unassignedConvs, query),
-      ],
+      ExpressiveFadeSlideSwitcher(
+        fillStack: false,
+        duration: ExpressiveMotion.durationFast,
+        slideOffset: const Offset(0, 0.015),
+        child: shell.sidebarGroupByTime
+            ? Column(
+                key: const ValueKey('sidebar-mode-recent'),
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: _buildRecentTimeGrouped(
+                  context,
+                  allMatchingConvs.where((c) => !c.pinned).toList(),
+                  projectNameByConvId,
+                ),
+              )
+            : Column(
+                key: const ValueKey('sidebar-mode-projects'),
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SidebarProjects(shell, ctrl, visibleProjects, convById, query),
+                  const SizedBox(height: ExpressiveSpacing.small),
+                  SidebarConversations(shell, ctrl, unassignedConvs, query),
+                ],
+              ),
+      ),
       if (visibleProjects.isEmpty &&
           unassignedConvs.isEmpty &&
           pinnedConvs.isEmpty &&

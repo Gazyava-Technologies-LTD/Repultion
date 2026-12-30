@@ -86,12 +86,14 @@ Widget navRow(
     (false, true) => scheme.secondaryContainer,
     (false, false) => Colors.transparent,
   };
+  final duration = motionDuration(context);
+  final iconColor = primary || selected ? foreground : scheme.onSurfaceVariant;
   return Semantics(
     selected: selected,
     button: true,
     child: Material(
       color: background,
-      animationDuration: motionDuration(context),
+      animationDuration: duration,
       borderRadius: ExpressiveShape.radius(
         primary ? ExpressiveShape.full : ExpressiveShape.medium,
       ),
@@ -104,24 +106,32 @@ Widget navRow(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             child: Row(
               children: [
-                Icon(
-                  icon,
-                  size: ExpressiveIconSize.small,
-                  color: primary || selected
-                      ? foreground
-                      : scheme.onSurfaceVariant,
+                TweenAnimationBuilder<Color?>(
+                  tween: ColorTween(end: iconColor),
+                  duration: duration,
+                  curve: ExpressiveMotion.emphasizedDecelerate,
+                  builder: (context, color, _) => Icon(
+                    icon,
+                    size: ExpressiveIconSize.small,
+                    color: color ?? iconColor,
+                  ),
                 ),
                 const SizedBox(width: ExpressiveSpacing.small),
                 Expanded(
-                  child: Text(
-                    label,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      fontWeight: primary || selected
-                          ? FontWeight.w700
-                          : FontWeight.w500,
-                      color: foreground,
+                  child: AnimatedDefaultTextStyle(
+                    duration: duration,
+                    curve: ExpressiveMotion.emphasizedDecelerate,
+                    style: (theme.textTheme.labelMedium ?? const TextStyle())
+                        .copyWith(
+                          fontWeight: primary || selected
+                              ? FontWeight.w700
+                              : FontWeight.w500,
+                          color: foreground,
+                        ),
+                    child: Text(
+                      label,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                 ),
