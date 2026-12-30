@@ -1499,7 +1499,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
               text: step.codeOrOutput,
               fontSize: widget.codeFontSize - 0.5,
               diffMode: false,
-              maxHeight: 180,
+              maxHeight: 300,
               framed: false,
             ),
           ],
@@ -1525,7 +1525,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
               text: step.codeOrOutput,
               fontSize: widget.codeFontSize - 0.5,
               diffMode: false,
-              maxHeight: 180,
+              maxHeight: 300,
               framed: false,
             ),
           ],
@@ -1543,7 +1543,9 @@ class _ChatStepCardState extends State<ChatStepCard> {
 
     return Container(
       color: scheme.surfaceContainer,
-      constraints: const BoxConstraints(maxHeight: 240),
+      constraints: BoxConstraints(
+        maxHeight: step.kind == ChatStepKind.runCommand ? 460 : 240,
+      ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,

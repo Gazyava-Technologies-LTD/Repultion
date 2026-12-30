@@ -479,54 +479,190 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
       );
     }
 
-    // Terminal / Run Command or View File / MCP output: bounded virtualized box
-    // matching Antigravity 2.0 (`cwd $ cmd` header + scrollable log).
-    final shortCwd = step.subtitle.length > 36
-        ? '…${step.subtitle.substring(step.subtitle.length - 35)}'
-        : step.subtitle;
+    // Terminal / Run Command or View File / MCP output: Antigravity 2.0
+    // `QQd` / `zId` terminal card (`cwd $ cmd` header + divider + 300px output).
     final outputText = step.codeOrOutput.trim();
+    final hasCommandHeader =
+        step.kind == ChatStepKind.runCommand && step.text.isNotEmpty;
 
     return Container(
       decoration: BoxDecoration(
         color: scheme.surfaceContainerLowest,
         borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+        border: Border.all(
+          color: scheme.outlineVariant.withValues(alpha: 0.35),
+        ),
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (step.kind == ChatStepKind.runCommand && step.text.isNotEmpty)
-            Container(
-              color: scheme.surfaceContainerLow,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: SelectableText(
-                      shortCwd.isNotEmpty
-                          ? '$shortCwd \$ ${step.text}'
-                          : '\$ ${step.text}',
-                      maxLines: 2,
-                      style: TextStyle(
-                        fontFamily: kCodeFontFamily,
-                        fontSize: widget.codeFontSize - 1,
-                        color: scheme.onSurface,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  _CopyCommandIconButton(text: step.text),
-                ],
-              ),
+          if (hasCommandHeader)
+            _TerminalCommandHeader(
+              cwd: step.subtitle,
+              command: step.text,
+              exitCode: step.exitCode,
+              fontSize: widget.codeFontSize - 1,
+            ),
+          if (hasCommandHeader && outputText.isNotEmpty)
+            Divider(
+              height: 1,
+              thickness: 1,
+              color: scheme.outlineVariant.withValues(alpha: 0.35),
             ),
           if (outputText.isNotEmpty)
             VirtualizedStepCodeBox(
               text: outputText,
               fontSize: widget.codeFontSize - 1,
               diffMode: false,
-              maxHeight: 240,
+              maxHeight: 300,
               framed: false,
             ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Segment-aware working directory shortener matching Antigravity 2.0 `cL`.
+String shortenTerminalCwd(String rawCwd, {int maxChars = 24}) {
+  final trimmed = rawCwd.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  final sep = trimmed.contains('\\') ? '\\' : '/';
+  final parts = trimmed.split(RegExp(r'[/\\]')).where((p) => p.isNotEmpty).toList();
+  if (parts.length <= 1) {
+    return '…${trimmed.substring(trimmed.length - (maxChars - 1))}';
+  }
+  var dropped = false;
+  while (parts.length > 1 && parts.join(sep).length > maxChars) {
+    parts.removeAt(0);
+    dropped = true;
+  }
+  final tail = parts.join(sep);
+  return dropped ? '…$sep$tail' : tail;
+}
+
+class _TerminalCommandHeader extends StatefulWidget {
+  const _TerminalCommandHeader({
+    required this.cwd,
+    required this.command,
+    required this.fontSize,
+    this.exitCode,
+  });
+
+  final String cwd;
+  final String command;
+  final double fontSize;
+  final int? exitCode;
+
+  static const double _collapsedMaxHeight = 180;
+
+  @override
+  State<_TerminalCommandHeader> createState() => _TerminalCommandHeaderState();
+}
+
+class _TerminalCommandHeaderState extends State<_TerminalCommandHeader> {
+  final ScrollController _scrollCtrl = ScrollController();
+  bool _expanded = false;
+
+  bool get _isLongCommand =>
+      '\n'.allMatches(widget.command).length >= 8 ||
+      widget.command.length > 500;
+
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final shortCwd = shortenTerminalCwd(widget.cwd);
+    final hasError = widget.exitCode != null && widget.exitCode != 0;
+    final isLong = _isLongCommand;
+    final monoStyle = TextStyle(
+      fontFamily: kCodeFontFamily,
+      fontSize: widget.fontSize,
+      height: 1.42,
+      color: scheme.onSurface,
+    );
+    final mutedMono = monoStyle.copyWith(color: scheme.onSurfaceVariant);
+
+    final commandWidget = SelectableText(
+      widget.command,
+      style: monoStyle,
+    );
+
+    final Widget commandArea = _expanded
+        ? commandWidget
+        : ConstrainedBox(
+            constraints: const BoxConstraints(
+              maxHeight: _TerminalCommandHeader._collapsedMaxHeight,
+            ),
+            child: Scrollbar(
+              controller: _scrollCtrl,
+              thumbVisibility: isLong,
+              child: SingleChildScrollView(
+                controller: _scrollCtrl,
+                primary: false,
+                child: commandWidget,
+              ),
+            ),
+          );
+
+    return Container(
+      color: scheme.surfaceContainerLow,
+      padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (shortCwd.isNotEmpty)
+            Tooltip(
+              message: widget.cwd,
+              child: Text('$shortCwd \$ ', style: mutedMono),
+            )
+          else
+            Text('\$ ', style: mutedMono),
+          Expanded(child: commandArea),
+          const SizedBox(width: 4),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (isLong)
+                IconButton(
+                  tooltip: _expanded
+                      ? context.tr('Collapse command')
+                      : context.tr('Expand command'),
+                  onPressed: () => setState(() => _expanded = !_expanded),
+                  iconSize: 14,
+                  constraints: const BoxConstraints(),
+                  style: IconButton.styleFrom(
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: const EdgeInsets.all(4),
+                  ),
+                  color: scheme.onSurfaceVariant,
+                  icon: Icon(
+                    _expanded
+                        ? Symbols.unfold_less_rounded
+                        : Symbols.unfold_more_rounded,
+                  ),
+                ),
+              _CopyCommandIconButton(text: widget.command),
+              if (hasError)
+                Tooltip(
+                  message: context.tr('Exit code {0}', [widget.exitCode]),
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Icon(
+                      Symbols.error_rounded,
+                      size: 14,
+                      color: scheme.error,
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ],
       ),
     );
@@ -628,6 +764,7 @@ class _VirtualizedStepCodeBoxState extends State<VirtualizedStepCodeBox> {
   bool _copied = false;
   Timer? _copyReset;
 
+  final ScrollController _verticalCtrl = ScrollController();
   final Map<int, _CachedCodeLine> _lineCache = {};
   (bool, TextStyle, Color, TextDirection, TextScaler)? _styleCacheKey;
   double? _cachedLineWidth;
@@ -636,6 +773,13 @@ class _VirtualizedStepCodeBoxState extends State<VirtualizedStepCodeBox> {
   void initState() {
     super.initState();
     _prepareLines();
+  }
+
+  @override
+  void dispose() {
+    _verticalCtrl.dispose();
+    _copyReset?.cancel();
+    super.dispose();
   }
 
   @override
@@ -648,12 +792,6 @@ class _VirtualizedStepCodeBoxState extends State<VirtualizedStepCodeBox> {
       if (oldWidget.text != widget.text) _showFull = false;
       _prepareLines();
     }
-  }
-
-  @override
-  void dispose() {
-    _copyReset?.cancel();
-    super.dispose();
   }
 
   void _invalidateParsedCache() {
@@ -871,11 +1009,16 @@ class _VirtualizedStepCodeBoxState extends State<VirtualizedStepCodeBox> {
               width: scrollWidth,
               height: contentHeight,
               child: SelectionArea(
-                child: ListView.builder(
-                  primary: false,
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  itemCount: _visibleLines.length,
-                  itemExtent: lineHeight,
+                child: Scrollbar(
+                  controller: _verticalCtrl,
+                  thumbVisibility:
+                      _visibleLines.length * lineHeight + 12 > widget.maxHeight,
+                  child: ListView.builder(
+                    controller: _verticalCtrl,
+                    primary: false,
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    itemCount: _visibleLines.length,
+                    itemExtent: lineHeight,
                   itemBuilder: (context, index) {
                     final rawLine = _visibleLines[index];
                     final isAdd = widget.diffMode && rawLine.startsWith('+ ');
@@ -915,6 +1058,7 @@ class _VirtualizedStepCodeBoxState extends State<VirtualizedStepCodeBox> {
                       child: textChild,
                     );
                   },
+                ),
                 ),
               ),
             ),

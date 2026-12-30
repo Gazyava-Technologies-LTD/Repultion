@@ -580,6 +580,7 @@ const russian = <String, String>{
   'Cobalt': 'Кобальт',
   'Code font size': 'Размер шрифта кода',
   'Collapse all files': 'Свернуть все файлы',
+  'Collapse command': 'Свернуть команду',
   'Collapse and expand this file to reload its diff.':
       'Сверните и разверните этот файл, чтобы перезагрузить diff.',
   'Collapse folder': 'Свернуть папку',
@@ -830,6 +831,7 @@ const russian = <String, String>{
       'Среды выполнения, доступность Cloud и диагностика language_server.',
   'Expand all files': 'Развернуть все файлы',
   'Expand all lines': 'Развернуть все строки',
+  'Expand command': 'Развернуть команду',
   'Expand folder': 'Развернуть папку',
   'Expand panel': 'Развернуть панель',
   'Expand sidebar (Ctrl+B)': 'Развернуть сайдбар (Ctrl+B)',
@@ -1796,6 +1798,7 @@ const russian = <String, String>{
   'emulator not found in ANDROID_HOME/ANDROID_SDK_ROOT or PATH.':
       'emulator не найден в ANDROID_HOME/ANDROID_SDK_ROOT или PATH.',
   'exit {0}': 'код {0}',
+  'Exit code {0}': 'Код выхода {0}',
   'git worktree failed: {0}': 'Ошибка git worktree: {0}',
   'hooks.json configured': 'hooks.json настроен',
   'is 1 unmerged worktree': 'остался 1 неслитый worktree',

@@ -304,6 +304,7 @@ const latvian = <String, String>{
   'Cobalt': 'Kobaltzils',
   'Code font size': 'Koda fonta lielums',
   'Collapse all files': 'Sakļaut visus failus',
+  'Collapse command': 'Sakļaut komandu',
   'Collapse and expand this file to reload its diff.':
       'Sakļaujiet un izvērsiet šo failu, lai pārlādētu salīdzinājumu.',
   'Collapse folder': 'Sakļaut mapi',
@@ -551,6 +552,7 @@ const latvian = <String, String>{
       'Izpildes vietas, mākoņa pieejamība un language_server diagnostika.',
   'Expand all files': 'Izvērst visus failus',
   'Expand all lines': 'Izvērst visas rindas',
+  'Expand command': 'Izvērst komandu',
   'Expand folder': 'Izvērst mapi',
   'Expand panel': 'Izvērst paneli',
   'Expand sidebar (Ctrl+B)': 'Izvērst sānjoslu (Ctrl+B)',
@@ -1491,6 +1493,7 @@ const latvian = <String, String>{
   'emulator not found in ANDROID_HOME/ANDROID_SDK_ROOT or PATH.':
       'ANDROID_HOME/ANDROID_SDK_ROOT un PATH nav atrasts emulator.',
   'exit {0}': 'izejas kods {0}',
+  'Exit code {0}': 'Izejas kods {0}',
   'git worktree failed: {0}': 'Neizdevās izpildīt git worktree — {0}',
   'hooks.json configured': 'hooks.json ir konfigurēts',
   'is 1 unmerged worktree': 'palicis viens neapvienots darba koks',
