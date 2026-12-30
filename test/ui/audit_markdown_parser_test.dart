@@ -157,6 +157,23 @@ void main() {
     final avgHeader = find.text('avg_score', findRichText: true);
     expect(avgHeader, findsOneWidget);
     expect(tester.getSize(avgHeader).height, lessThan(36));
+
+    // 6j. ```markdown block defaults to rendered Preview and toggles to Raw
+    const mdFence = '```markdown\n## Title\n- item with `code`\n```';
+    await pumpMd(mdFence);
+    expect(find.text('Preview'), findsOneWidget);
+    expect(find.text('Raw'), findsOneWidget);
+    expect(find.text('Title', findRichText: true), findsOneWidget);
+    expect(find.text('## Title', findRichText: true), findsNothing);
+
+    await tester.tap(find.text('Raw'));
+    await tester.pump();
+    expect(find.textContaining('## Title', findRichText: true), findsOneWidget);
+
+    await tester.tap(find.text('Copy'));
+    await tester.pump();
+    expect(copied, '## Title\n- item with `code`');
+
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });

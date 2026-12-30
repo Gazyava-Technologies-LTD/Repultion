@@ -560,6 +560,7 @@ class AgyMarkdownView extends StatefulWidget {
     this.workspaceRoot,
     this.untrustedReadme = false,
     this.allowedImageBaseDir,
+    this.markdownPreviewDepth = 0,
   });
 
   final String data;
@@ -575,6 +576,7 @@ class AgyMarkdownView extends StatefulWidget {
   final String? workspaceRoot;
   final bool untrustedReadme;
   final String? allowedImageBaseDir;
+  final int markdownPreviewDepth;
 
   @override
   State<AgyMarkdownView> createState() => _AgyMarkdownViewState();
@@ -600,6 +602,29 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
     final blocks = entry.blocks;
     if (blocks.isEmpty) {
       return const SizedBox.shrink();
+    }
+    final body = _MarkdownLinkScope(
+      view: widget,
+      state: this,
+      sidecarItems: widget.controller?.sidecarItems ?? const [],
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var i = 0; i < blocks.length; i++) ...[
+            if (i > 0)
+              SizedBox(height: _spacingBefore(blocks[i - 1], blocks[i])),
+            _buildBlock(
+              context,
+              blocks[i],
+              entry,
+              cacheInline: !entry.isStreaming || i < entry.committedBlockCount,
+            ),
+          ],
+        ],
+      ),
+    );
+    if (widget.markdownPreviewDepth > 0) {
+      return body;
     }
     return SelectionArea(
       onSelectionChanged: (content) {
@@ -627,26 +652,7 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
           buttonItems: items,
         );
       },
-      child: _MarkdownLinkScope(
-        view: widget,
-        state: this,
-        sidecarItems: widget.controller?.sidecarItems ?? const [],
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (var i = 0; i < blocks.length; i++) ...[
-              if (i > 0)
-                SizedBox(height: _spacingBefore(blocks[i - 1], blocks[i])),
-              _buildBlock(
-                context,
-                blocks[i],
-                entry,
-                cacheInline: !entry.isStreaming || i < entry.committedBlockCount,
-              ),
-            ],
-          ],
-        ),
-      ),
+      child: body,
     );
   }
 
@@ -672,6 +678,7 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
         final card = _MarkdownCodeBlock(
           block: block,
           codeFontSize: widget.codeFontSize,
+          previewDepth: widget.markdownPreviewDepth,
         );
         if (block.indentLevel <= 0) return card;
         return Padding(
@@ -996,10 +1003,11 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
     }
 
     final scheme = Theme.of(context).colorScheme;
-    final isFile = target.startsWith('file://');
+    final isFile =
+        target.startsWith('file://') || _looksLikeRelativeFileTarget(target);
 
     return Tooltip(
-      message: isFile
+      message: target.startsWith('file://')
           ? safeDecodeUri(target.replaceFirst('file:///', ''))
           : target,
       waitDuration: const Duration(milliseconds: 450),
@@ -2805,9 +2813,10 @@ class ChatImagePreview extends StatelessWidget {
 }
 
 class _QuietCopyButton extends StatefulWidget {
-  const _QuietCopyButton({required this.text});
+  const _QuietCopyButton({required this.text, this.iconOnly = false});
 
   final String text;
+  final bool iconOnly;
 
   @override
   State<_QuietCopyButton> createState() => _QuietCopyButtonState();
@@ -2837,6 +2846,24 @@ class _QuietCopyButtonState extends State<_QuietCopyButton> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final label = _copied ? context.tr('Copied') : context.tr('Copy');
+    if (widget.iconOnly) {
+      return Tooltip(
+        message: label,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: _copy,
+          child: Padding(
+            padding: const EdgeInsets.all(5),
+            child: Icon(
+              _copied ? Symbols.check_rounded : Symbols.content_copy_rounded,
+              size: 14,
+              color: _copied ? scheme.primary : scheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      );
+    }
     return InkWell(
       borderRadius: BorderRadius.circular(999),
       onTap: _copy,
@@ -2852,7 +2879,7 @@ class _QuietCopyButtonState extends State<_QuietCopyButton> {
             ),
             const SizedBox(width: 4),
             Text(
-              _copied ? context.tr('Copied') : context.tr('Copy'),
+              label,
               style: textTheme.labelSmall?.copyWith(
                 color: _copied ? scheme.primary : scheme.onSurfaceVariant,
               ),
@@ -2916,15 +2943,70 @@ Future<bool> launchSafeMarkdownLink(
   );
 }
 
-class _MarkdownCodeBlock extends StatelessWidget {
-  const _MarkdownCodeBlock({required this.block, required this.codeFontSize});
+bool _looksLikeRelativeFileTarget(String target) {
+  final trimmed = target.trim();
+  if (trimmed.isEmpty ||
+      trimmed.startsWith('#') ||
+      _markdownUriSchemeRe.hasMatch(trimmed)) {
+    return false;
+  }
+  final pathOnly = trimmed.split('#').first;
+  return pathOnly.contains('/') ||
+      pathOnly.contains(r'\') ||
+      RegExp(
+        r'\.(?:dart|rs|md|txt|json|ya?ml|toml|ts|tsx|js|jsx|py|go|sh|ps1|css|html|xml|sql|c|cpp|h|hpp|java|kt)$',
+        caseSensitive: false,
+      ).hasMatch(pathOnly);
+}
+
+class _MarkdownCodeBlock extends StatefulWidget {
+  const _MarkdownCodeBlock({
+    required this.block,
+    required this.codeFontSize,
+    this.previewDepth = 0,
+  });
 
   final _MdBlock block;
   final double codeFontSize;
+  final int previewDepth;
+
+  @override
+  State<_MarkdownCodeBlock> createState() => _MarkdownCodeBlockState();
+}
+
+class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
+  static const int _maxPreviewDepth = 2;
+
+  late bool _previewMarkdown = _canPreviewMarkdown;
+  late bool _wrapLines = _defaultWrapForLanguage;
+
+  String get _lang => widget.block.language.trim().toLowerCase();
+
+  bool get _canPreviewMarkdown =>
+      (_lang == 'markdown' || _lang == 'md') &&
+      widget.previewDepth < _maxPreviewDepth;
+
+  bool get _defaultWrapForLanguage =>
+      _lang == 'markdown' ||
+      _lang == 'md' ||
+      _lang == 'text' ||
+      _lang == 'txt' ||
+      _lang == 'plaintext' ||
+      _lang == 'plain';
+
+  @override
+  void didUpdateWidget(covariant _MarkdownCodeBlock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.block.language != widget.block.language ||
+        oldWidget.previewDepth != widget.previewDepth) {
+      _previewMarkdown = _canPreviewMarkdown;
+      _wrapLines = _defaultWrapForLanguage;
+    }
+  }
 
   TextSpan _highlightedCode(Brightness brightness, TextStyle style) {
-    final lines = block.text.split('\n');
-    final language = block.language.toLowerCase();
+    final lines = widget.block.text.split('\n');
+    final language = _lang;
     return TextSpan(
       style: style,
       children: [
@@ -2939,10 +3021,41 @@ class _MarkdownCodeBlock extends StatelessWidget {
             // The shared cache supplies token colors. The block owns typography.
             TextSpan(
               text: span.text,
-              style: TextStyle(color: span.style?.color),
+              style: TextStyle(
+                color: span.style?.color,
+                fontWeight: span.style?.fontWeight,
+              ),
             ),
         ],
       ],
+    );
+  }
+
+  Widget _modeChip(
+    BuildContext context, {
+    required String label,
+    required bool active,
+    required VoidCallback onTap,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return InkWell(
+      borderRadius: BorderRadius.circular(999),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+        decoration: BoxDecoration(
+          color: active ? scheme.surfaceContainerHighest : Colors.transparent,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(
+          label,
+          style: textTheme.labelSmall?.copyWith(
+            color: active ? scheme.onSurface : scheme.onSurfaceVariant,
+            fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+          ),
+        ),
+      ),
     );
   }
 
@@ -2950,22 +3063,41 @@ class _MarkdownCodeBlock extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    if (block.language.toLowerCase() == 'mermaid') {
+    final block = widget.block;
+    if (_lang == 'mermaid') {
       return _MermaidDiagramCard(
         source: block.text,
-        codeFontSize: codeFontSize,
+        codeFontSize: widget.codeFontSize,
       );
     }
+    final showPreview = _canPreviewMarkdown && _previewMarkdown;
+    final scope = context
+        .dependOnInheritedWidgetOfExactType<_MarkdownLinkScope>();
+    final codeSpan = showPreview
+        ? null
+        : _highlightedCode(
+            Theme.of(context).brightness,
+            TextStyle(
+              fontFamily: kCodeFontFamily,
+              fontSize: widget.codeFontSize,
+              height: 1.5,
+              color: scheme.onSurface,
+            ),
+          );
+
     return Material(
       color: scheme.surfaceContainerLow,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+      shape: RoundedRectangleBorder(
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.28)),
+      ),
       clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Container(
             color: scheme.surfaceContainer,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             child: Row(
               children: [
                 Expanded(
@@ -2980,26 +3112,92 @@ class _MarkdownCodeBlock extends StatelessWidget {
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                _QuietCopyButton(text: block.text),
+                if (_canPreviewMarkdown) ...[
+                  Container(
+                    padding: const EdgeInsets.all(2),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _modeChip(
+                          context,
+                          label: context.tr('Preview'),
+                          active: _previewMarkdown,
+                          onTap: () => setState(() => _previewMarkdown = true),
+                        ),
+                        _modeChip(
+                          context,
+                          label: context.tr('Raw'),
+                          active: !_previewMarkdown,
+                          onTap: () => setState(() => _previewMarkdown = false),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                if (!showPreview) ...[
+                  Tooltip(
+                    message: _wrapLines
+                        ? context.tr('Disable line wrap')
+                        : context.tr('Wrap long lines'),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: () => setState(() => _wrapLines = !_wrapLines),
+                      child: Padding(
+                        padding: const EdgeInsets.all(5),
+                        child: Icon(
+                          Symbols.wrap_text_rounded,
+                          size: 14,
+                          color: _wrapLines
+                              ? scheme.primary
+                              : scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                ],
+                _QuietCopyButton(
+                  text: block.text,
+                  iconOnly: widget.previewDepth > 0,
+                ),
               ],
             ),
           ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.all(14),
-            child: Text.rich(
-              _highlightedCode(
-                Theme.of(context).brightness,
-                TextStyle(
-                  fontFamily: kCodeFontFamily,
-                  fontSize: codeFontSize,
-                  height: 1.5,
-                  color: scheme.onSurface,
-                ),
+          if (showPreview)
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: AgyMarkdownView(
+                data: block.text,
+                codeFontSize: widget.codeFontSize,
+                controller: scope?.view.controller,
+                onOpenFile: scope?.view.onOpenFile,
+                onAddToChat: scope?.view.onAddToChat,
+                onOpenCustomization: scope?.view.onOpenCustomization,
+                onOpenSidecar: scope?.view.onOpenSidecar,
+                onOpenConversation: scope?.view.onOpenConversation,
+                baseDirectory: scope?.view.baseDirectory,
+                workspaceRoot: scope?.view.workspaceRoot,
+                untrustedReadme: scope?.view.untrustedReadme ?? false,
+                allowedImageBaseDir: scope?.view.allowedImageBaseDir,
+                markdownPreviewDepth: widget.previewDepth + 1,
               ),
+            )
+          else if (_wrapLines)
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: Text.rich(codeSpan!),
+            )
+          else
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.all(14),
+              child: Text.rich(codeSpan!),
             ),
-          ),
         ],
       ),
     );

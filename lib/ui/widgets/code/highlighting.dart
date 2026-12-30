@@ -146,6 +146,18 @@ List<TextSpan> highlightCodeLine(
   }
   _debugHighlightLineTokenizeCount++;
 
+  final lowerLang = language.toLowerCase();
+  if (lowerLang == 'text' ||
+      lowerLang == 'txt' ||
+      lowerLang == 'plaintext' ||
+      lowerLang == 'plain' ||
+      lowerLang == 'log') {
+    return [TextSpan(text: line, style: style)];
+  }
+  if (lowerLang == 'markdown' || lowerLang == 'md') {
+    return _highlightMarkdownLine(line, style: style, pal: pal);
+  }
+
   final trimmed = line.trimLeft();
   // Full-line comments for Python/Shell/YAML/CMake or C block comment continuations.
   if (trimmed.startsWith('//') ||
@@ -153,14 +165,14 @@ List<TextSpan> highlightCodeLine(
       trimmed.startsWith('* ') ||
       trimmed == '*' ||
       trimmed.startsWith('*/') ||
-      ((language == 'python' ||
-              language == 'py' ||
-              language == 'yaml' ||
-              language == 'yml' ||
-              language == 'sh' ||
-              language == 'bash' ||
-              language == 'powershell' ||
-              language == 'ps1') &&
+      ((lowerLang == 'python' ||
+              lowerLang == 'py' ||
+              lowerLang == 'yaml' ||
+              lowerLang == 'yml' ||
+              lowerLang == 'sh' ||
+              lowerLang == 'bash' ||
+              lowerLang == 'powershell' ||
+              lowerLang == 'ps1') &&
           trimmed.startsWith('#'))) {
     return [TextSpan(text: line, style: style.copyWith(color: pal.comment))];
   }
@@ -196,6 +208,68 @@ List<TextSpan> highlightCodeLine(
     cursor = m.end;
   }
 
+  if (cursor < line.length) {
+    spans.add(TextSpan(text: line.substring(cursor), style: style));
+  }
+  return spans;
+}
+
+final _mdRawTokenRe = RegExp(
+  r'`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\)',
+);
+
+List<TextSpan> _highlightMarkdownLine(
+  String line, {
+  required TextStyle style,
+  required _SyntaxPalette pal,
+}) {
+  final trimmed = line.trimLeft();
+  if (trimmed.startsWith('#')) {
+    return [
+      TextSpan(
+        text: line,
+        style: style.copyWith(color: pal.keyword, fontWeight: FontWeight.w600),
+      ),
+    ];
+  }
+  if (trimmed.startsWith('>')) {
+    return [TextSpan(text: line, style: style.copyWith(color: pal.comment))];
+  }
+  final spans = <TextSpan>[];
+  var cursor = 0;
+  final bulletMatch = RegExp(r'^(\s*(?:[-*+]|\d+[.)])\s+)').firstMatch(line);
+  if (bulletMatch != null) {
+    spans.add(
+      TextSpan(
+        text: bulletMatch.group(1),
+        style: style.copyWith(color: pal.preprocessor),
+      ),
+    );
+    cursor = bulletMatch.end;
+  }
+  for (final m in _mdRawTokenRe.allMatches(line, cursor)) {
+    if (m.start > cursor) {
+      spans.add(TextSpan(text: line.substring(cursor, m.start), style: style));
+    }
+    final tok = m.group(0)!;
+    final Color color;
+    FontWeight? weight;
+    if (tok.startsWith('`')) {
+      color = pal.string;
+    } else if (tok.startsWith('**')) {
+      color = pal.plain;
+      weight = FontWeight.w600;
+    } else {
+      color = pal.typeName;
+    }
+    spans.add(
+      TextSpan(
+        text: tok,
+        style: style.copyWith(color: color, fontWeight: weight),
+      ),
+    );
+    cursor = m.end;
+  }
   if (cursor < line.length) {
     spans.add(TextSpan(text: line.substring(cursor), style: style));
   }
