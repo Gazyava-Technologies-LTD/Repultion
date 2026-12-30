@@ -33,6 +33,7 @@ import 'controllers/terminal.dart';
 import 'controllers/voice.dart';
 import 'controllers/workspace.dart';
 import 'diag_reporter.dart';
+import 'memrova.dart';
 import 'models.dart';
 import 'notifications.dart';
 import 'services/desktop.dart';
@@ -142,6 +143,37 @@ class AgyController extends ControllerNotifications
   late final AccountHarnessOrchestrator harness = AccountHarnessOrchestrator(
     this,
     isSwitchingProfile: () => _session.switchingProfile,
+    onRunFinished: ({
+      required prompt,
+      required outcome,
+      required slices,
+      required boardMessages,
+      required synthesizedOutput,
+    }) {
+      if (!memrova.isConfigured || !settings.memrovaSwarmAutoHandoff) return;
+      unawaited(
+        memrova.recordSwarmHandoff(
+          prompt: prompt,
+          outcome: outcome,
+          slices: slices,
+          boardMessages: boardMessages,
+          synthesizedOutput: synthesizedOutput,
+        ),
+      );
+    },
+  );
+
+  late final MemrovaController memrova = MemrovaController(
+    readSettings: () => settings,
+    updateSettings: updateClientSettings,
+    readHomeDir: () => settingsController.geminiConfigHomeDir() ?? '',
+    reloadMcpServers: ({String? serverName}) =>
+        reloadMcpServers(serverName: serverName),
+    readActiveProfileId: () => activeAccount.id,
+    readActiveCascadeId: () => activeCascadeId,
+    readActiveSteps: () => activeSteps,
+    readActiveConversationTitle: () => activeConversationSummary?.title,
+    readActiveModelLabel: () => accountController.selectedModelOption?.label,
   );
 
   final List<String> _logs = [];
@@ -295,6 +327,7 @@ class AgyController extends ControllerNotifications
     _rpc.clearPendingRpcs('Controller disposed');
     _streams.clearPoolListeners();
     harness.dispose();
+    memrova.dispose();
     voiceController.dispose();
     unregisterDiagLogSink(_diagSink);
     _shutdownBackendOnce('CORE_SHUTDOWN');
@@ -949,6 +982,17 @@ class AgyController extends ControllerNotifications
     desktop: desktopService,
     refreshConversations: refreshConversations,
     refreshSlashCommands: refreshSlashCommands,
+    onTurnCompleted: (cascadeId, steps, title) {
+      if (!memrova.isConfigured || !settings.memrovaAutoSync) return;
+      unawaited(
+        memrova.syncConversationSteps(
+          cascadeId: cascadeId,
+          steps: steps,
+          title: title,
+          model: accountController.selectedModelOption?.label,
+        ),
+      );
+    },
   );
 
   @override

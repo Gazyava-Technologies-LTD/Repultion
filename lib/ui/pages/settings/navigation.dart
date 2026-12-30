@@ -84,6 +84,12 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
       'kredīti norēķini браузер веб кредиты оплата биллинг '
           'web subagent headless use ai credits billing',
     ),
+    (
+      SettingsPageId.memrova, Symbols.neurology_rounded,
+      'Memrova',
+      'memrova atmiņa sinhronizācija память синхронизация хендоф перенос контекст '
+          'memory handoff sync pairing mcp skill context self-hosted swarm',
+    ),
   ];
 
   final _searchCtrl = TextEditingController();

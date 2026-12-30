@@ -29,6 +29,7 @@ import 'inspector/diff_store.dart';
 import 'inspector/files.dart';
 import 'inspector/git.dart';
 import 'inspector/git_actions.dart';
+import 'inspector/memrova.dart';
 import 'inspector/navigation.dart';
 import 'inspector/overview.dart';
 import 'inspector/previews.dart';
@@ -658,6 +659,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
                     focusedMcpApp: widget.focusedMcpApp,
                     onOpenPlugin: widget.onOpenPlugin,
                   ),
+                  InspectorTab.memrova => InspectorMemrovaTab(controller: ctrl),
                 },
               ),
             ),
@@ -757,6 +759,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
         context.tr('Background Task Output'),
       ),
       InspectorTab.sidecars => (Symbols.devices_other_rounded, context.tr('Sidecars')),
+      InspectorTab.memrova => (Symbols.neurology_rounded, 'Memrova'),
     };
 
     final isFileOrReview =

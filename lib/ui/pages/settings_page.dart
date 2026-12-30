@@ -17,6 +17,7 @@ import 'settings/general.dart';
 import 'settings/application.dart';
 import 'settings/appearance.dart';
 import 'settings/conversations.dart';
+import 'settings/memrova.dart';
 import 'settings/account.dart';
 
 export 'settings/diagnostics.dart' show redactSupportLogLine, formatSupportDiagnostics, exportSupportDiagnostics;
@@ -191,6 +192,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ctrl.settingsChanges,
         buildBrowserPage,
       ),
+      SettingsPageId.memrova => MemrovaSettings(ctrl),
       SettingsPageId.project => _projectPage(ctrl, _selectedProjectId),
       SettingsPageId.conversations => ConversationSettings(
         ctrl,

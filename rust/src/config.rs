@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -114,6 +115,26 @@ pub struct ClientSettings {
     pub voice_mode_voice: String,
     #[serde(default = "default_voice_mode_speed")]
     pub voice_mode_speed: f64,
+    #[serde(default)]
+    pub memrova_enabled: bool,
+    #[serde(default = "default_memrova_url")]
+    pub memrova_url: String,
+    #[serde(default)]
+    pub memrova_token: String,
+    #[serde(default)]
+    pub memrova_device_id: String,
+    #[serde(default)]
+    pub memrova_project_id: String,
+    #[serde(default)]
+    pub memrova_project_bindings: BTreeMap<String, String>,
+    #[serde(default = "default_true")]
+    pub memrova_auto_sync: bool,
+    #[serde(default = "default_true")]
+    pub memrova_swarm_auto_handoff: bool,
+    #[serde(default)]
+    pub memrova_cli_path: String,
+    #[serde(default)]
+    pub memrova_home_path: String,
 }
 
 fn default_account_id() -> String {
@@ -188,6 +209,10 @@ fn default_voice_mode_speed() -> f64 {
     1.0
 }
 
+fn default_memrova_url() -> String {
+    "http://127.0.0.1:4190".to_string()
+}
+
 impl Default for ClientSettings {
     fn default() -> Self {
         Self {
@@ -231,6 +256,16 @@ impl Default for ClientSettings {
             voice_api_key: String::new(),
             voice_mode_voice: String::new(),
             voice_mode_speed: default_voice_mode_speed(),
+            memrova_enabled: false,
+            memrova_url: default_memrova_url(),
+            memrova_token: String::new(),
+            memrova_device_id: String::new(),
+            memrova_project_id: String::new(),
+            memrova_project_bindings: BTreeMap::new(),
+            memrova_auto_sync: true,
+            memrova_swarm_auto_handoff: true,
+            memrova_cli_path: String::new(),
+            memrova_home_path: String::new(),
         }
     }
 }
@@ -1754,6 +1789,60 @@ mod tests {
         assert_eq!(reloaded.voice_api_model, "whisper-1");
         assert_eq!(reloaded.voice_api_key, "example-key");
         assert_eq!(voice_root_dir(settings_dir), dir.path().join("voice"));
+    }
+
+    #[test]
+    fn round_trips_memrova_settings_with_legacy_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings_dir = Some(dir.path());
+        fs::write(
+            settings_file_path(settings_dir),
+            r#"{"themeMode":"dark","uiLanguage":"ru"}"#,
+        )
+        .unwrap();
+
+        let legacy = load_settings(settings_dir).unwrap();
+        assert!(!legacy.memrova_enabled);
+        assert_eq!(legacy.memrova_url, "http://127.0.0.1:4190");
+        assert_eq!(legacy.memrova_token, "");
+        assert!(legacy.memrova_auto_sync);
+        assert!(legacy.memrova_swarm_auto_handoff);
+        assert!(legacy.memrova_project_bindings.is_empty());
+
+        let mut next = legacy.clone();
+        next.memrova_enabled = true;
+        next.memrova_url = "https://memrova.example.com".to_string();
+        next.memrova_token = "tok_example_43_chars_long_1234567890abcdefg".to_string();
+        next.memrova_device_id = "11111111-2222-3333-4444-555555555555".to_string();
+        next.memrova_project_id = "repultion".to_string();
+        next.memrova_project_bindings
+            .insert("file:///d:/repo".to_string(), "repultion".to_string());
+        next.memrova_auto_sync = false;
+        next.memrova_swarm_auto_handoff = true;
+        next.memrova_cli_path = "/opt/memrova/cli.js".to_string();
+        next.memrova_home_path = "/home/user/.memrova".to_string();
+        save_settings(settings_dir, &legacy, &next).unwrap();
+
+        let reloaded = load_settings(settings_dir).unwrap();
+        assert!(reloaded.memrova_enabled);
+        assert_eq!(reloaded.memrova_url, "https://memrova.example.com");
+        assert_eq!(
+            reloaded.memrova_token,
+            "tok_example_43_chars_long_1234567890abcdefg"
+        );
+        assert_eq!(
+            reloaded.memrova_device_id,
+            "11111111-2222-3333-4444-555555555555"
+        );
+        assert_eq!(reloaded.memrova_project_id, "repultion");
+        assert_eq!(
+            reloaded.memrova_project_bindings.get("file:///d:/repo"),
+            Some(&"repultion".to_string())
+        );
+        assert!(!reloaded.memrova_auto_sync);
+        assert!(reloaded.memrova_swarm_auto_handoff);
+        assert_eq!(reloaded.memrova_cli_path, "/opt/memrova/cli.js");
+        assert_eq!(reloaded.memrova_home_path, "/home/user/.memrova");
     }
 
     #[test]

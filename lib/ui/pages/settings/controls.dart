@@ -10,6 +10,7 @@ enum SettingsPageId {
   models,
   environment,
   browser,
+  memrova,
   project,
   conversations,
   account,

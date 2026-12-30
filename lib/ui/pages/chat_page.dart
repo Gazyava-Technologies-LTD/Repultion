@@ -591,6 +591,8 @@ class _ChatPageState extends State<_ChatPageContent> {
         Symbols.devices_other_rounded,
         context.tr('Device Hub & Compose Preview'),
       ),
+      if (ctrl.settings.memrovaEnabled)
+        InspectorTab.memrova: (Symbols.neurology_rounded, 'Memrova'),
     };
 
     return Padding(

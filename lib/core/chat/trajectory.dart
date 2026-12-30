@@ -23,6 +23,7 @@ class TrajectoryController {
     required this._desktop,
     required this._refreshConversations,
     this._refreshSlashCommands,
+    this._onTurnCompleted,
   });
 
   final ServerSession _session;
@@ -37,6 +38,8 @@ class TrajectoryController {
   final DesktopService _desktop;
   final Future<void> Function() _refreshConversations;
   final Future<void> Function()? _refreshSlashCommands;
+  final void Function(String cascadeId, List<ChatStep> steps, String? title)?
+  _onTurnCompleted;
   Timer? _cloudSyncTimer;
   Timer? _cloudIdleRetryTimer;
   int _cloudIdleRetryAttempt = 0;
@@ -1155,6 +1158,11 @@ class TrajectoryController {
                 message: copy.body,
                 messageArgs: copy.bodyArgs,
                 isConversationInView: true,
+              );
+              _onTurnCompleted?.call(
+                activeId,
+                List<ChatStep>.unmodifiable(_state.activeStepsByIndex.values),
+                summary?.title,
               );
             }
           }
