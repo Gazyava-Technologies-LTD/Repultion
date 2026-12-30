@@ -247,6 +247,93 @@ String _extractFocusString(Object? raw) {
   return '';
 }
 
+/// Structured retry status for `ExecutionStatus.model_request`
+/// (`exa.jetski_cortex_pb.ModelRequestStatus`, matching `ref_ui/main.js` `Psd`).
+class ModelRequestStatus {
+  const ModelRequestStatus({
+    this.attempt = 0,
+    this.maxAttempts = 0,
+    this.retryAt,
+  });
+
+  final int attempt;
+  final int maxAttempts;
+  final DateTime? retryAt;
+
+  bool get hasAttempts => attempt > 0 && maxAttempts > 0;
+
+  /// Remaining whole seconds until [retryAt], rounded up (`Math.ceil`),
+  /// matching Antigravity 2.0 `Psd`.
+  int retrySecondsRemaining(DateTime now) {
+    final target = retryAt;
+    if (target == null) return 0;
+    final diffMs = target.difference(now).inMilliseconds;
+    if (diffMs <= 0) return 0;
+    return (diffMs + 999) ~/ 1000;
+  }
+
+  static int _parseNonNegativeInt(Object? raw) {
+    if (raw is num && raw.isFinite) {
+      final v = raw.toInt();
+      return v > 0 ? v : 0;
+    }
+    if (raw is String) {
+      final v = int.tryParse(raw.trim()) ?? 0;
+      return v > 0 ? v : 0;
+    }
+    return 0;
+  }
+
+  static ModelRequestStatus? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final attempt = _parseNonNegativeInt(raw['attempt']);
+    final maxAttempts = _parseNonNegativeInt(
+      raw['maxAttempts'] ?? raw['max_attempts'],
+    );
+    final retryAt = parseTimestamp(raw['retryAt'] ?? raw['retry_at']);
+    return ModelRequestStatus(
+      attempt: attempt,
+      maxAttempts: maxAttempts,
+      retryAt: retryAt,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ModelRequestStatus &&
+          other.attempt == attempt &&
+          other.maxAttempts == maxAttempts &&
+          other.retryAt == retryAt;
+
+  @override
+  int get hashCode => Object.hash(attempt, maxAttempts, retryAt);
+}
+
+/// Parses `AgentStateUpdate.executionStatus` (`exa.jetski_cortex_pb.ExecutionStatus`)
+/// into either an initialization/status text or a structured [ModelRequestStatus].
+({String text, ModelRequestStatus? modelRequest}) parseExecutionStatus(
+  Object? raw,
+) {
+  if (raw is! Map) return (text: '', modelRequest: null);
+  final initText = raw['initialization']?.toString().trim() ?? '';
+  if (initText.isNotEmpty) {
+    return (text: initText, modelRequest: null);
+  }
+  final modelReq = raw['modelRequest'] ?? raw['model_request'];
+  if (modelReq != null) {
+    return (
+      text: '',
+      modelRequest:
+          ModelRequestStatus.fromJson(modelReq) ?? const ModelRequestStatus(),
+    );
+  }
+  if (raw['toolExecution'] != null || raw['tool_execution'] != null) {
+    return (text: 'Running tool…', modelRequest: null);
+  }
+  return (text: '', modelRequest: null);
+}
+
 class ActiveHookStatus {
   const ActiveHookStatus({
     required this.hookName,

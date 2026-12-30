@@ -251,6 +251,7 @@ class TrajectoryController {
       }
       final previousRun = _state.stateFor(cascadeId);
       final previousExecutionStatus = _state.activeExecutionStatus;
+      final previousModelRequestStatus = _state.activeModelRequestStatus;
       final previousHook = _state.activeHook;
       final hadPendingTurns =
           _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
@@ -288,6 +289,7 @@ class TrajectoryController {
           (status: summary.status, idle: true),
         );
         _state.activeExecutionStatus = '';
+        _state.activeModelRequestStatus = null;
         _state.activeHook = null;
         _queue.updateQueueReadiness(
           cascadeId,
@@ -309,6 +311,7 @@ class TrajectoryController {
       if (stepsChanged ||
           statusChanged ||
           previousExecutionStatus != _state.activeExecutionStatus ||
+          previousModelRequestStatus != _state.activeModelRequestStatus ||
           previousHook != _state.activeHook) {
         _notify({
           ChangeSlice.mainConversation,
@@ -721,6 +724,11 @@ class TrajectoryController {
       _state.splitActiveHook = ActiveHookStatus.fromJson(
         update['activeHook'] ?? update['active_hook'],
       );
+      final splitExec = parseExecutionStatus(
+        update['executionStatus'] ?? update['execution_status'],
+      );
+      _state.splitExecutionStatus = splitExec.text;
+      _state.splitModelRequestStatus = splitExec.modelRequest;
       var newUserStep = false;
       var userStepUpdated = false;
       var waitingStep = false;
@@ -814,6 +822,8 @@ class TrajectoryController {
       final state = detailed?.state;
       if (state != null) _queue.bumpAgentStateEpoch(splitId);
       if (state?.idle == true) {
+        _state.splitExecutionStatus = '';
+        _state.splitModelRequestStatus = null;
         _state.splitActiveHook = null;
         _state.clearRunningModel(splitId);
       }
@@ -900,24 +910,11 @@ class TrajectoryController {
       _state.activeHook = ActiveHookStatus.fromJson(
         update['activeHook'] ?? update['active_hook'],
       );
-      final rawExecutionStatus =
-          update['executionStatus'] ?? update['execution_status'];
-      if (rawExecutionStatus is Map<String, dynamic>) {
-        final es = rawExecutionStatus;
-        final initText = es['initialization']?.toString().trim() ?? '';
-        if (initText.isNotEmpty) {
-          _state.activeExecutionStatus = initText;
-        } else if (es['modelRequest'] != null || es['model_request'] != null) {
-          _state.activeExecutionStatus = 'Generating response…';
-        } else if (es['toolExecution'] != null ||
-            es['tool_execution'] != null) {
-          _state.activeExecutionStatus = 'Running tool…';
-        } else {
-          _state.activeExecutionStatus = '';
-        }
-      } else {
-        _state.activeExecutionStatus = '';
-      }
+      final parsedExec = parseExecutionStatus(
+        update['executionStatus'] ?? update['execution_status'],
+      );
+      _state.activeExecutionStatus = parsedExec.text;
+      _state.activeModelRequestStatus = parsedExec.modelRequest;
 
       var newUserStep = false;
       var userStepUpdated = false;
@@ -1108,6 +1105,7 @@ class TrajectoryController {
         );
         if (state.idle) {
           _state.activeExecutionStatus = '';
+          _state.activeModelRequestStatus = null;
           _state.activeHook = null;
           _state.clearRunningModel(activeId);
           final hasPendingTurns =

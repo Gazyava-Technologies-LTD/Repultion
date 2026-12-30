@@ -1376,7 +1376,8 @@ class ChatComposerState extends State<ChatComposer> {
           buildQueuedMessage(context, ctrl, message),
         if (ctrl.activeIsRunning &&
             (ctrl.activeGenerating ||
-                ctrl.activeExecutionStatus.isNotEmpty ||
+                ctrl.activeHasExecutionStatus ||
+                ctrl.activeIsCanceling ||
                 ctrl.activeIsCompacting ||
                 ctrl.activeHasRunningSubagents ||
                 (ctrl.activeBackgroundTaskCount > 0 &&
@@ -1427,7 +1428,8 @@ class ChatComposerState extends State<ChatComposer> {
     final scheme = Theme.of(context).colorScheme;
     final onlyBgTasks =
         !ctrl.activeGenerating &&
-        ctrl.activeExecutionStatus.isEmpty &&
+        !ctrl.activeHasExecutionStatus &&
+        !ctrl.activeIsCanceling &&
         !ctrl.activeIsCompacting &&
         ctrl.activeBackgroundTaskCount > 0;
     final fallbackText =
@@ -1469,7 +1471,9 @@ class ChatComposerState extends State<ChatComposer> {
             child: ComposerStatusText(
               key: const ValueKey('composer_status_text'),
               fallbackText: fallbackText,
+              isCanceling: ctrl.activeIsCanceling,
               executionStatus: ctrl.activeExecutionStatus,
+              modelRequestStatus: ctrl.activeModelRequestStatus,
               activeHook: ctrl.activeHook,
               isCheckpointCompacting: ctrl.activeIsCheckpointCompacting,
               maxLines: showRunningModel ? 1 : 2,

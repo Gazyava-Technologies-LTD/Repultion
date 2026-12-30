@@ -226,7 +226,7 @@ class ConversationHeading extends StatelessWidget {
           const SizedBox(width: 6),
           Tooltip(
             message:
-                context.tr('Context window: {0} used / {1} max ({2} left)', [formatTokenCount(contextUsage.estimatedTokensUsed), formatTokenCount(contextUsage.maxContextTokens), formatTokenCount(contextUsage.remainingTokens)]),
+                '${context.tr('Context window: {0} used / {1} max ({2} left)', [formatTokenCount(contextUsage.estimatedTokensUsed), formatTokenCount(contextUsage.maxContextTokens), formatTokenCount(contextUsage.remainingTokens)])}${contextUsage.estimatedAfterCompaction ? '\n${context.tr('Compacted since the last response; counts update after the next one.')}' : ''}',
             child: Material(
               color: scheme.surfaceContainerLow,
               borderRadius: BorderRadius.circular(999),

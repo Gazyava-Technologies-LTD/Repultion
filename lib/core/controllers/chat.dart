@@ -522,6 +522,7 @@ class ChatController {
           ? cached.contextUsage
           : null;
       _state.activeExecutionStatus = '';
+      _state.activeModelRequestStatus = null;
       _state.activeHook = null;
       _state.lastWaitingStepIndex = restoredFromCache
           ? cached.lastWaitingStepIndex
@@ -719,6 +720,7 @@ class ChatController {
     _state.openElsewhereDismissed = false;
     _state.activeContextUsage = null;
     _state.activeExecutionStatus = '';
+    _state.activeModelRequestStatus = null;
     _state.activeHook = null;
     _state.lastWaitingStepIndex = -1;
     final closedSplit =
@@ -1795,7 +1797,10 @@ class ChatController {
     _state.activeDiffs = const [];
     _state.activeContextUsage = null;
     _state.activeExecutionStatus = '';
+    _state.activeModelRequestStatus = null;
     _state.activeHook = null;
+    _state.splitExecutionStatus = '';
+    _state.splitModelRequestStatus = null;
     _state.splitActiveHook = null;
     _state.lastWaitingStepIndex = -1;
   }

@@ -5,10 +5,14 @@ DateTime? parseTimestamp(Object? value) {
   if (value is String && value.isNotEmpty) {
     return DateTime.tryParse(value);
   }
-  if (value is Map<String, dynamic>) {
+  if (value is Map) {
     final secs = int.tryParse(value['seconds']?.toString() ?? '');
     if (secs != null) {
-      return DateTime.fromMillisecondsSinceEpoch(secs * 1000, isUtc: true);
+      final nanos = int.tryParse(value['nanos']?.toString() ?? '') ?? 0;
+      return DateTime.fromMillisecondsSinceEpoch(
+        secs * 1000 + nanos ~/ 1000000,
+        isUtc: true,
+      );
     }
   }
   return null;

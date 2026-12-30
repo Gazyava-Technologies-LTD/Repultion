@@ -39,9 +39,16 @@ class ContextUsage {
       : 0.0;
 
   factory ContextUsage.fromJson(Map<String, dynamic> json) => ContextUsage(
-        estimatedTokensUsed: parseInt64(json['estimatedTokensUsed']),
-        maxContextTokens: parseInt64(json['maxContextTokens']),
-        estimatedAfterCompaction: json['estimatedAfterCompaction'] == true,
+        estimatedTokensUsed: parseInt64(
+          json['estimatedTokensUsed'] ?? json['estimated_tokens_used'],
+        ),
+        maxContextTokens: parseInt64(
+          json['maxContextTokens'] ?? json['max_context_tokens'],
+        ),
+        estimatedAfterCompaction:
+            (json['estimatedAfterCompaction'] ??
+                json['estimated_after_compaction']) ==
+            true,
       );
 }
 

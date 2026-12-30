@@ -1481,6 +1481,9 @@ class _SplitComposerState extends State<_SplitComposer> {
                   child: ComposerStatusText(
                     key: const ValueKey('split_composer_status_text'),
                     fallbackText: context.tr('Working…'),
+                    isCanceling: ctrl.splitIsCanceling,
+                    executionStatus: ctrl.splitExecutionStatus,
+                    modelRequestStatus: ctrl.splitModelRequestStatus,
                     activeHook: ctrl.splitActiveHook,
                     isCheckpointCompacting: ctrl.splitIsCheckpointCompacting,
                     maxLines: 1,

@@ -518,6 +518,7 @@ const russian = <String, String>{
   'Cancel': 'Отмена',
   'Cancel queued message': 'Отменить сообщение в очереди',
   'Cancel sign-in': 'Отменить вход',
+  'Canceling': 'Отмена…',
   'Cancellation in progress…': 'Отмена…',
   'Cancelled': 'Отменено',
   'Cancelling…': 'Отмена…',
@@ -605,6 +606,8 @@ const russian = <String, String>{
   'Commit changes…': 'Закоммитить изменения…',
   'Commit message…': 'Сообщение коммита…',
   'Compact': 'Компактный',
+  'Compacted since the last response; counts update after the next one.':
+      'Контекст сжат после последнего ответа; счётчики обновятся после следующего.',
   'Compacting': 'Сжатие контекста',
   'Compacting · {0}': 'Сжатие контекста · {0}',
   'Completed': 'Завершено',
@@ -1033,6 +1036,13 @@ const russian = <String, String>{
   'Models': 'Модели',
   'Models, updates, appearance & accounts':
       'Модели, обновления, внешний вид и аккаунты',
+  'Model unavailable, retrying': 'Модель недоступна, повторная попытка',
+  'Model unavailable, retrying (attempt {0}/{1})':
+      'Модель недоступна, повтор (попытка {0}/{1})',
+  'Model unavailable, retrying in {0}s':
+      'Модель недоступна, повтор через {0} с',
+  'Model unavailable, retrying in {0}s (attempt {1}/{2})':
+      'Модель недоступна, повтор через {0} с (попытка {1}/{2})',
   'Modified': 'Изменён',
   'Moss': 'Мох',
   'Most installed': 'Популярные',

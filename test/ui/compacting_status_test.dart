@@ -1,6 +1,7 @@
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/l10n/strings.dart';
+import 'package:agy_client/ui/pages/chat/heading.dart';
 import 'package:agy_client/ui/pages/chat/input.dart';
 import 'package:agy_client/ui/widgets/composer_status_text.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -120,6 +121,52 @@ void main() {
       });
       expect(normal.isCheckpointStep, isFalse);
       expect(normal.isActiveCheckpointStep, isFalse);
+    });
+
+    test('ModelRequestStatus and parseExecutionStatus parse camelCase and snake_case', () {
+      final parsed = parseExecutionStatus({
+        'modelRequest': {
+          'attempt': 2,
+          'maxAttempts': 5,
+          'retryAt': '2026-12-30T20:00:10.500Z',
+        },
+      });
+      expect(parsed.text, isEmpty);
+      expect(parsed.modelRequest, isNotNull);
+      expect(parsed.modelRequest!.attempt, 2);
+      expect(parsed.modelRequest!.maxAttempts, 5);
+      expect(
+        parsed.modelRequest!.retrySecondsRemaining(
+          DateTime.utc(2026, 12, 30, 20, 0, 5, 100),
+        ),
+        6,
+      );
+
+      final snake = parseExecutionStatus({
+        'model_request': {
+          'attempt': '1',
+          'max_attempts': '3',
+          'retry_at': {'seconds': '1798660810', 'nanos': 500000000},
+        },
+      });
+      expect(snake.modelRequest?.attempt, 1);
+      expect(snake.modelRequest?.maxAttempts, 3);
+      expect(
+        snake.modelRequest?.retryAt,
+        DateTime.fromMillisecondsSinceEpoch(
+          1798660810 * 1000 + 500,
+          isUtc: true,
+        ),
+      );
+
+      final emptyReq = parseExecutionStatus({
+        'modelRequest': const <String, dynamic>{},
+      });
+      expect(emptyReq.modelRequest, const ModelRequestStatus());
+
+      final init = parseExecutionStatus({'initialization': 'Resuming…'});
+      expect(init.text, 'Resuming…');
+      expect(init.modelRequest, isNull);
     });
   });
 
@@ -245,6 +292,68 @@ void main() {
       ctrl.closeSplitConversation();
       expect(ctrl.splitActiveHook, isNull);
       expect(ctrl.splitIsCompacting, isFalse);
+    });
+
+    test('parses ModelRequestStatus and Canceling on main and split streams', () async {
+      final backend = FakeNativeBackend(
+        nativeLoaded: false,
+        serverState: 'running',
+      );
+      final ctrl = _CompactingTestController(backend: backend);
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+      await ctrl.selectConversation('conv-m');
+      await ctrl.openSplitConversation('split-m');
+
+      _emitStream(backend, 'agent_state', {
+        'update': {
+          'conversationId': 'conv-m',
+          'status': 'CASCADE_RUN_STATUS_RUNNING',
+          'fullyIdle': false,
+          'executionStatus': {
+            'modelRequest': {
+              'attempt': 2,
+              'maxAttempts': 5,
+              'retryAt': '2026-12-30T20:01:00Z',
+            },
+          },
+        },
+      });
+      _emitStream(backend, 'agent_state_split', {
+        'update': {
+          'conversationId': 'split-m',
+          'status': 'CASCADE_RUN_STATUS_CANCELING',
+          'fullyIdle': false,
+          'executionStatus': {
+            'modelRequest': {'attempt': 1, 'maxAttempts': 3},
+          },
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      expect(ctrl.activeExecutionStatus, isEmpty);
+      expect(ctrl.activeModelRequestStatus?.attempt, 2);
+      expect(ctrl.activeModelRequestStatus?.maxAttempts, 5);
+      expect(ctrl.activeHasExecutionStatus, isTrue);
+      expect(ctrl.splitModelRequestStatus?.attempt, 1);
+      expect(ctrl.splitIsCanceling, isTrue);
+
+      // Next update omits executionStatus -> clears modelRequestStatus.
+      _emitStream(backend, 'agent_state', {
+        'update': {
+          'conversationId': 'conv-m',
+          'status': 'CASCADE_RUN_STATUS_CANCELING',
+          'fullyIdle': false,
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(ctrl.activeModelRequestStatus, isNull);
+      expect(ctrl.activeHasExecutionStatus, isFalse);
+      expect(ctrl.activeIsCanceling, isTrue);
+
+      ctrl.closeSplitConversation();
+      expect(ctrl.splitModelRequestStatus, isNull);
+      expect(ctrl.splitIsCanceling, isFalse);
     });
   });
 
@@ -440,6 +549,143 @@ void main() {
         await tester.pump(const Duration(milliseconds: 250));
         expect(find.text('Working…'), findsOneWidget);
         expect(find.text('Compacting'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'Model unavailable renders all 4 Antigravity 2.0 retry variants with live countdown and Canceling override',
+      (tester) async {
+        final base = DateTime.utc(2026, 12, 30, 20, 0, 0);
+        var now = base;
+
+        // 1. seconds + attempt/maxAttempts
+        await tester.pumpWidget(
+          wrap(
+            ComposerStatusText(
+              fallbackText: 'Working…',
+              modelRequestStatus: ModelRequestStatus(
+                attempt: 2,
+                maxAttempts: 5,
+                retryAt: base.add(const Duration(seconds: 12)),
+              ),
+              clock: () => now,
+            ),
+          ),
+        );
+        expect(
+          find.text('Model unavailable, retrying in 12s (attempt 2/5)'),
+          findsOneWidget,
+        );
+
+        // Countdown ticks live every second.
+        now = base.add(const Duration(seconds: 3));
+        await tester.pump(const Duration(seconds: 1));
+        expect(
+          find.text('Model unavailable, retrying in 9s (attempt 2/5)'),
+          findsOneWidget,
+        );
+
+        // Once retryAt passes, drops the countdown and keeps (attempt 2/5).
+        now = base.add(const Duration(seconds: 13));
+        await tester.pump(const Duration(seconds: 1));
+        expect(
+          find.text('Model unavailable, retrying (attempt 2/5)'),
+          findsOneWidget,
+        );
+
+        // 2. seconds only (no attempt/maxAttempts)
+        now = base;
+        await tester.pumpWidget(
+          wrap(
+            ComposerStatusText(
+              fallbackText: 'Working…',
+              modelRequestStatus: ModelRequestStatus(
+                retryAt: base.add(const Duration(seconds: 8)),
+              ),
+              clock: () => now,
+            ),
+          ),
+        );
+        expect(find.text('Model unavailable, retrying in 8s'), findsOneWidget);
+
+        // 3. bare retry (no seconds, no attempts)
+        await tester.pumpWidget(
+          wrap(
+            const ComposerStatusText(
+              fallbackText: 'Working…',
+              modelRequestStatus: ModelRequestStatus(),
+            ),
+          ),
+        );
+        expect(find.text('Model unavailable, retrying'), findsOneWidget);
+
+        // 4. Canceling overrides Model unavailable and Compacting.
+        await tester.pumpWidget(
+          wrap(
+            const ComposerStatusText(
+              fallbackText: 'Working…',
+              isCanceling: true,
+              modelRequestStatus: ModelRequestStatus(attempt: 1, maxAttempts: 3),
+              isCheckpointCompacting: true,
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(find.text('Canceling'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'localizes Model unavailable, Canceling, and estimatedAfterCompaction tooltip',
+      (tester) async {
+        final base = DateTime.utc(2026, 12, 30, 20, 0, 0);
+        await tester.pumpWidget(
+          wrap(
+            ComposerStatusText(
+              fallbackText: 'Работает…',
+              modelRequestStatus: ModelRequestStatus(
+                attempt: 1,
+                maxAttempts: 4,
+                retryAt: base.add(const Duration(seconds: 7)),
+              ),
+              clock: () => base,
+            ),
+            locale: const Locale('ru'),
+          ),
+        );
+        expect(
+          find.text('Модель недоступна, повтор через 7 с (попытка 1/4)'),
+          findsOneWidget,
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            const ConversationHeading(
+              projectName: 'AgyClient',
+              active: null,
+              contextUsage: ContextUsage(
+                estimatedTokensUsed: 50000,
+                maxContextTokens: 100000,
+                estimatedAfterCompaction: true,
+              ),
+              showFullContext: true,
+            ),
+          ),
+        );
+        final tooltip = tester.widget<Tooltip>(
+          find.byWidgetPredicate(
+            (w) =>
+                w is Tooltip &&
+                (w.message?.contains('Compacted since the last response') ??
+                    false),
+          ),
+        );
+        expect(
+          tooltip.message,
+          contains(
+            'Compacted since the last response; counts update after the next one.',
+          ),
+        );
       },
     );
   });

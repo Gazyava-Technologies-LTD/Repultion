@@ -242,6 +242,7 @@ const latvian = <String, String>{
   'Cancel': 'Atcelt',
   'Cancel queued message': 'Atcelt rindā esošo ziņojumu',
   'Cancel sign-in': 'Atcelt pierakstīšanos',
+  'Canceling': 'Atceļ…',
   'Cancellation in progress…': 'Notiek atcelšana…',
   'Cancelled': 'Atcelts',
   'Cancelling…': 'Atceļ…',
@@ -329,6 +330,8 @@ const latvian = <String, String>{
   'Commit changes…': 'Fiksēt izmaiņas…',
   'Commit message…': 'Izmaiņu apraksts…',
   'Compact': 'Šaurs',
+  'Compacted since the last response; counts update after the next one.':
+      'Konteksts saspiests kopš pēdējās atbildes; skaitītāji tiks atjaunināti pēc nākamās.',
   'Compacting': 'Konteksta saspiešana',
   'Compacting · {0}': 'Konteksta saspiešana · {0}',
   'Completed': 'Pabeigts',
@@ -748,6 +751,13 @@ const latvian = <String, String>{
   'Minimize': 'Minimizēt',
   'Model': 'Modelis',
   'Model: Default': 'Noklusējuma modelis',
+  'Model unavailable, retrying': 'Modelis nav pieejams, mēģina vēlreiz',
+  'Model unavailable, retrying (attempt {0}/{1})':
+      'Modelis nav pieejams, mēģina vēlreiz (mēģinājums {0}/{1})',
+  'Model unavailable, retrying in {0}s':
+      'Modelis nav pieejams, atkārto pēc {0} s',
+  'Model unavailable, retrying in {0}s (attempt {1}/{2})':
+      'Modelis nav pieejams, atkārto pēc {0} s (mēģinājums {1}/{2})',
   'Models': 'Modeļi',
   'Models, updates, appearance & accounts':
       'Modeļi, atjauninājumi, izskats un konti',

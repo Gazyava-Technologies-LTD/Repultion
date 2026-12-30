@@ -117,8 +117,9 @@ mixin ChatApi {
   /// live turn, or `null` when idle.
   String? get activeRunningModelLabel =>
       (activeGenerating ||
-              activeExecutionStatus.isNotEmpty ||
-              activeIsCompacting)
+              activeHasExecutionStatus ||
+              activeIsCompacting ||
+              activeIsCanceling)
           ? conversationState.runningModelLabelFor(
               activeCascadeId,
               steps: activeSteps,
@@ -254,12 +255,29 @@ mixin ChatApi {
 
   String get activeExecutionStatus => conversationState.activeExecutionStatus;
 
+  ModelRequestStatus? get activeModelRequestStatus =>
+      conversationState.activeModelRequestStatus;
+
+  bool get activeHasExecutionStatus =>
+      conversationState.activeHasExecutionStatus;
+
+  bool get activeIsCanceling => conversationState.activeIsCanceling;
+
   ActiveHookStatus? get activeHook => conversationState.activeHook;
 
   bool get activeIsCheckpointCompacting =>
       conversationState.activeIsCheckpointCompacting;
 
   bool get activeIsCompacting => conversationState.activeIsCompacting;
+
+  String get splitExecutionStatus => conversationState.splitExecutionStatus;
+
+  ModelRequestStatus? get splitModelRequestStatus =>
+      conversationState.splitModelRequestStatus;
+
+  bool get splitHasExecutionStatus => conversationState.splitHasExecutionStatus;
+
+  bool get splitIsCanceling => conversationState.splitIsCanceling;
 
   ActiveHookStatus? get splitActiveHook => conversationState.splitActiveHook;
 

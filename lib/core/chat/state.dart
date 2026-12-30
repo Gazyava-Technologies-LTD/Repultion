@@ -433,8 +433,24 @@ class ConversationState {
   ContextUsage? activeContextUsage;
 
   String activeExecutionStatus = '';
+  ModelRequestStatus? activeModelRequestStatus;
   ActiveHookStatus? activeHook;
+  String splitExecutionStatus = '';
+  ModelRequestStatus? splitModelRequestStatus;
   ActiveHookStatus? splitActiveHook;
+
+  bool get activeHasExecutionStatus =>
+      activeExecutionStatus.isNotEmpty || activeModelRequestStatus != null;
+
+  bool get splitHasExecutionStatus =>
+      splitExecutionStatus.isNotEmpty || splitModelRequestStatus != null;
+
+  bool get activeIsCanceling =>
+      _normalizeRunStatusName(activeRunStatus) == 'CANCELING';
+
+  bool get splitIsCanceling =>
+      splitCascadeId != null &&
+      _normalizeRunStatusName(stateFor(splitCascadeId).status) == 'CANCELING';
 
   bool get activeIsCheckpointCompacting =>
       activeStepsByIndex.values.lastOrNull?.isActiveCheckpointStep == true;
@@ -2122,7 +2138,10 @@ class ConversationState {
     runningModelLabels.clear();
     clearActiveBackgroundTasks();
     activeExecutionStatus = '';
+    activeModelRequestStatus = null;
     activeHook = null;
+    splitExecutionStatus = '';
+    splitModelRequestStatus = null;
     splitActiveHook = null;
     activeOpenElsewhere = false;
     openElsewhereDismissed = false;
