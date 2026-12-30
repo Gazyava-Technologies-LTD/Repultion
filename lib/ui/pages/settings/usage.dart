@@ -71,21 +71,30 @@ class _QuotaUsageSettingsState extends State<QuotaUsageSettings> {
     String groupKey,
     String window,
   ) {
-    QuotaBucketInfo? fallback;
     for (final g in groups) {
-      final matchesGroup = canonicalQuotaGroupKey(g.displayName) == groupKey;
+      if (canonicalQuotaGroupKey(g.displayName) != groupKey) continue;
       for (final b in g.buckets) {
-        if (b.canonicalWindow == window) {
-          if (matchesGroup) return b;
-          fallback ??= b;
+        if (b.canonicalWindow == window) return b;
+      }
+    }
+    return null;
+  }
+
+  List<String> _availableWindowsForGroup(
+    List<QuotaSummaryGroup> groups,
+    String groupKey,
+  ) {
+    final windows = <String>[];
+    for (final g in groups) {
+      if (canonicalQuotaGroupKey(g.displayName) != groupKey) continue;
+      for (final b in g.buckets) {
+        final w = b.canonicalWindow;
+        if ((w == '5h' || w == 'weekly') && !windows.contains(w)) {
+          windows.add(w);
         }
       }
     }
-    if (fallback != null) return fallback;
-    for (final g in groups) {
-      if (g.buckets.isNotEmpty) return g.buckets.first;
-    }
-    return null;
+    return windows;
   }
 
   String _formatClock(DateTime dt) {
@@ -152,7 +161,20 @@ class _QuotaUsageSettingsState extends State<QuotaUsageSettings> {
               ? 'gemini'
               : (availableGroupKeys.keys.firstOrNull ?? 'gemini'));
 
-    final activeBucket = _activeBucket(groups, effectiveGroupKey, _selectedWindow);
+    final availableWindows = _availableWindowsForGroup(
+      groups,
+      effectiveGroupKey,
+    );
+    final effectiveWindow =
+        (availableWindows.isEmpty || availableWindows.contains(_selectedWindow))
+        ? _selectedWindow
+        : availableWindows.first;
+
+    final activeBucket = _activeBucket(
+      groups,
+      effectiveGroupKey,
+      effectiveWindow,
+    );
     final remainingFraction = activeBucket?.remainingFraction.clamp(0.0, 1.0);
     final remainingPct = remainingFraction != null
         ? (remainingFraction * 100).round()
@@ -161,8 +183,9 @@ class _QuotaUsageSettingsState extends State<QuotaUsageSettings> {
     final chart = _ctrl.quotaUsageHistory.buildChart(
       range: _range,
       now: now,
-      window: _selectedWindow,
+      window: effectiveWindow,
       accountId: account.id,
+      accountEmail: account.email,
       groupKey: effectiveGroupKey,
       weekdayLabels: _localizedWeekdays(lang),
       weekPrefix: _weekPrefix(lang),
@@ -268,10 +291,14 @@ class _QuotaUsageSettingsState extends State<QuotaUsageSettings> {
                       choiceGroup(
                         context,
                         options: [
-                          ('5h', context.tr('5h')),
-                          ('weekly', context.tr('7d')),
+                          if (availableWindows.isEmpty ||
+                              availableWindows.contains('5h'))
+                            ('5h', context.tr('5h')),
+                          if (availableWindows.isEmpty ||
+                              availableWindows.contains('weekly'))
+                            ('weekly', context.tr('7d')),
                         ],
-                        selected: _selectedWindow,
+                        selected: effectiveWindow,
                         onSelected: (v) => setState(() {
                           _selectedWindow = v;
                           _selectedBarIndex = null;

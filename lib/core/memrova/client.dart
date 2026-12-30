@@ -30,6 +30,7 @@ class MemrovaHttpClient {
     Map<String, String> query = const {},
     Map<String, String> extraHeaders = const {},
     bool requireV1 = true,
+    bool includeAuth = true,
   }) async {
     if (requireV1 && !path.startsWith('/v1/')) {
       throw ArgumentError('Invalid Memrova API path: $path');
@@ -49,7 +50,7 @@ class MemrovaHttpClient {
       final request = await client.openUrl(method, uri).timeout(timeout);
       request.followRedirects = false;
       request.headers.set('x-memrova-protocol', kMemrovaProtocolVersion);
-      if (token.trim().isNotEmpty) {
+      if (includeAuth && token.trim().isNotEmpty) {
         request.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${token.trim()}');
       }
       for (final e in extraHeaders.entries) {
@@ -98,7 +99,12 @@ class MemrovaHttpClient {
   }
 
   Future<bool> health() async {
-    final data = await _send('GET', '/health', requireV1: false);
+    final data = await _send(
+      'GET',
+      '/health',
+      requireV1: false,
+      includeAuth: false,
+    );
     return data is Map<String, dynamic> && data['ok'] == true;
   }
 
@@ -122,6 +128,7 @@ class MemrovaHttpClient {
     final data = await _send(
       'POST',
       '/v1/pairings/claim',
+      includeAuth: false,
       body: {
         'code': code.trim(),
         'name': sanitizeMemrovaDeviceName(deviceName),
@@ -158,11 +165,13 @@ class MemrovaHttpClient {
     required String rootHash,
     String? remote,
   }) async {
+    final sanitizedRemote = sanitizeMemrovaGitRemote(remote);
     final body = <String, dynamic>{
       'profile': sanitizeMemrovaId(profile, fallback: 'default'),
       'project_id': projectId,
       'root_hash': rootHash,
-      if (remote != null && remote.trim().isNotEmpty) 'remote': remote.trim(),
+      if (sanitizedRemote != null && sanitizedRemote.isNotEmpty)
+        'remote': sanitizedRemote,
     };
     final data = await _send('POST', '/v1/bindings', body: body);
     if (data is Map<String, dynamic> && data['project_id'] != null) {

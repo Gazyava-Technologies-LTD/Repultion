@@ -750,7 +750,8 @@ class MessageQueue {
     }
     if (!queue.ready &&
         queue.pendingTurns.isEmpty &&
-        _state.stateFor(id).idle) {
+        _state.stateFor(id).idle &&
+        !_hasRunningBackgroundWork(id)) {
       queue.ready = true;
     }
     message._error = null;
@@ -1173,6 +1174,10 @@ class MessageQueue {
     }
     final queues = messageQueues;
     final queue = queues[id];
+    if (queue != null && _hasRunningBackgroundWork(id)) {
+      queue.ready = false;
+      return;
+    }
     final message = queue?.messages.firstOrNull;
     if (queue == null ||
         !queue.ready ||

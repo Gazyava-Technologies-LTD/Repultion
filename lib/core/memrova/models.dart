@@ -94,47 +94,117 @@ Future<String> memrovaSha256Hex(String input) async {
   return buf.toString();
 }
 
-final List<(RegExp, String)> _memrovaRedactionRules = [
+final RegExp _scpRemoteRe = RegExp(
+  r'^(?:[^@/\s]+@)?([A-Za-z0-9.-]+):([^\s?#]+)(?:[?#].*)?$',
+);
+
+/// Strips embedded credentials (userinfo), query strings, and fragments from a
+/// Git remote URL before sending it to Memrova. Returns `null` for unsupported,
+/// local (`file://`), or unparseable remotes so credentials cannot leak.
+String? sanitizeMemrovaGitRemote(String? raw) {
+  if (raw == null) return null;
+  final trimmed = raw.replaceAll('\u0000', '').trim();
+  if (trimmed.isEmpty) return null;
+
+  if (RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://').hasMatch(trimmed)) {
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) return null;
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'https' &&
+        scheme != 'http' &&
+        scheme != 'ssh' &&
+        scheme != 'git') {
+      return null;
+    }
+    final clean = Uri(
+      scheme: scheme,
+      host: uri.host,
+      port: uri.hasPort ? uri.port : null,
+      path: uri.path,
+    ).toString();
+    final redacted = redactMemrovaText(clean, maxLength: 512);
+    return redacted.isEmpty ? null : redacted;
+  }
+
+  final scp = _scpRemoteRe.firstMatch(trimmed);
+  if (scp != null) {
+    final host = scp.group(1)!.trim();
+    final rawPath = scp.group(2)!.trim();
+    if (host.isEmpty || rawPath.isEmpty) return null;
+    final normalizedPath = rawPath.startsWith('/')
+        ? rawPath.substring(1)
+        : rawPath;
+    final clean = 'ssh://$host/$normalizedPath';
+    final redacted = redactMemrovaText(clean, maxLength: 512);
+    return redacted.isEmpty ? null : redacted;
+  }
+
+  return null;
+}
+
+final List<(RegExp, String Function(Match))> _memrovaRedactionRules = [
   (
     RegExp(
       r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----',
     ),
-    '[REDACTED_PRIVATE_KEY]',
+    (_) => '[REDACTED_PRIVATE_KEY]',
   ),
   (
     RegExp(
       r'\bBearer[ \t]+[A-Za-z0-9._~+/=-]{8,}',
       caseSensitive: false,
     ),
-    'Bearer [REDACTED]',
+    (_) => 'Bearer [REDACTED]',
   ),
-  (RegExp(r'\bAIza[0-9A-Za-z\-_]{20,}'), '[REDACTED_API_KEY]'),
-  (RegExp(r'\bya29\.[A-Za-z0-9._~+/=-]{12,}'), '[REDACTED_TOKEN]'),
-  (RegExp(r'\b1//0[A-Za-z0-9._~+/=-]{12,}'), '[REDACTED_TOKEN]'),
-  (RegExp(r'\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{16,})'), '[REDACTED_TOKEN]'),
-  (RegExp(r'\bsk-[A-Za-z0-9_-]{16,}'), '[REDACTED_API_KEY]'),
-  (RegExp(r'\bAKIA[0-9A-Z]{16}\b'), '[REDACTED_AWS_KEY]'),
+  (RegExp(r'\bAIza[0-9A-Za-z\-_]{20,}'), (_) => '[REDACTED_API_KEY]'),
+  (RegExp(r'\bya29\.[A-Za-z0-9._~+/=-]{12,}'), (_) => '[REDACTED_TOKEN]'),
+  (RegExp(r'\b1//0[A-Za-z0-9._~+/=-]{12,}'), (_) => '[REDACTED_TOKEN]'),
+  (
+    RegExp(r'\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{16,})'),
+    (_) => '[REDACTED_TOKEN]',
+  ),
+  (RegExp(r'\bsk-[A-Za-z0-9_-]{16,}'), (_) => '[REDACTED_API_KEY]'),
+  (RegExp(r'\bAKIA[0-9A-Z]{16}\b'), (_) => '[REDACTED_AWS_KEY]'),
+  // Quoted key/value pairs (JSON, JS/TS objects, YAML, .env):
+  // e.g. {"password":"example-value-123"}, "client_secret": "abc", password="xyz"
   (
     RegExp(
-      r'''(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|password|passwd|secret)\b[ \t]*[:=][ \t]*["']?)([^\s"'`]{6,})(["']?)''',
+      r'''(["']?\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|secret|token)\b["']?[ \t]*[:=][ \t]*)(["'])((?:\\.|(?!\2)[^\\\r\n]){3,})\2''',
       caseSensitive: false,
     ),
-    r'$1[REDACTED]$3',
+    (m) {
+      final value = m.group(3) ?? '';
+      if (value == '[REDACTED]' || value.startsWith('[REDACTED_')) {
+        return m.group(0)!;
+      }
+      final quote = m.group(2) ?? '"';
+      return '${m.group(1) ?? ''}$quote[REDACTED]$quote';
+    },
+  ),
+  // Unquoted key/value pairs (CLI flags, .env, YAML, logs):
+  // e.g. password=MySecret123, api_key: sk_live_xyz
+  (
+    RegExp(
+      r'''(["']?\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|secret|token)\b["']?[ \t]*[:=][ \t]*)(?!\[REDACTED(?:_[A-Z_]+)?\])(?!(?:null|true|false)\b)([^\s"'`,;}\]]{3,})''',
+      caseSensitive: false,
+    ),
+    (m) => '${m.group(1) ?? ''}[REDACTED]',
   ),
 ];
 
-/// Redacts common credential patterns and null bytes before sending text to
-/// Memrova so sensitive values never leave the client and payloads satisfy
-/// Memrova's `redact(text) === text` server-side constraint.
+/// Best-effort heuristic redaction of common credential patterns (PEM private
+/// keys, Bearer/OAuth/provider tokens, and structured quoted/unquoted key-value
+/// pairs such as JSON/YAML/`.env`) plus null bytes before sending text to
+/// Memrova.
+///
+/// This helper is idempotent (`redactMemrovaText(redactMemrovaText(s)) == ...`)
+/// to satisfy Memrova's `redact(text) === text` server-side invariant, but as a
+/// pattern-based heuristic it cannot guarantee detecting arbitrary unstructured
+/// secrets.
 String redactMemrovaText(String input, {int maxLength = 65000}) {
   var out = input.replaceAll('\u0000', '');
-  for (final (pattern, replacement) in _memrovaRedactionRules) {
-    out = out.replaceAllMapped(pattern, (m) {
-      if (replacement.contains(r'$1')) {
-        return '${m.group(1) ?? ''}[REDACTED]${m.group(3) ?? ''}';
-      }
-      return replacement;
-    });
+  for (final (pattern, replacer) in _memrovaRedactionRules) {
+    out = out.replaceAllMapped(pattern, replacer);
   }
   out = out.trim();
   if (out.length > maxLength) {

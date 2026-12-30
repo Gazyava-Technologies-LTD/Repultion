@@ -15,6 +15,57 @@ typedef MemrovaGitRunner =
       List<String> args,
     );
 
+class _MemrovaScopeSnapshot {
+  const _MemrovaScopeSnapshot({
+    required this.generation,
+    required this.baseUrl,
+    required this.token,
+    required this.deviceId,
+    required this.profileId,
+    required this.workspaceUri,
+    required this.projectId,
+    required this.stream,
+  });
+
+  final int generation;
+  final String baseUrl;
+  final String token;
+  final String deviceId;
+  final String profileId;
+  final String workspaceUri;
+  final String projectId;
+  final String stream;
+}
+
+class _PendingSyncRequest {
+  _PendingSyncRequest({
+    required this.generation,
+    required this.cascadeId,
+    required this.steps,
+    required this.title,
+    required this.model,
+    required this.force,
+    required this.workspaceUriOverride,
+    required this.completers,
+  });
+
+  final int generation;
+  final String cascadeId;
+  final List<ChatStep> steps;
+  final String? title;
+  final String? model;
+  final bool force;
+  final String? workspaceUriOverride;
+  final List<Completer<List<String>>> completers;
+}
+
+typedef _PushBatchResult = ({
+  List<String> acceptedIds,
+  List<String> rejectedIds,
+  String? firstRejection,
+  bool aborted,
+});
+
 /// Coordinates Repultion's native integration with a self-hosted Memrova
 /// server: pairing, project binding, context/handoff/search inspection,
 /// incremental `/v1/sync/push`, Swarm auto-handoff, and stdio MCP/Skill setup.
@@ -69,10 +120,16 @@ class MemrovaController extends ChangeNotifier {
   DateTime? _lastSyncedAt;
   int _lastSyncedMessageCount = 0;
 
+  /// Monotonic scope epoch incremented whenever server origin, credentials,
+  /// active profile, or pairing state changes so in-flight async work aborts
+  /// instead of pushing stale data under a new identity.
+  int _scopeGeneration = 0;
+
   /// Tracks already-pushed `HistoryMessage.id` hashes per stream during this
   /// session to avoid redundant `/v1/sync/push` payloads.
   final Map<String, Set<String>> _syncedMessageIdsByStream = {};
   final Set<String> _inFlightSyncStreams = {};
+  final Map<String, _PendingSyncRequest> _pendingSyncByStream = {};
 
   ClientSettings get settings => _readSettings();
   bool get enabled => settings.memrovaEnabled;
@@ -103,25 +160,121 @@ class MemrovaController extends ChangeNotifier {
   DateTime? get lastSyncedAt => _lastSyncedAt;
   int get lastSyncedMessageCount => _lastSyncedMessageCount;
 
-  /// Resolves the Memrova project ID for the active workspace (binding first,
-  /// then global default `memrovaProjectId`).
-  String get activeProjectId {
-    final ws = settings.activeWorkspaceUri?.trim();
+  /// Resolves the Memrova project ID for a given workspace URI. When a
+  /// workspace URI is active, only its explicit binding in
+  /// `memrovaProjectBindings` is used (never falling back to another
+  /// workspace's project). When no workspace is open, falls back to the global
+  /// `memrovaProjectId`.
+  String projectIdForWorkspace(String? workspaceUri) {
+    final ws = workspaceUri?.trim();
     if (ws != null && ws.isNotEmpty) {
       final bound = settings.memrovaProjectBindings[ws]?.trim();
-      if (bound != null && isValidMemrovaProjectId(bound)) {
-        return bound;
-      }
+      return (bound != null && isValidMemrovaProjectId(bound)) ? bound : '';
     }
     final fallback = settings.memrovaProjectId.trim();
     return isValidMemrovaProjectId(fallback) ? fallback : '';
   }
 
-  /// Active Memrova stream name (`project:<id>` or `global`).
-  String get activeStream {
-    final pid = activeProjectId;
+  /// Resolves the Memrova project ID for the currently active workspace.
+  String get activeProjectId =>
+      projectIdForWorkspace(settings.activeWorkspaceUri);
+
+  /// Resolves the Memrova stream name (`project:<id>` or `global`) for
+  /// [workspaceUri].
+  String streamForWorkspace(String? workspaceUri) {
+    final pid = projectIdForWorkspace(workspaceUri);
     return pid.isNotEmpty ? 'project:$pid' : 'global';
   }
+
+  /// True when [workspaceUri] identifies a concrete workspace that has not been
+  /// explicitly bound to a Memrova project yet.
+  bool isWorkspaceUnbound(String? workspaceUri) {
+    final ws = workspaceUri?.trim();
+    return ws != null && ws.isNotEmpty && projectIdForWorkspace(ws).isEmpty;
+  }
+
+  /// Active Memrova stream name (`project:<id>` or `global`).
+  String get activeStream => streamForWorkspace(settings.activeWorkspaceUri);
+
+  static String? _originKey(String rawUrl) {
+    try {
+      final normalized = normalizeMemrovaEndpoint(rawUrl);
+      final uri = Uri.parse(normalized);
+      return '${uri.scheme.toLowerCase()}://${uri.host.toLowerCase()}:${uri.port}';
+    } on FormatException {
+      return null;
+    }
+  }
+
+  void _cancelPendingSyncs() {
+    if (_pendingSyncByStream.isEmpty) return;
+    final pending = List<_PendingSyncRequest>.of(_pendingSyncByStream.values);
+    _pendingSyncByStream.clear();
+    for (final req in pending) {
+      for (final c in req.completers) {
+        if (!c.isCompleted) c.complete(const []);
+      }
+    }
+  }
+
+  /// Invalidates all in-flight Memrova requests and clears session-scoped
+  /// caches (e.g. on profile switch, server change, or disconnect).
+  void invalidateScope() {
+    _scopeGeneration++;
+    _syncedMessageIdsByStream.clear();
+    _cancelPendingSyncs();
+    _contextPacket = null;
+    _handoffs = const [];
+    _searchResult = null;
+    _emit();
+  }
+
+  _MemrovaScopeSnapshot _captureScope({String? workspaceUriOverride}) {
+    final ws = (workspaceUriOverride ?? settings.activeWorkspaceUri)?.trim() ?? '';
+    final projectId = projectIdForWorkspace(ws);
+    return _MemrovaScopeSnapshot(
+      generation: _scopeGeneration,
+      baseUrl: settings.memrovaUrl,
+      token: settings.memrovaToken,
+      deviceId: settings.memrovaDeviceId,
+      profileId: sanitizeMemrovaId(_readActiveProfileId(), fallback: 'default'),
+      workspaceUri: ws,
+      projectId: projectId,
+      stream: projectId.isNotEmpty ? 'project:$projectId' : 'global',
+    );
+  }
+
+  bool _isScopeValid(
+    _MemrovaScopeSnapshot snap, {
+    bool requireActiveWorkspaceMatch = true,
+  }) {
+    if (_disposed) return false;
+    if (_scopeGeneration != snap.generation) return false;
+    final current = settings;
+    if (!current.memrovaEnabled) return false;
+    if (current.memrovaUrl != snap.baseUrl) return false;
+    if (current.memrovaToken != snap.token) return false;
+    if (current.memrovaDeviceId != snap.deviceId) return false;
+    if (sanitizeMemrovaId(_readActiveProfileId(), fallback: 'default') !=
+        snap.profileId) {
+      return false;
+    }
+    if (requireActiveWorkspaceMatch &&
+        (current.activeWorkspaceUri?.trim() ?? '') != snap.workspaceUri) {
+      return false;
+    }
+    if (streamForWorkspace(snap.workspaceUri) != snap.stream) {
+      return false;
+    }
+    return true;
+  }
+
+  MemrovaHttpClient _clientForScope(_MemrovaScopeSnapshot snap) =>
+      MemrovaHttpClient(
+        baseUrl: snap.baseUrl,
+        token: snap.token,
+        clientFactory: httpClientFactory,
+      );
 
   void _emit() {
     if (!_disposed) notifyListeners();
@@ -149,8 +302,8 @@ class MemrovaController extends ChangeNotifier {
   }
 
   Future<({String branch, String? head, String? remote, List<String> dirtyPaths})>
-  _detectWorkspaceGitInfo() async {
-    final wsUri = settings.activeWorkspaceUri?.trim();
+  _detectWorkspaceGitInfo({String? workspaceUri}) async {
+    final wsUri = (workspaceUri ?? settings.activeWorkspaceUri)?.trim();
     if (wsUri == null || wsUri.isEmpty) {
       return (
         branch: 'main',
@@ -199,7 +352,7 @@ class MemrovaController extends ChangeNotifier {
       'remote.origin.url',
     ]);
     if (rem.exitCode == 0 && rem.stdout.trim().isNotEmpty) {
-      remote = redactMemrovaText(rem.stdout.trim(), maxLength: 512);
+      remote = sanitizeMemrovaGitRemote(rem.stdout.trim());
     }
     final status = await _gitRunner(['-C', fsPath, 'status', '--porcelain']);
     if (status.exitCode == 0 && status.stdout.trim().isNotEmpty) {
@@ -218,7 +371,9 @@ class MemrovaController extends ChangeNotifier {
         }
       }
     }
-    _detectedBranch = branch;
+    if (wsUri == (settings.activeWorkspaceUri?.trim() ?? '')) {
+      _detectedBranch = branch;
+    }
     return (
       branch: branch,
       head: head,
@@ -227,35 +382,124 @@ class MemrovaController extends ChangeNotifier {
     );
   }
 
+  /// Updates the configured Memrova server URL. Whenever the server origin
+  /// (scheme/host/port) changes, existing device credentials and project
+  /// bindings are cleared atomically before any network probe so a token from
+  /// server A is never sent to server B.
+  Future<bool> updateServerUrl(String rawUrl, {bool check = true}) async {
+    final normalized = normalizeMemrovaEndpoint(rawUrl);
+    final oldOrigin = _originKey(settings.memrovaUrl);
+    final newOrigin = _originKey(normalized);
+    final originChanged = oldOrigin != newOrigin;
+
+    if (originChanged) {
+      _scopeGeneration++;
+      _syncedMessageIdsByStream.clear();
+      _cancelPendingSyncs();
+      _healthy = null;
+      _capabilities = null;
+      _projects = const [];
+      _contextPacket = null;
+      _handoffs = const [];
+      _searchResult = null;
+      _lastError = null;
+      _lastStatusNotice = null;
+      await _updateSettings(
+        settings.copyWith(
+          memrovaUrl: normalized,
+          memrovaToken: '',
+          memrovaDeviceId: '',
+          memrovaProjectId: '',
+          memrovaProjectBindings: const {},
+        ),
+      );
+      _emit();
+    } else if (settings.memrovaUrl != normalized) {
+      await _updateSettings(settings.copyWith(memrovaUrl: normalized));
+      _emit();
+    }
+
+    if (!check) return true;
+    return checkConnection(overrideUrl: normalized);
+  }
+
+  /// Saves a manually supplied device token (first resetting credentials and
+  /// bindings if [overrideUrl] changes the server origin) and verifies the
+  /// connection.
+  Future<bool> setManualToken(
+    String rawToken, {
+    String? overrideUrl,
+  }) async {
+    final tok = rawToken.trim();
+    if (tok.isEmpty) return false;
+    if (overrideUrl != null) {
+      await updateServerUrl(overrideUrl, check: false);
+    }
+    _scopeGeneration++;
+    _syncedMessageIdsByStream.clear();
+    _cancelPendingSyncs();
+    _capabilities = null;
+    _projects = const [];
+    _contextPacket = null;
+    _handoffs = const [];
+    _searchResult = null;
+    await _updateSettings(
+      settings.copyWith(
+        memrovaEnabled: true,
+        memrovaToken: tok,
+        memrovaDeviceId: '',
+      ),
+    );
+    _emit();
+    return checkConnection();
+  }
+
   Future<bool> checkConnection({String? overrideUrl}) async {
+    final generation = _scopeGeneration;
     _checkingConnection = true;
     _lastError = null;
     _lastStatusNotice = null;
     _emit();
     try {
-      final client = _client(overrideUrl: overrideUrl);
+      final effectiveUrl = normalizeMemrovaEndpoint(
+        overrideUrl ?? settings.memrovaUrl,
+      );
+      final sameOrigin =
+          _originKey(settings.memrovaUrl) == _originKey(effectiveUrl);
+      final effectiveToken = sameOrigin ? settings.memrovaToken.trim() : '';
+      final client = _client(
+        overrideUrl: effectiveUrl,
+        overrideToken: effectiveToken,
+      );
       final ok = await client.health();
+      if (_disposed || generation != _scopeGeneration) return false;
       _healthy = ok;
       if (!ok) {
         _lastError = 'Memrova /health returned not ok.';
         return false;
       }
-      if (hasToken) {
+      if (effectiveToken.isNotEmpty) {
         try {
-          _capabilities = await client.capabilities();
-          _projects = await client.listProjects();
+          final caps = await client.capabilities();
+          if (_disposed || generation != _scopeGeneration) return false;
+          final projs = await client.listProjects();
+          if (_disposed || generation != _scopeGeneration) return false;
+          _capabilities = caps;
+          _projects = projs;
         } catch (e) {
+          if (_disposed || generation != _scopeGeneration) return false;
           _lastError = e.toString();
           return false;
         }
       } else {
         _capabilities = null;
       }
-      _lastStatusNotice = hasToken
+      _lastStatusNotice = effectiveToken.isNotEmpty
           ? 'Connected to Memrova'
           : 'Server reachable — pair a device to authenticate.';
       return true;
     } catch (e) {
+      if (_disposed || generation != _scopeGeneration) return false;
       _healthy = false;
       _capabilities = null;
       _lastError = e.toString();
@@ -286,6 +530,8 @@ class MemrovaController extends ChangeNotifier {
       final effectiveUrl = normalizeMemrovaEndpoint(
         overrideUrl ?? settings.memrovaUrl,
       );
+      final originChanged =
+          _originKey(settings.memrovaUrl) != _originKey(effectiveUrl);
       final name = sanitizeMemrovaDeviceName(
         deviceName?.trim().isNotEmpty == true
             ? deviceName!
@@ -297,22 +543,37 @@ class MemrovaController extends ChangeNotifier {
         _lastError = 'Server returned an empty device token.';
         return false;
       }
+      _scopeGeneration++;
+      _syncedMessageIdsByStream.clear();
+      _cancelPendingSyncs();
+      _contextPacket = null;
+      _handoffs = const [];
+      _searchResult = null;
       await _updateSettings(
         settings.copyWith(
           memrovaEnabled: true,
           memrovaUrl: effectiveUrl,
           memrovaToken: grant.token,
           memrovaDeviceId: grant.id,
+          memrovaProjectId: originChanged ? '' : settings.memrovaProjectId,
+          memrovaProjectBindings: originChanged
+              ? const {}
+              : settings.memrovaProjectBindings,
         ),
       );
       _healthy = true;
+      final postPairGen = _scopeGeneration;
       final authed = _client(
         overrideUrl: effectiveUrl,
         overrideToken: grant.token,
       );
       try {
-        _capabilities = await authed.capabilities();
-        _projects = await authed.listProjects();
+        final caps = await authed.capabilities();
+        final projs = await authed.listProjects();
+        if (!_disposed && postPairGen == _scopeGeneration) {
+          _capabilities = caps;
+          _projects = projs;
+        }
       } catch (e) {
         reportCaughtError('MEMROVA_POST_PAIR', e, null, 'DEBUG');
       }
@@ -328,12 +589,15 @@ class MemrovaController extends ChangeNotifier {
   }
 
   Future<void> disconnect() async {
+    _scopeGeneration++;
+    _cancelPendingSyncs();
     await _updateSettings(
       settings.copyWith(
         memrovaToken: '',
         memrovaDeviceId: '',
       ),
     );
+    _healthy = null;
     _capabilities = null;
     _projects = const [];
     _contextPacket = null;
@@ -347,12 +611,18 @@ class MemrovaController extends ChangeNotifier {
 
   Future<void> refreshProjects() async {
     if (!isConfigured) return;
+    final scope = _captureScope();
+    final client = _clientForScope(scope);
     _lastError = null;
     _emit();
     try {
-      _projects = await _client().listProjects();
+      final list = await client.listProjects();
+      if (!_isScopeValid(scope, requireActiveWorkspaceMatch: false)) return;
+      _projects = list;
     } catch (e) {
-      _lastError = e.toString();
+      if (_isScopeValid(scope, requireActiveWorkspaceMatch: false)) {
+        _lastError = e.toString();
+      }
     } finally {
       _emit();
     }
@@ -374,11 +644,12 @@ class MemrovaController extends ChangeNotifier {
       _emit();
       return false;
     }
+    final scope = _captureScope();
+    final client = _clientForScope(scope);
     _lastError = null;
     _lastStatusNotice = null;
     _emit();
     try {
-      final client = _client();
       if (createIfMissing && !_projects.contains(projectId)) {
         try {
           await client.createProject(projectId);
@@ -386,39 +657,52 @@ class MemrovaController extends ChangeNotifier {
           if (e.statusCode != 409) rethrow;
         }
       }
-      final wsUri = settings.activeWorkspaceUri?.trim();
+      if (!_isScopeValid(scope)) return false;
+
+      final wsUri = scope.workspaceUri;
       final nextBindings = Map<String, String>.from(
         settings.memrovaProjectBindings,
       );
-      if (wsUri != null && wsUri.isNotEmpty) {
+      if (wsUri.isNotEmpty) {
         final fsPath = fileUriToPath(wsUri);
         final rootHash = await memrovaSha256Hex(
           fsPath.isNotEmpty ? fsPath : wsUri,
         );
-        final gitInfo = await _detectWorkspaceGitInfo();
+        final gitInfo = await _detectWorkspaceGitInfo(workspaceUri: wsUri);
+        if (!_isScopeValid(scope)) return false;
         await client.bindProject(
-          profile: _readActiveProfileId(),
+          profile: scope.profileId,
           projectId: projectId,
           rootHash: rootHash,
           remote: gitInfo.remote,
         );
+        if (!_isScopeValid(scope)) return false;
         nextBindings[wsUri] = projectId;
+        await _updateSettings(
+          settings.copyWith(memrovaProjectBindings: nextBindings),
+        );
+      } else {
+        await _updateSettings(
+          settings.copyWith(
+            memrovaProjectId: projectId,
+            memrovaProjectBindings: nextBindings,
+          ),
+        );
       }
-      await _updateSettings(
-        settings.copyWith(
-          memrovaProjectId: projectId,
-          memrovaProjectBindings: nextBindings,
-        ),
-      );
       try {
-        _projects = await client.listProjects();
+        final projs = await client.listProjects();
+        if (!_disposed && _scopeGeneration == scope.generation) {
+          _projects = projs;
+        }
       } catch (e) {
         reportCaughtError('MEMROVA_PROJECTS', e, null, 'DEBUG');
       }
       _lastStatusNotice = 'Bound workspace to project:$projectId';
       return true;
     } catch (e) {
-      _lastError = e.toString();
+      if (!_disposed && _scopeGeneration == scope.generation) {
+        _lastError = e.toString();
+      }
       return false;
     } finally {
       _emit();
@@ -427,27 +711,33 @@ class MemrovaController extends ChangeNotifier {
 
   Future<void> refreshInspector({String? query}) async {
     if (!isConfigured) return;
+    final scope = _captureScope();
+    final client = _clientForScope(scope);
     _loadingInspector = true;
     _lastError = null;
     _emit();
     try {
-      final gitInfo = await _detectWorkspaceGitInfo();
-      final client = _client();
-      final stream = activeStream;
+      final gitInfo = await _detectWorkspaceGitInfo(
+        workspaceUri: scope.workspaceUri,
+      );
+      if (!_isScopeValid(scope)) return;
       final results = await Future.wait([
         client.getContext(
-          stream: stream,
+          stream: scope.stream,
           branch: gitInfo.branch,
           head: gitInfo.head,
           query: query,
         ),
-        client.listHandoffs(stream: stream, branch: gitInfo.branch),
+        client.listHandoffs(stream: scope.stream, branch: gitInfo.branch),
       ]);
+      if (!_isScopeValid(scope)) return;
       _contextPacket = results[0] as MemrovaContextPacket;
       _handoffs = results[1] as List<MemrovaHandoffRecord>;
       _healthy = true;
     } catch (e) {
-      _lastError = e.toString();
+      if (_isScopeValid(scope)) {
+        _lastError = e.toString();
+      }
     } finally {
       _loadingInspector = false;
       _emit();
@@ -456,18 +746,27 @@ class MemrovaController extends ChangeNotifier {
 
   Future<void> searchMemory(String query) async {
     if (!isConfigured) return;
+    final scope = _captureScope();
+    final client = _clientForScope(scope);
     _searching = true;
     _lastError = null;
     _emit();
     try {
-      final gitInfo = await _detectWorkspaceGitInfo();
-      _searchResult = await _client().search(
-        stream: activeStream,
+      final gitInfo = await _detectWorkspaceGitInfo(
+        workspaceUri: scope.workspaceUri,
+      );
+      if (!_isScopeValid(scope)) return;
+      final result = await client.search(
+        stream: scope.stream,
         query: query.trim().isEmpty ? null : query.trim(),
         branch: gitInfo.branch,
       );
+      if (!_isScopeValid(scope)) return;
+      _searchResult = result;
     } catch (e) {
-      _lastError = e.toString();
+      if (_isScopeValid(scope)) {
+        _lastError = e.toString();
+      }
     } finally {
       _searching = false;
       _emit();
@@ -476,36 +775,75 @@ class MemrovaController extends ChangeNotifier {
 
   /// Normalizes finished chat steps into Memrova `HistoryMessage` operations
   /// and pushes any unsent messages via `POST /v1/sync/push`.
-  /// Returns the pushed/known message IDs (in order) so callers like handoff or
-  /// remember can cite valid server-side evidence IDs.
+  /// Returns only the confirmed (already-synced or newly-accepted) message IDs
+  /// in order so callers like handoff or remember never cite rejected evidence.
   Future<List<String>> syncConversationSteps({
     required String cascadeId,
     required List<ChatStep> steps,
     String? title,
     String? model,
     bool force = false,
+    String? workspaceUriOverride,
   }) async {
     if (!isConfigured || cascadeId.trim().isEmpty) return const [];
     if (!force && !settings.memrovaAutoSync) return const [];
-    final stream = activeStream;
-    if (_inFlightSyncStreams.contains(stream)) return const [];
+    final effectiveWs =
+        (workspaceUriOverride ?? settings.activeWorkspaceUri)?.trim() ?? '';
+    if (!force && isWorkspaceUnbound(effectiveWs)) return const [];
 
+    final scope = _captureScope(workspaceUriOverride: workspaceUriOverride);
+    final stream = scope.stream;
+    final requireActiveWsMatch = workspaceUriOverride == null;
+
+    if (_inFlightSyncStreams.contains(stream)) {
+      final completer = Completer<List<String>>();
+      final existing = _pendingSyncByStream[stream];
+      final completers = <Completer<List<String>>>[
+        if (existing != null) ...existing.completers,
+        completer,
+      ];
+      _pendingSyncByStream[stream] = _PendingSyncRequest(
+        generation: scope.generation,
+        cascadeId: cascadeId,
+        steps: List<ChatStep>.of(steps),
+        title: title,
+        model: model,
+        force: (existing?.force ?? false) || force,
+        workspaceUriOverride: workspaceUriOverride,
+        completers: completers,
+      );
+      return completer.future;
+    }
+
+    final client = _clientForScope(scope);
     _inFlightSyncStreams.add(stream);
     _syncing = true;
     _lastError = null;
     _emit();
     try {
-      final gitInfo = await _detectWorkspaceGitInfo();
-      final profile = sanitizeMemrovaId(
-        _readActiveProfileId(),
-        fallback: 'default',
+      final gitInfo = await _detectWorkspaceGitInfo(
+        workspaceUri: scope.workspaceUri,
       );
+      if (!_isScopeValid(
+        scope,
+        requireActiveWorkspaceMatch: requireActiveWsMatch,
+      )) {
+        return const [];
+      }
+      final profile = scope.profileId;
       final convHash = await memrovaSha256Hex('antigravity:$profile:$cascadeId');
+      if (!_isScopeValid(
+        scope,
+        requireActiveWorkspaceMatch: requireActiveWsMatch,
+      )) {
+        return const [];
+      }
       final syncedSet = _syncedMessageIdsByStream.putIfAbsent(
         stream,
         () => <String>{},
       );
       final allMessageIds = <String>[];
+      final alreadyConfirmedIds = <String>{};
       final pendingOps = <Map<String, dynamic>>[];
 
       final cleanTitle = (title != null && title.trim().isNotEmpty)
@@ -541,6 +879,7 @@ class MemrovaController extends ChangeNotifier {
         );
         allMessageIds.add(msgId);
         if (!force && syncedSet.contains(msgId)) {
+          alreadyConfirmedIds.add(msgId);
           seq++;
           continue;
         }
@@ -575,23 +914,95 @@ class MemrovaController extends ChangeNotifier {
         seq++;
       }
 
-      if (pendingOps.isNotEmpty) {
-        final pushed = await _pushOperationsBatched(stream, pendingOps);
-        for (final id in pushed) {
-          syncedSet.add(id);
-        }
-        _lastSyncedAt = DateTime.now();
-        _lastSyncedMessageCount = pushed.length;
+      if (!_isScopeValid(
+        scope,
+        requireActiveWorkspaceMatch: requireActiveWsMatch,
+      )) {
+        return const [];
       }
-      return allMessageIds;
+
+      final confirmedIds = <String>{...alreadyConfirmedIds};
+      if (pendingOps.isNotEmpty) {
+        final batchResult = await _pushOperationsBatched(
+          client: client,
+          stream: stream,
+          ops: pendingOps,
+          isScopeValid: () => _isScopeValid(
+            scope,
+            requireActiveWorkspaceMatch: requireActiveWsMatch,
+          ),
+        );
+        if (batchResult.aborted ||
+            !_isScopeValid(
+              scope,
+              requireActiveWorkspaceMatch: requireActiveWsMatch,
+            )) {
+          return const [];
+        }
+        for (final id in batchResult.acceptedIds) {
+          syncedSet.add(id);
+          confirmedIds.add(id);
+        }
+        if (batchResult.acceptedIds.isNotEmpty) {
+          _lastSyncedAt = DateTime.now();
+          _lastSyncedMessageCount = batchResult.acceptedIds.length;
+        }
+        if (batchResult.rejectedIds.isNotEmpty) {
+          final detail = batchResult.firstRejection != null
+              ? ' (${batchResult.firstRejection})'
+              : '';
+          _lastError =
+              'Memrova rejected ${batchResult.rejectedIds.length} message(s)$detail.';
+        }
+      }
+      return [
+        for (final id in allMessageIds)
+          if (confirmedIds.contains(id)) id,
+      ];
     } catch (e) {
-      _lastError = e.toString();
+      if (_isScopeValid(
+        scope,
+        requireActiveWorkspaceMatch: requireActiveWsMatch,
+      )) {
+        _lastError = e.toString();
+      }
       reportCaughtError('MEMROVA_SYNC', e, null, 'DEBUG');
       return const [];
     } finally {
       _inFlightSyncStreams.remove(stream);
-      _syncing = false;
+      _syncing = _inFlightSyncStreams.isNotEmpty;
       _emit();
+      final pending = _pendingSyncByStream.remove(stream);
+      if (pending != null) {
+        if (!_disposed && pending.generation == _scopeGeneration) {
+          unawaited(_runPendingSync(pending));
+        } else {
+          for (final c in pending.completers) {
+            if (!c.isCompleted) c.complete(const []);
+          }
+        }
+      }
+    }
+  }
+
+  Future<void> _runPendingSync(_PendingSyncRequest req) async {
+    try {
+      final result = await syncConversationSteps(
+        cascadeId: req.cascadeId,
+        steps: req.steps,
+        title: req.title,
+        model: req.model,
+        force: req.force,
+        workspaceUriOverride: req.workspaceUriOverride,
+      );
+      for (final c in req.completers) {
+        if (!c.isCompleted) c.complete(result);
+      }
+    } catch (e) {
+      reportCaughtError('MEMROVA_PENDING_SYNC', e, null, 'DEBUG');
+      for (final c in req.completers) {
+        if (!c.isCompleted) c.complete(const []);
+      }
     }
   }
 
@@ -619,18 +1030,45 @@ class MemrovaController extends ChangeNotifier {
     return ids.isEmpty ? beforeCount : ids.length;
   }
 
-  Future<List<String>> _pushOperationsBatched(
-    String stream,
-    List<Map<String, dynamic>> ops,
-  ) async {
-    final client = _client();
+  Future<_PushBatchResult> _pushOperationsBatched({
+    required MemrovaHttpClient client,
+    required String stream,
+    required List<Map<String, dynamic>> ops,
+    required bool Function() isScopeValid,
+  }) async {
     final acceptedIds = <String>[];
+    final rejectedIds = <String>[];
+    String? firstRejection;
     for (var i = 0; i < ops.length; i += 64) {
+      if (!isScopeValid()) {
+        return (
+          acceptedIds: acceptedIds,
+          rejectedIds: rejectedIds,
+          firstRejection: firstRejection,
+          aborted: true,
+        );
+      }
       final batch = ops.sublist(i, i + 64 > ops.length ? ops.length : i + 64);
       var attempts = 0;
       while (true) {
         attempts++;
+        if (!isScopeValid()) {
+          return (
+            acceptedIds: acceptedIds,
+            rejectedIds: rejectedIds,
+            firstRejection: firstRejection,
+            aborted: true,
+          );
+        }
         final page = await client.pull(stream: stream);
+        if (!isScopeValid()) {
+          return (
+            acceptedIds: acceptedIds,
+            rejectedIds: rejectedIds,
+            firstRejection: firstRejection,
+            aborted: true,
+          );
+        }
         try {
           final receipts = await client.push(
             stream: stream,
@@ -638,9 +1076,29 @@ class MemrovaController extends ChangeNotifier {
             barrier: page.barrier,
             operations: batch,
           );
-          for (var j = 0; j < receipts.length && j < batch.length; j++) {
-            if (receipts[j].isAccepted) {
-              acceptedIds.add(batch[j]['entity_id'].toString());
+          if (!isScopeValid()) {
+            return (
+              acceptedIds: acceptedIds,
+              rejectedIds: rejectedIds,
+              firstRejection: firstRejection,
+              aborted: true,
+            );
+          }
+          for (var j = 0; j < batch.length; j++) {
+            final entityId = batch[j]['entity_id'].toString();
+            if (j < receipts.length && receipts[j].isAccepted) {
+              acceptedIds.add(entityId);
+            } else {
+              rejectedIds.add(entityId);
+              if (firstRejection == null) {
+                if (j < receipts.length) {
+                  final r = receipts[j];
+                  firstRejection =
+                      '${r.outcome}${r.code != null ? ': ${r.code}' : ''}';
+                } else {
+                  firstRejection = 'missing receipt';
+                }
+              }
             }
           }
           break;
@@ -652,32 +1110,53 @@ class MemrovaController extends ChangeNotifier {
         }
       }
     }
-    return acceptedIds;
+    return (
+      acceptedIds: acceptedIds,
+      rejectedIds: rejectedIds,
+      firstRejection: firstRejection,
+      aborted: false,
+    );
   }
 
   Future<String?> _ensureAnchorMessageId({
-    required String stream,
+    required _MemrovaScopeSnapshot scope,
+    required MemrovaHttpClient client,
+    required bool requireActiveWorkspaceMatch,
+    required bool allowActiveChatSync,
     required String fallbackText,
     required String branch,
   }) async {
-    final cid = _readActiveCascadeId();
-    if (cid != null && cid.isNotEmpty) {
-      final syncedIds = await syncConversationSteps(
-        cascadeId: cid,
-        steps: _readActiveSteps(),
-        title: _readActiveConversationTitle(),
-        model: _readActiveModelLabel(),
-        force: true,
-      );
-      if (syncedIds.isNotEmpty) return syncedIds.last;
+    if (allowActiveChatSync && settings.memrovaAutoSync) {
+      final cid = _readActiveCascadeId();
+      if (cid != null && cid.isNotEmpty) {
+        final syncedIds = await syncConversationSteps(
+          cascadeId: cid,
+          steps: _readActiveSteps(),
+          title: _readActiveConversationTitle(),
+          model: _readActiveModelLabel(),
+          force: true,
+          workspaceUriOverride: scope.workspaceUri.isEmpty
+              ? null
+              : scope.workspaceUri,
+        );
+        if (!_isScopeValid(
+          scope,
+          requireActiveWorkspaceMatch: requireActiveWorkspaceMatch,
+        )) {
+          return null;
+        }
+        if (syncedIds.isNotEmpty) return syncedIds.last;
+      }
+    }
+    if (!_isScopeValid(
+      scope,
+      requireActiveWorkspaceMatch: requireActiveWorkspaceMatch,
+    )) {
+      return null;
     }
     // Synthesize a single source message so Memrova evidence checks succeed
-    // even when saving a standalone note or Swarm summary.
+    // without silently exporting an unrelated or auto-sync-disabled chat.
     final now = DateTime.now().toUtc();
-    final profile = sanitizeMemrovaId(
-      _readActiveProfileId(),
-      fallback: 'default',
-    );
     final key = 'antigravity:note:${now.microsecondsSinceEpoch}';
     final convHash = await memrovaSha256Hex('conv:$key');
     final msgHash = await memrovaSha256Hex('msg:$key');
@@ -690,7 +1169,7 @@ class MemrovaController extends ChangeNotifier {
         'id': msgHash,
         'conversation_id': convHash,
         'source': 'antigravity',
-        'profile': profile,
+        'profile': scope.profileId,
         'native_id': msgHash,
         'native_key': msgHash,
         'seq': 0,
@@ -702,8 +1181,17 @@ class MemrovaController extends ChangeNotifier {
         'branch': redactMemrovaText(branch, maxLength: 512),
       },
     };
-    final pushed = await _pushOperationsBatched(stream, [op]);
-    return pushed.isNotEmpty ? pushed.first : null;
+    final result = await _pushOperationsBatched(
+      client: client,
+      stream: scope.stream,
+      ops: [op],
+      isScopeValid: () => _isScopeValid(
+        scope,
+        requireActiveWorkspaceMatch: requireActiveWorkspaceMatch,
+      ),
+    );
+    if (result.aborted) return null;
+    return result.acceptedIds.isNotEmpty ? result.acceptedIds.first : null;
   }
 
   Future<bool> saveHandoff({
@@ -714,6 +1202,8 @@ class MemrovaController extends ChangeNotifier {
     List<String> failedAttempts = const [],
     String? taskId,
     String lifecycle = 'in_progress',
+    bool allowActiveChatSync = true,
+    String? sourceWorkspaceUri,
   }) async {
     if (!isConfigured) {
       _lastError = 'Configure and enable Memrova first.';
@@ -727,18 +1217,37 @@ class MemrovaController extends ChangeNotifier {
       _emit();
       return false;
     }
+    final scope = _captureScope(workspaceUriOverride: sourceWorkspaceUri);
+    final requireActiveWsMatch = sourceWorkspaceUri == null;
+    final client = _clientForScope(scope);
     _savingHandoff = true;
     _lastError = null;
     _lastStatusNotice = null;
     _emit();
     try {
-      final gitInfo = await _detectWorkspaceGitInfo();
-      final stream = activeStream;
+      final gitInfo = await _detectWorkspaceGitInfo(
+        workspaceUri: scope.workspaceUri,
+      );
+      if (!_isScopeValid(
+        scope,
+        requireActiveWorkspaceMatch: requireActiveWsMatch,
+      )) {
+        return false;
+      }
       final sourceId = await _ensureAnchorMessageId(
-        stream: stream,
+        scope: scope,
+        client: client,
+        requireActiveWorkspaceMatch: requireActiveWsMatch,
+        allowActiveChatSync: allowActiveChatSync,
         fallbackText: 'Handoff: $cleanGoal\nNext: $cleanNext',
         branch: gitInfo.branch,
       );
+      if (!_isScopeValid(
+        scope,
+        requireActiveWorkspaceMatch: requireActiveWsMatch,
+      )) {
+        return false;
+      }
       if (sourceId == null) {
         _lastError = 'Could not sync source message for handoff evidence.';
         return false;
@@ -761,7 +1270,7 @@ class MemrovaController extends ChangeNotifier {
 
       final payload = <String, dynamic>{
         'task_id': safeTaskId,
-        if (activeProjectId.isNotEmpty) 'project_id': activeProjectId,
+        if (scope.projectId.isNotEmpty) 'project_id': scope.projectId,
         'branch': redactMemrovaText(gitInfo.branch, maxLength: 256),
         if (isValidGitHead(gitInfo.head)) 'head': gitInfo.head,
         'goal': cleanGoal,
@@ -776,23 +1285,37 @@ class MemrovaController extends ChangeNotifier {
         'lifecycle': lifecycle,
       };
       final opId = 'op_handoff_${DateTime.now().microsecondsSinceEpoch}';
-      final receipt = await _client().saveHandoff(
-        stream: stream,
+      final receipt = await client.saveHandoff(
+        stream: scope.stream,
         opId: opId,
         entityId: entityId,
         baseRev: existing?.revision,
         payload: payload,
       );
+      if (!_isScopeValid(
+        scope,
+        requireActiveWorkspaceMatch: requireActiveWsMatch,
+      )) {
+        return false;
+      }
       if (!receipt.isAccepted) {
         _lastError =
             'Memrova rejected handoff (${receipt.outcome}: ${receipt.code ?? 'unknown'}).';
         return false;
       }
-      _lastStatusNotice = 'Handoff saved to $stream (rev ${receipt.revision ?? 1}).';
-      unawaited(refreshInspector());
+      _lastStatusNotice =
+          'Handoff saved to ${scope.stream} (rev ${receipt.revision ?? 1}).';
+      if (requireActiveWsMatch) {
+        unawaited(refreshInspector());
+      }
       return true;
     } catch (e) {
-      _lastError = e.toString();
+      if (_isScopeValid(
+        scope,
+        requireActiveWorkspaceMatch: requireActiveWsMatch,
+      )) {
+        _lastError = e.toString();
+      }
       return false;
     } finally {
       _savingHandoff = false;
@@ -804,6 +1327,7 @@ class MemrovaController extends ChangeNotifier {
     required String kind,
     required String body,
     String status = 'user_stated',
+    bool allowActiveChatSync = true,
   }) async {
     if (!isConfigured) {
       _lastError = 'Configure and enable Memrova first.';
@@ -816,25 +1340,33 @@ class MemrovaController extends ChangeNotifier {
       _emit();
       return false;
     }
+    final scope = _captureScope();
+    final client = _clientForScope(scope);
     _savingMemory = true;
     _lastError = null;
     _lastStatusNotice = null;
     _emit();
     try {
-      final gitInfo = await _detectWorkspaceGitInfo();
-      final stream = activeStream;
+      final gitInfo = await _detectWorkspaceGitInfo(
+        workspaceUri: scope.workspaceUri,
+      );
+      if (!_isScopeValid(scope)) return false;
       final sourceId = await _ensureAnchorMessageId(
-        stream: stream,
+        scope: scope,
+        client: client,
+        requireActiveWorkspaceMatch: true,
+        allowActiveChatSync: allowActiveChatSync,
         fallbackText: cleanBody,
         branch: gitInfo.branch,
       );
+      if (!_isScopeValid(scope)) return false;
       if (sourceId == null) {
         _lastError = 'Could not sync source message for memory evidence.';
         return false;
       }
       final nowMicros = DateTime.now().microsecondsSinceEpoch;
-      final receipt = await _client().remember(
-        stream: stream,
+      final receipt = await client.remember(
+        stream: scope.stream,
         opId: 'op_mem_$nowMicros',
         entityId: 'mem_$nowMicros',
         payload: {
@@ -849,15 +1381,18 @@ class MemrovaController extends ChangeNotifier {
             'model': redactMemrovaText(_readActiveModelLabel()!, maxLength: 256),
         },
       );
+      if (!_isScopeValid(scope)) return false;
       if (!receipt.isAccepted) {
         _lastError =
             'Memrova rejected memory (${receipt.outcome}: ${receipt.code ?? 'unknown'}).';
         return false;
       }
-      _lastStatusNotice = 'Saved memory note to $stream.';
+      _lastStatusNotice = 'Saved memory note to ${scope.stream}.';
       return true;
     } catch (e) {
-      _lastError = e.toString();
+      if (_isScopeValid(scope)) {
+        _lastError = e.toString();
+      }
       return false;
     } finally {
       _savingMemory = false;
@@ -866,16 +1401,22 @@ class MemrovaController extends ChangeNotifier {
   }
 
   /// Automatically records a structured handoff checkpoint after a Swarm run
-  /// finishes when `memrovaSwarmAutoHandoff` is enabled.
+  /// finishes when `memrovaSwarmAutoHandoff` is enabled. Always synthesizes a
+  /// standalone Swarm anchor message instead of exporting the active chat so
+  /// disabled `memrovaAutoSync` and unrelated open chats are never leaked.
   Future<void> recordSwarmHandoff({
     required String prompt,
     required HarnessRunOutcome outcome,
     required List<HarnessSlice> slices,
     required List<ClusterSwarmMessage> boardMessages,
     required String synthesizedOutput,
+    String? sourceWorkspaceUri,
   }) async {
     if (!isConfigured || !settings.memrovaSwarmAutoHandoff) return;
     if (prompt.trim().isEmpty) return;
+    final effectiveWs =
+        (sourceWorkspaceUri ?? settings.activeWorkspaceUri)?.trim() ?? '';
+    if (isWorkspaceUnbound(effectiveWs)) return;
     try {
       final done = <String>[];
       final pending = <String>[];
@@ -915,6 +1456,8 @@ class MemrovaController extends ChangeNotifier {
         failedAttempts: failed,
         taskId: 'swarm_${DateTime.now().millisecondsSinceEpoch}',
         lifecycle: lifecycle,
+        allowActiveChatSync: false,
+        sourceWorkspaceUri: effectiveWs.isEmpty ? null : effectiveWs,
       );
     } catch (e, st) {
       reportCaughtError('MEMROVA_SWARM_HANDOFF', e, st, 'DEBUG');
@@ -993,6 +1536,8 @@ class MemrovaController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _scopeGeneration++;
+    _cancelPendingSyncs();
     super.dispose();
   }
 }

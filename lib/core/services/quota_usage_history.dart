@@ -4,12 +4,18 @@ import '../models.dart';
 
 enum QuotaUsageRange { hours, days, weeks }
 
+/// Normalizes an account email used to scope quota usage history so relogins
+/// on the same profile ID do not mix samples from different accounts.
+String normalizeQuotaAccountEmail(String? email) =>
+    (email ?? '').trim().toLowerCase();
+
 /// Aggregated hourly quota burn (percentage points consumed during one local
-/// hour for a specific account, quota group, and window).
+/// hour for a specific account identity, quota group, and window).
 class QuotaBurnSample {
   const QuotaBurnSample({
     required this.hourEpochMs,
     required this.accountId,
+    this.accountEmail = '',
     required this.groupKey,
     required this.window,
     required this.burnedPct,
@@ -17,6 +23,7 @@ class QuotaBurnSample {
 
   final int hourEpochMs;
   final String accountId;
+  final String accountEmail;
   final String groupKey; // 'gemini' | 'claude' | other normalized key
   final String window; // '5h' | 'weekly'
   final double burnedPct;
@@ -26,6 +33,7 @@ class QuotaBurnSample {
   QuotaBurnSample copyWith({double? burnedPct}) => QuotaBurnSample(
     hourEpochMs: hourEpochMs,
     accountId: accountId,
+    accountEmail: accountEmail,
     groupKey: groupKey,
     window: window,
     burnedPct: burnedPct ?? this.burnedPct,
@@ -34,6 +42,7 @@ class QuotaBurnSample {
   Map<String, dynamic> toJson() => {
     'h': hourEpochMs,
     'a': accountId,
+    if (accountEmail.isNotEmpty) 'e': accountEmail,
     'g': groupKey,
     'w': window,
     'p': double.parse(burnedPct.toStringAsFixed(2)),
@@ -43,6 +52,7 @@ class QuotaBurnSample {
     if (raw is! Map<String, dynamic>) return null;
     final h = (raw['h'] as num?)?.toInt();
     final a = raw['a']?.toString() ?? '';
+    final e = normalizeQuotaAccountEmail(raw['e']?.toString());
     final g = raw['g']?.toString() ?? '';
     final w = raw['w']?.toString() ?? '';
     final p = (raw['p'] as num?)?.toDouble();
@@ -51,6 +61,7 @@ class QuotaBurnSample {
     return QuotaBurnSample(
       hourEpochMs: h,
       accountId: a,
+      accountEmail: e,
       groupKey: g,
       window: w,
       burnedPct: p,
@@ -113,7 +124,7 @@ class QuotaUsageHistory {
   static const Duration retention = Duration(days: 35);
   static const int maxSamples = 4096;
 
-  final Map<(int, String, String, String), QuotaBurnSample> _buckets = {};
+  final Map<(int, String, String, String, String), QuotaBurnSample> _buckets = {};
 
   List<QuotaBurnSample> get samples => _buckets.values.toList()
     ..sort((a, b) => a.hourEpochMs.compareTo(b.hourEpochMs));
@@ -131,13 +142,15 @@ class QuotaUsageHistory {
   }
 
   /// Records percentage burn between [previous] and [current] snapshots for
-  /// [accountId]. Returns `true` if any burn was added.
+  /// [accountId] + [accountEmail]. Returns `true` if any burn was added.
   bool recordTransition({
     required String accountId,
+    String accountEmail = '',
     required AccountQuotaSnapshot? previous,
     required AccountQuotaSnapshot current,
   }) {
     var changed = false;
+    final normalizedEmail = normalizeQuotaAccountEmail(accountEmail);
     final hourMs = floorHourMs(current.fetchedAt);
 
     QuotaBucketInfo? findPrevBucket(String groupKey, String window) {
@@ -163,7 +176,7 @@ class QuotaUsageHistory {
         if (prevBucket == null) {
           // Cold start: seed current hour only if no bucket exists yet so the
           // dashboard reflects live spent quota immediately.
-          final key = (hourMs, accountId, groupKey, window);
+          final key = (hourMs, accountId, normalizedEmail, groupKey, window);
           if (!_buckets.containsKey(key) && currFrac < 0.999) {
             deltaPct = (1.0 - currFrac) * 100.0;
           }
@@ -190,6 +203,7 @@ class QuotaUsageHistory {
           addBurn(
             hourEpochMs: hourMs,
             accountId: accountId,
+            accountEmail: normalizedEmail,
             groupKey: groupKey,
             window: window,
             burnedPct: deltaPct,
@@ -208,21 +222,45 @@ class QuotaUsageHistory {
   void addBurn({
     required int hourEpochMs,
     required String accountId,
+    String accountEmail = '',
     required String groupKey,
     required String window,
     required double burnedPct,
   }) {
     if (!burnedPct.isFinite || burnedPct <= 0) return;
-    final key = (hourEpochMs, accountId, groupKey, window);
+    final normalizedEmail = normalizeQuotaAccountEmail(accountEmail);
+    final key = (hourEpochMs, accountId, normalizedEmail, groupKey, window);
     final existing = _buckets[key];
     final nextPct = ((existing?.burnedPct ?? 0.0) + burnedPct).clamp(0.0, 10000.0);
     _buckets[key] = QuotaBurnSample(
       hourEpochMs: hourEpochMs,
       accountId: accountId,
+      accountEmail: normalizedEmail,
       groupKey: groupKey,
       window: window,
       burnedPct: nextPct,
     );
+  }
+
+  /// Drops samples belonging to profiles no longer present (including when a
+  /// profile ID was relogged into a different email). Returns `true` if any
+  /// sample was removed.
+  bool retainProfiles(Set<({String id, String email})> profiles) {
+    final valid = {
+      for (final p in profiles) (p.id, normalizeQuotaAccountEmail(p.email)),
+    };
+    final before = _buckets.length;
+    _buckets.removeWhere(
+      (key, _) => !valid.contains((key.$2, key.$3)),
+    );
+    return _buckets.length != before;
+  }
+
+  /// Removes all samples for [accountId]. Returns `true` if any were removed.
+  bool removeAccount(String accountId) {
+    final before = _buckets.length;
+    _buckets.removeWhere((key, _) => key.$2 == accountId);
+    return _buckets.length != before;
   }
 
   void prune(DateTime now) {
@@ -245,6 +283,7 @@ class QuotaUsageHistory {
       final key = (
         sample.hourEpochMs,
         sample.accountId,
+        sample.accountEmail,
         sample.groupKey,
         sample.window,
       );
@@ -267,16 +306,23 @@ class QuotaUsageHistory {
     required DateTime now,
     required String window,
     String? accountId,
+    String? accountEmail,
     String? groupKey,
     List<String> weekdayLabels = const ['M', 'T', 'W', 'T', 'F', 'S', 'S'],
     String weekPrefix = 'W',
   }) {
     final localNow = now.toLocal();
+    final filterEmail = accountEmail == null
+        ? null
+        : normalizeQuotaAccountEmail(accountEmail);
     final filtered = _buckets.values.where((s) {
       if (s.window != window) return false;
       if (accountId != null &&
           accountId.isNotEmpty &&
           s.accountId != accountId) {
+        return false;
+      }
+      if (filterEmail != null && s.accountEmail != filterEmail) {
         return false;
       }
       if (groupKey != null && groupKey.isNotEmpty && s.groupKey != groupKey) {

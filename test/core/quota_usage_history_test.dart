@@ -76,17 +76,18 @@ class _TestQuotaController extends HermeticTestController {
 class _SingleQuotaBackend extends FakeNativeBackend {
   _SingleQuotaBackend({
     required this.groupsPayload,
+    this.email = 'user@example.com',
   }) : super(
          serverState: 'running',
          nativeLoaded: false,
          supportsEventWakeup: false,
-         initialSettings: const ClientSettings(
+         initialSettings: ClientSettings(
            autoStartServer: false,
            accounts: [
              AccountProfile(
                id: 'default',
                appDataDir: 'antigravity',
-               email: 'user@example.com',
+               email: email,
                isolated: false,
              ),
            ],
@@ -94,6 +95,7 @@ class _SingleQuotaBackend extends FakeNativeBackend {
        );
 
   final List<Map<String, dynamic>> groupsPayload;
+  final String email;
 
   @override
   void rpcAsync(
@@ -108,7 +110,7 @@ class _SingleQuotaBackend extends FakeNativeBackend {
         'authResult': {'hasValidAuth': true},
       },
       'GetUserStatus' => {
-        'userStatus': {'email': 'user@example.com'},
+        'userStatus': {'email': email},
       },
       _ => <String, dynamic>{},
     };
@@ -380,5 +382,77 @@ void main() {
         closeTo(28.0, 0.05),
       );
     });
+
+    testWidgets(
+      'P2-7: relogin with a different email on the same profile ID isolates and clears old history',
+      (tester) async {
+        final tmp = Directory.systemTemp.createTempSync('agy_quota_relogin_');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+        final cacheFile = File('${tmp.path}/account_quotas_cache.json');
+        final now = DateTime(2026, 5, 20, 11, 15);
+
+        final backendAlice = _SingleQuotaBackend(
+          email: 'alice@example.com',
+          groupsPayload: [
+            {
+              'displayName': 'Gemini Models',
+              'buckets': [
+                {
+                  'bucketId': 'gemini_5h',
+                  'window': '5h',
+                  'displayName': '5-Hour Limit',
+                  'remainingFraction': 0.65,
+                  'resetTime': now
+                      .add(const Duration(hours: 3))
+                      .toUtc()
+                      .toIso8601String(),
+                },
+              ],
+            },
+          ],
+        );
+        final ctrlAlice = _TestQuotaController(
+          backend: backendAlice,
+          quotaCacheFile: cacheFile,
+          quotaNow: () => now,
+        );
+        await ctrlAlice.initialize();
+        await tester.pump(const Duration(milliseconds: 450));
+        final refresh = ctrlAlice.refreshQuota(forceRefresh: true);
+        await tester.pump(const Duration(milliseconds: 450));
+        await refresh;
+        ctrlAlice.flushQuotaCache();
+        expect(ctrlAlice.quotaUsageHistory.samples, hasLength(1));
+        expect(
+          ctrlAlice.quotaUsageHistory.samples.single.accountEmail,
+          'alice@example.com',
+        );
+        ctrlAlice.dispose();
+
+        // Restart / relogin on the exact same profile ID 'default' as bob@example.com.
+        final ctrlBob = _TestQuotaController(
+          backend: _SingleQuotaBackend(
+            email: 'bob@example.com',
+            groupsPayload: const [],
+          ),
+          quotaCacheFile: cacheFile,
+          quotaNow: () => now,
+        );
+        addTearDown(ctrlBob.dispose);
+        await ctrlBob.initialize();
+        await tester.pump(const Duration(milliseconds: 450));
+
+        expect(ctrlBob.quotaUsageHistory.samples, isEmpty);
+        final chart = ctrlBob.quotaUsageHistory.buildChart(
+          range: QuotaUsageRange.hours,
+          now: now,
+          window: '5h',
+          accountId: 'default',
+          accountEmail: 'bob@example.com',
+          groupKey: 'gemini',
+        );
+        expect(chart.currentPct, 0.0);
+      },
+    );
   });
 }

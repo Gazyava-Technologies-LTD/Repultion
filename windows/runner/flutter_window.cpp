@@ -172,17 +172,18 @@ class FileDropTarget final : public IDropTarget {
     FORMATETC fmt = {CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
     STGMEDIUM stg{};
     if (SUCCEEDED(data_obj->GetData(&fmt, &stg))) {
-      HDROP hdrop = static_cast<HDROP>(GlobalLock(stg.hGlobal));
-      if (hdrop != nullptr) {
-        const auto paths = ExtractPathsFromHDrop(hdrop);
-        GlobalUnlock(stg.hGlobal);
-        if (!paths.empty() && alive_ && *alive_ && window_ != nullptr) {
-          window_->NotifyFilesDropped(paths);
-        }
+      std::vector<std::string> paths;
+      if (stg.tymed == TYMED_HGLOBAL && stg.hGlobal != nullptr) {
+        // CF_HDROP's STGMEDIUM.hGlobal IS the HDROP handle directly; passing a
+        // GlobalLock() pointer to DragQueryFileW fails for GMEM_MOVEABLE blocks.
+        paths = ExtractPathsFromHDrop(reinterpret_cast<HDROP>(stg.hGlobal));
       }
       ReleaseStgMedium(&stg);
-      if (pdw_effect != nullptr) *pdw_effect = DROPEFFECT_COPY;
-      return S_OK;
+      if (!paths.empty() && alive_ && *alive_ && window_ != nullptr) {
+        window_->NotifyFilesDropped(paths);
+        if (pdw_effect != nullptr) *pdw_effect = DROPEFFECT_COPY;
+        return S_OK;
+      }
     }
     if (pdw_effect != nullptr) *pdw_effect = DROPEFFECT_NONE;
     return S_OK;

@@ -133,6 +133,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     required List<HarnessSlice> slices,
     required List<ClusterSwarmMessage> boardMessages,
     required String synthesizedOutput,
+    String? workspaceUri,
   })? onRunFinished;
   final Duration turnInactivityTimeout;
   final List<Duration> cleanupRetryDelays;
@@ -2183,6 +2184,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
         slices: List<HarnessSlice>.unmodifiable(_slices),
         boardMessages: List<ClusterSwarmMessage>.unmodifiable(_boardMessages),
         synthesizedOutput: _synthesizedOutput,
+        workspaceUri: _runWorkspaceUri,
       );
     }
     notifyListeners();

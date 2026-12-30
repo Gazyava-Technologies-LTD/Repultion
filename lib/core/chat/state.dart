@@ -388,6 +388,7 @@ class ConversationState {
   final Set<String> inferredNotFullyIdleRunIds = {};
   final Set<String> userCancelledCascadeIds = {};
   final Map<String, int> lastNotifiedCompletionStepCount = {};
+  final Map<String, int> lastTurnCompletedStepCount = {};
   final Set<String> notifiedWaitingStepKeys = {};
   final Set<String> initialSeededWaitingStepKeys = {};
 
@@ -2131,6 +2132,7 @@ class ConversationState {
     inferredNotFullyIdleRunIds.clear();
     userCancelledCascadeIds.clear();
     lastNotifiedCompletionStepCount.clear();
+    lastTurnCompletedStepCount.clear();
     notifiedWaitingStepKeys.clear();
     initialSeededWaitingStepKeys.clear();
     activeTrackedNotFullyIdleIds.clear();

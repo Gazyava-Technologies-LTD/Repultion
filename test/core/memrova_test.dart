@@ -222,6 +222,7 @@ void main() {
             '--home',
             '/var/memrova',
           ],
+          'env': {'REPULTION_MANAGED_BY': 'repultion'},
           'disabled': false,
         });
         expect(
@@ -632,6 +633,742 @@ void main() {
         expect(swarmPayload['lifecycle'], 'in_progress');
         expect(swarmPayload['done'], ['@node-1: Cluster']);
         expect(swarmPayload['failed_attempts'], ['@node-2: UI (timeout)']);
+      },
+    );
+  });
+
+  group('PR #25 security, scope, redaction, and MCP ownership regressions', () {
+    test(
+      'P1-1: switching server URL clears token/bindings and never sends token A to server B',
+      () async {
+        final serverAHeaders = <Map<String, String>>[];
+        final serverBHeaders = <Map<String, String>>[];
+        const urlA = 'http://127.0.0.1:4191';
+        const urlB = 'http://127.0.0.1:4192';
+        const tokenA = 'token_server_A_super_secret_0123456789ABCDEFG';
+
+        ({int statusCode, Object payload}) route(
+          String method,
+          Uri uri,
+          Map<String, String> headers,
+          Object? body,
+        ) {
+          final isB = uri.port == 4192;
+          (isB ? serverBHeaders : serverAHeaders).add(Map.of(headers));
+          if (uri.path == '/health') {
+            return (statusCode: 200, payload: {'ok': true});
+          }
+          if (uri.path == '/v1/pairings/claim') {
+            return (
+              statusCode: 200,
+              payload: {
+                'id': isB ? 'dev-server-b' : 'dev-server-a',
+                'token': isB ? 'token_B' : tokenA,
+              },
+            );
+          }
+          if (uri.path == '/v1/capabilities') {
+            return (
+              statusCode: 200,
+              payload: {'protocol': '1', 'fts5': true, 'features': []},
+            );
+          }
+          if (uri.path == '/v1/projects') {
+            return (statusCode: 200, payload: ['proj-a']);
+          }
+          return (statusCode: 404, payload: {'code': 'not_found'});
+        }
+
+        var settings = const ClientSettings(
+          activeWorkspaceUri: 'file:///repo/a',
+          memrovaUrl: urlA,
+          memrovaProjectBindings: {'file:///repo/a': 'proj-a'},
+          memrovaProjectId: 'proj-a',
+        );
+        final ctrl = MemrovaController(
+          readSettings: () => settings,
+          updateSettings: (next) => settings = next,
+          readHomeDir: () => '',
+          reloadMcpServers: ({String? serverName}) async {},
+          readActiveProfileId: () => 'default',
+          readActiveCascadeId: () => null,
+          readActiveSteps: () => const [],
+          readActiveConversationTitle: () => null,
+          readActiveModelLabel: () => null,
+          httpClientFactory: () => _FakeHttpClient(route),
+        );
+        addTearDown(ctrl.dispose);
+
+        final paired = await ctrl.claimPairingCode(
+          '0123456789abcdef.abcdefghijklmnopqrstuvwxyz012345',
+          overrideUrl: urlA,
+        );
+        expect(paired, isTrue);
+        expect(settings.memrovaToken, tokenA);
+        expect(settings.memrovaDeviceId, 'dev-server-a');
+
+        final switched = await ctrl.updateServerUrl(urlB, check: true);
+        expect(switched, isTrue);
+        expect(settings.memrovaUrl, urlB);
+        expect(settings.memrovaToken, isEmpty);
+        expect(settings.memrovaDeviceId, isEmpty);
+        expect(settings.memrovaProjectId, isEmpty);
+        expect(settings.memrovaProjectBindings, isEmpty);
+        expect(serverBHeaders, isNotEmpty);
+        for (final h in serverBHeaders) {
+          expect(h.containsKey('authorization'), isFalse);
+        }
+      },
+    );
+
+    test(
+      'P1-2: bindProject strips embedded credentials, query, and fragment from git remote',
+      () async {
+        final capturedBodies = <Map<String, dynamic>>[];
+
+        expect(
+          sanitizeMemrovaGitRemote(
+            'https://user:example-password@github.com/org/repo.git?token=secret#frag',
+          ),
+          'https://github.com/org/repo.git',
+        );
+        expect(
+          sanitizeMemrovaGitRemote('user:pass@github.com:org/repo.git'),
+          'ssh://github.com/org/repo.git',
+        );
+        expect(
+          sanitizeMemrovaGitRemote('file:///C:/Users/me/repo'),
+          isNull,
+        );
+
+        var settings = const ClientSettings(
+          activeWorkspaceUri: 'file:///d:/repo/a',
+          memrovaEnabled: true,
+          memrovaUrl: 'http://127.0.0.1:4190',
+          memrovaToken: 'valid_token_123456789012345678901234567890',
+        );
+        final ctrl = MemrovaController(
+          readSettings: () => settings,
+          updateSettings: (next) => settings = next,
+          readHomeDir: () => '',
+          reloadMcpServers: ({String? serverName}) async {},
+          readActiveProfileId: () => 'default',
+          readActiveCascadeId: () => null,
+          readActiveSteps: () => const [],
+          readActiveConversationTitle: () => null,
+          readActiveModelLabel: () => null,
+          httpClientFactory: () => _FakeHttpClient((method, uri, _, body) {
+            if (uri.path == '/v1/bindings') {
+              final map = (body as Map).cast<String, dynamic>();
+              capturedBodies.add(map);
+              return (statusCode: 200, payload: {'project_id': map['project_id']});
+            }
+            if (uri.path == '/v1/projects' && method == 'POST') {
+              return (statusCode: 200, payload: {'id': (body as Map)['id']});
+            }
+            if (uri.path == '/v1/projects') {
+              return (statusCode: 200, payload: ['repo']);
+            }
+            return (statusCode: 200, payload: {'ok': true});
+          }),
+          gitRunner: (args) async {
+            if (args.contains('remote.origin.url')) {
+              return (
+                exitCode: 0,
+                stdout:
+                    'https://user:example-password@github.com/org/repo.git?token=xyz#ref\n',
+                stderr: '',
+              );
+            }
+            return (exitCode: 1, stdout: '', stderr: '');
+          },
+        );
+        addTearDown(ctrl.dispose);
+
+        final ok = await ctrl.bindCurrentWorkspace('repo');
+        expect(ok, isTrue, reason: ctrl.lastError);
+        expect(capturedBodies, hasLength(1));
+        expect(
+          capturedBodies.single['remote'],
+          'https://github.com/org/repo.git',
+        );
+        final encoded = jsonEncode(capturedBodies.single);
+        expect(encoded, isNot(contains('example-password')));
+        expect(encoded, isNot(contains('token=xyz')));
+      },
+    );
+
+    test(
+      'P1-3: unbound workspace never inherits another workspace binding or leaks auto-sync',
+      () async {
+        var pushCount = 0;
+        var settings = const ClientSettings(
+          activeWorkspaceUri: 'file:///repo/workspace-a',
+          memrovaEnabled: true,
+          memrovaUrl: 'http://127.0.0.1:4190',
+          memrovaToken: 'valid_token_123456789012345678901234567890',
+          memrovaAutoSync: true,
+        );
+        final ctrl = MemrovaController(
+          readSettings: () => settings,
+          updateSettings: (next) => settings = next,
+          readHomeDir: () => '',
+          reloadMcpServers: ({String? serverName}) async {},
+          readActiveProfileId: () => 'default',
+          readActiveCascadeId: () => 'cid-b',
+          readActiveSteps: () => const [],
+          readActiveConversationTitle: () => null,
+          readActiveModelLabel: () => null,
+          httpClientFactory: () => _FakeHttpClient((method, uri, _, body) {
+            if (uri.path == '/v1/projects' && method == 'POST') {
+              return (statusCode: 200, payload: {'id': 'alpha'});
+            }
+            if (uri.path == '/v1/projects') {
+              return (statusCode: 200, payload: ['alpha']);
+            }
+            if (uri.path == '/v1/bindings') {
+              return (statusCode: 200, payload: {'project_id': 'alpha'});
+            }
+            if (uri.path == '/v1/sync/push') {
+              pushCount++;
+            }
+            return (statusCode: 200, payload: {'ok': true});
+          }),
+          gitRunner: (_) async => (exitCode: 1, stdout: '', stderr: ''),
+        );
+        addTearDown(ctrl.dispose);
+
+        expect(await ctrl.bindCurrentWorkspace('alpha'), isTrue);
+        expect(ctrl.activeProjectId, 'alpha');
+        expect(settings.memrovaProjectId, isEmpty);
+
+        // Switch to unbound workspace B.
+        settings = settings.copyWith(
+          activeWorkspaceUri: 'file:///repo/workspace-b',
+        );
+        expect(ctrl.activeProjectId, isEmpty);
+        expect(ctrl.isWorkspaceUnbound('file:///repo/workspace-b'), isTrue);
+
+        final ids = await ctrl.syncConversationSteps(
+          cascadeId: 'cid-b',
+          steps: const [
+            ChatStep(
+              index: 0,
+              kind: ChatStepKind.userInput,
+              rawType: 'CORTEX_STEP_TYPE_USER_INPUT',
+              status: 'CORTEX_STEP_STATUS_DONE',
+              title: 'User',
+              text: 'Private message from workspace B',
+            ),
+          ],
+        );
+        expect(ids, isEmpty);
+        expect(pushCount, 0);
+      },
+    );
+
+    test(
+      'P1-4: in-flight sync aborts with zero pushes if profile switches or user disconnects',
+      () async {
+        final gitGate = Completer<void>();
+        var pushCount = 0;
+        var activeProfile = 'acc-1';
+        var settings = const ClientSettings(
+          activeWorkspaceUri: 'file:///repo/a',
+          memrovaEnabled: true,
+          memrovaUrl: 'http://127.0.0.1:4190',
+          memrovaToken: 'tok_acc_1_0123456789012345678901234567890',
+          memrovaProjectBindings: {'file:///repo/a': 'alpha'},
+        );
+        final ctrl = MemrovaController(
+          readSettings: () => settings,
+          updateSettings: (next) => settings = next,
+          readHomeDir: () => '',
+          reloadMcpServers: ({String? serverName}) async {},
+          readActiveProfileId: () => activeProfile,
+          readActiveCascadeId: () => 'cid-1',
+          readActiveSteps: () => const [],
+          readActiveConversationTitle: () => null,
+          readActiveModelLabel: () => null,
+          httpClientFactory: () => _FakeHttpClient((method, uri, _, _) {
+            if (uri.path == '/v1/sync/push') pushCount++;
+            return (
+              statusCode: 200,
+              payload: {
+                'stream': 'project:alpha',
+                'epoch': 'ep1',
+                'cursor': 'c1',
+                'barrier': 'b1',
+                'events': const [],
+                'more': false,
+              },
+            );
+          }),
+          gitRunner: (_) async {
+            await gitGate.future;
+            return (exitCode: 0, stdout: 'main\n', stderr: '');
+          },
+        );
+        addTearDown(ctrl.dispose);
+
+        final syncFuture = ctrl.syncConversationSteps(
+          cascadeId: 'cid-1',
+          steps: const [
+            ChatStep(
+              index: 0,
+              kind: ChatStepKind.userInput,
+              rawType: 'CORTEX_STEP_TYPE_USER_INPUT',
+              status: 'CORTEX_STEP_STATUS_DONE',
+              title: 'User',
+              text: 'Account 1 message',
+            ),
+          ],
+        );
+
+        // Switch profile mid-flight while git inspection is pending.
+        activeProfile = 'acc-2';
+        ctrl.invalidateScope();
+        gitGate.complete();
+
+        final result = await syncFuture;
+        expect(result, isEmpty);
+        expect(pushCount, 0);
+      },
+    );
+
+    test(
+      'P1-5: recordSwarmHandoff never exports active chat when autoSync is false or chat is unrelated',
+      () async {
+        final pushedTexts = <String>[];
+        final savedHandoffs = <Map<String, dynamic>>[];
+        var settings = const ClientSettings(
+          activeWorkspaceUri: 'file:///repo/other',
+          memrovaEnabled: true,
+          memrovaUrl: 'http://127.0.0.1:4190',
+          memrovaToken: 'valid_token_123456789012345678901234567890',
+          memrovaAutoSync: false,
+          memrovaSwarmAutoHandoff: true,
+          memrovaProjectBindings: {
+            'file:///repo/swarm-src': 'swarmproj',
+            'file:///repo/other': 'otherproj',
+          },
+        );
+        final ctrl = MemrovaController(
+          readSettings: () => settings,
+          updateSettings: (next) => settings = next,
+          readHomeDir: () => '',
+          reloadMcpServers: ({String? serverName}) async {},
+          readActiveProfileId: () => 'default',
+          readActiveCascadeId: () => 'unrelated-private-chat',
+          readActiveSteps: () => const [
+            ChatStep(
+              index: 0,
+              kind: ChatStepKind.userInput,
+              rawType: 'CORTEX_STEP_TYPE_USER_INPUT',
+              status: 'CORTEX_STEP_STATUS_DONE',
+              title: 'User',
+              text: 'UNRELATED_PRIVATE_CHAT_SECRET_PAYLOAD',
+            ),
+          ],
+          readActiveConversationTitle: () => 'Private',
+          readActiveModelLabel: () => null,
+          httpClientFactory: () => _FakeHttpClient((method, uri, _, body) {
+            if (uri.path == '/v1/sync/pull') {
+              return (
+                statusCode: 200,
+                payload: {
+                  'stream': uri.queryParameters['stream'] ?? 'global',
+                  'epoch': 'ep1',
+                  'cursor': 'c1',
+                  'barrier': 'b1',
+                  'events': const [],
+                  'more': false,
+                },
+              );
+            }
+            if (uri.path == '/v1/sync/push') {
+              final ops = ((body as Map)['operations'] as List)
+                  .cast<Map<String, dynamic>>();
+              for (final op in ops) {
+                final payload = op['payload'] as Map<String, dynamic>;
+                pushedTexts.add(payload['redacted_text'].toString());
+              }
+              return (
+                statusCode: 200,
+                payload: {
+                  'stream': body['stream'],
+                  'epoch': body['epoch'],
+                  'results': [
+                    for (final op in ops)
+                      {'op_id': op['op_id'], 'outcome': 'applied', 'revision': 1},
+                  ],
+                },
+              );
+            }
+            if (uri.path == '/v1/handoffs' && method == 'POST') {
+              savedHandoffs.add(body as Map<String, dynamic>);
+              return (
+                statusCode: 200,
+                payload: {
+                  'op_id': body['op_id'],
+                  'outcome': 'applied',
+                  'revision': 1,
+                },
+              );
+            }
+            return (statusCode: 200, payload: const <dynamic>[]);
+          }),
+          gitRunner: (_) async => (exitCode: 0, stdout: 'main\n', stderr: ''),
+        );
+        addTearDown(ctrl.dispose);
+
+        await ctrl.recordSwarmHandoff(
+          prompt: 'Build feature X',
+          outcome: HarnessRunOutcome.success,
+          slices: const [
+            HarnessSlice(
+              profileId: 'default',
+              accountLabel: 'Lead',
+              rosterName: 'node-1',
+              title: 'Implement X',
+              prompt: 'Do X',
+              status: HarnessNodeRunStatus.completed,
+            ),
+          ],
+          boardMessages: const [],
+          synthesizedOutput: 'Feature X ready.',
+          sourceWorkspaceUri: 'file:///repo/swarm-src',
+        );
+
+        expect(savedHandoffs, hasLength(1));
+        expect(savedHandoffs.single['stream'], 'project:swarmproj');
+        expect(pushedTexts, hasLength(1));
+        expect(
+          pushedTexts.single,
+          isNot(contains('UNRELATED_PRIVATE_CHAT_SECRET_PAYLOAD')),
+        );
+        expect(pushedTexts.single, contains('Build feature X'));
+      },
+    );
+
+    test(
+      'P1-6: JSON quoted credentials are redacted before hitting the wire and redaction is idempotent',
+      () async {
+        const rawJson =
+            '{"password":"example-value-123","client_secret":"sec_999","api_key":"my-key-123","token":"tok_xyz","ok":true,"empty":null}';
+        final once = redactMemrovaText(rawJson);
+        final twice = redactMemrovaText(once);
+        expect(once, twice);
+        expect(once, isNot(contains('example-value-123')));
+        expect(once, isNot(contains('sec_999')));
+        expect(once, isNot(contains('my-key-123')));
+        expect(once, isNot(contains('tok_xyz')));
+        expect(once, contains('"ok":true'));
+        expect(once, contains('"empty":null'));
+
+        final rawWireBodies = <String>[];
+        const settings = ClientSettings(
+          activeWorkspaceUri: 'file:///repo/sec',
+          memrovaEnabled: true,
+          memrovaUrl: 'http://127.0.0.1:4190',
+          memrovaToken: 'valid_token_123456789012345678901234567890',
+          memrovaProjectBindings: {'file:///repo/sec': 'sec'},
+        );
+        final ctrl = MemrovaController(
+          readSettings: () => settings,
+          updateSettings: (_) {},
+          readHomeDir: () => '',
+          reloadMcpServers: ({String? serverName}) async {},
+          readActiveProfileId: () => 'default',
+          readActiveCascadeId: () => 'cid-sec',
+          readActiveSteps: () => const [],
+          readActiveConversationTitle: () => null,
+          readActiveModelLabel: () => null,
+          httpClientFactory: () => _FakeHttpClient((method, uri, _, body) {
+            if (uri.path == '/v1/sync/pull') {
+              return (
+                statusCode: 200,
+                payload: {
+                  'stream': 'project:sec',
+                  'epoch': 'ep1',
+                  'cursor': 'c1',
+                  'barrier': 'b1',
+                  'events': const [],
+                  'more': false,
+                },
+              );
+            }
+            final encoded = jsonEncode(body);
+            rawWireBodies.add(encoded);
+            final decoded = body as Map<String, dynamic>;
+            final ops = (decoded['operations'] as List)
+                .cast<Map<String, dynamic>>();
+            return (
+              statusCode: 200,
+              payload: {
+                'stream': decoded['stream'],
+                'epoch': decoded['epoch'],
+                'results': [
+                  for (final op in ops)
+                    {'op_id': op['op_id'], 'outcome': 'applied', 'revision': 1},
+                ],
+              },
+            );
+          }),
+          gitRunner: (_) async => (exitCode: 1, stdout: '', stderr: ''),
+        );
+        addTearDown(ctrl.dispose);
+
+        await ctrl.syncConversationSteps(
+          cascadeId: 'cid-sec',
+          steps: const [
+            ChatStep(
+              index: 0,
+              kind: ChatStepKind.userInput,
+              rawType: 'CORTEX_STEP_TYPE_USER_INPUT',
+              status: 'CORTEX_STEP_STATUS_DONE',
+              title: 'User',
+              text: rawJson,
+            ),
+          ],
+        );
+        expect(rawWireBodies, hasLength(1));
+        expect(rawWireBodies.single, isNot(contains('example-value-123')));
+        expect(rawWireBodies.single, isNot(contains('sec_999')));
+        expect(rawWireBodies.single, isNot(contains('my-key-123')));
+        expect(rawWireBodies.single, isNot(contains('tok_xyz')));
+      },
+    );
+
+    test(
+      'P2-1: rejected sync receipts are excluded from returned IDs and surface lastError',
+      () async {
+        final settings = const ClientSettings(
+          activeWorkspaceUri: 'file:///repo/a',
+          memrovaEnabled: true,
+          memrovaUrl: 'http://127.0.0.1:4190',
+          memrovaToken: 'valid_token_123456789012345678901234567890',
+          memrovaProjectBindings: {'file:///repo/a': 'alpha'},
+        );
+        final ctrl = MemrovaController(
+          readSettings: () => settings,
+          updateSettings: (_) {},
+          readHomeDir: () => '',
+          reloadMcpServers: ({String? serverName}) async {},
+          readActiveProfileId: () => 'default',
+          readActiveCascadeId: () => 'cid-rej',
+          readActiveSteps: () => const [],
+          readActiveConversationTitle: () => null,
+          readActiveModelLabel: () => null,
+          httpClientFactory: () => _FakeHttpClient((method, uri, _, body) {
+            if (uri.path == '/v1/sync/pull') {
+              return (
+                statusCode: 200,
+                payload: {
+                  'stream': 'project:alpha',
+                  'epoch': 'ep1',
+                  'cursor': 'c1',
+                  'barrier': 'b1',
+                  'events': const [],
+                  'more': false,
+                },
+              );
+            }
+            final ops = ((body as Map)['operations'] as List)
+                .cast<Map<String, dynamic>>();
+            return (
+              statusCode: 200,
+              payload: {
+                'stream': body['stream'],
+                'epoch': body['epoch'],
+                'results': [
+                  {
+                    'op_id': ops[0]['op_id'],
+                    'outcome': 'applied',
+                    'revision': 1,
+                  },
+                  {
+                    'op_id': ops[1]['op_id'],
+                    'outcome': 'rejected',
+                    'code': 'unredacted_secret',
+                  },
+                ],
+              },
+            );
+          }),
+          gitRunner: (_) async => (exitCode: 1, stdout: '', stderr: ''),
+        );
+        addTearDown(ctrl.dispose);
+
+        final ids = await ctrl.syncConversationSteps(
+          cascadeId: 'cid-rej',
+          steps: const [
+            ChatStep(
+              index: 0,
+              kind: ChatStepKind.userInput,
+              rawType: 'CORTEX_STEP_TYPE_USER_INPUT',
+              status: 'CORTEX_STEP_STATUS_DONE',
+              title: 'User',
+              text: 'First ok message',
+            ),
+            ChatStep(
+              index: 1,
+              kind: ChatStepKind.plannerResponse,
+              rawType: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+              status: 'CORTEX_STEP_STATUS_DONE',
+              title: 'Assistant',
+              text: 'Second rejected message',
+            ),
+          ],
+        );
+        expect(ids, hasLength(1));
+        expect(ctrl.lastError, contains('rejected 1 message'));
+        expect(ctrl.lastError, contains('unredacted_secret'));
+      },
+    );
+
+    test(
+      'P2-2: MemrovaLocalRegistration refuses to overwrite or delete user-managed config/skill',
+      () async {
+        final home = await Directory.systemTemp.createTemp('memrova_own_');
+        addTearDown(() async {
+          if (await home.exists()) await home.delete(recursive: true);
+        });
+
+        final reg = MemrovaLocalRegistration(homeDir: home.path);
+        final mcpFile = File(reg.mcpConfigPath);
+        final skillFile = File(reg.skillPath);
+        await mcpFile.parent.create(recursive: true);
+        await skillFile.parent.create(recursive: true);
+
+        const customMcp = '{"mcpServers":{"memrova":{"command":"custom-bin","args":["run"]}}}';
+        await mcpFile.writeAsString(customMcp);
+
+        await expectLater(
+          () => reg.register(cliPath: '/opt/cli.js', memrovaHomePath: ''),
+          throwsStateError,
+        );
+        expect(await mcpFile.readAsString(), customMcp);
+        expect(await skillFile.exists(), isFalse);
+
+        await expectLater(() => reg.remove(), throwsStateError);
+        expect(await mcpFile.readAsString(), customMcp);
+
+        // Now remove user MCP conflict, add custom SKILL.md conflict -> neither file mutated.
+        const cleanMcp = '{"mcpServers":{"other":{"command":"other"}}}';
+        await mcpFile.writeAsString(cleanMcp);
+        const customSkill = '# My custom memrova skill\n';
+        await skillFile.writeAsString(customSkill);
+
+        await expectLater(
+          () => reg.register(cliPath: '/opt/cli.js', memrovaHomePath: ''),
+          throwsStateError,
+        );
+        expect(await mcpFile.readAsString(), cleanMcp);
+        expect(await skillFile.readAsString(), customSkill);
+
+        await expectLater(() => reg.remove(), throwsStateError);
+        expect(await skillFile.readAsString(), customSkill);
+      },
+    );
+
+    test(
+      'P2-4: concurrent syncConversationSteps on same stream coalesces instead of dropping',
+      () async {
+        final firstPushGate = Completer<void>();
+        var callIndex = 0;
+        final pushedTexts = <String>[];
+        final settings = const ClientSettings(
+          activeWorkspaceUri: 'file:///repo/c',
+          memrovaEnabled: true,
+          memrovaUrl: 'http://127.0.0.1:4190',
+          memrovaToken: 'valid_token_123456789012345678901234567890',
+          memrovaProjectBindings: {'file:///repo/c': 'coalesce'},
+        );
+        final ctrl = MemrovaController(
+          readSettings: () => settings,
+          updateSettings: (_) {},
+          readHomeDir: () => '',
+          reloadMcpServers: ({String? serverName}) async {},
+          readActiveProfileId: () => 'default',
+          readActiveCascadeId: () => 'cid-c',
+          readActiveSteps: () => const [],
+          readActiveConversationTitle: () => null,
+          readActiveModelLabel: () => null,
+          httpClientFactory: () => _FakeHttpClient((method, uri, _, body) {
+            if (uri.path == '/v1/sync/pull') {
+              return (
+                statusCode: 200,
+                payload: {
+                  'stream': 'project:coalesce',
+                  'epoch': 'ep1',
+                  'cursor': 'c1',
+                  'barrier': 'b1',
+                  'events': const [],
+                  'more': false,
+                },
+              );
+            }
+            final ops = ((body as Map)['operations'] as List)
+                .cast<Map<String, dynamic>>();
+            for (final op in ops) {
+              pushedTexts.add(
+                (op['payload'] as Map<String, dynamic>)['redacted_text']
+                    .toString(),
+              );
+            }
+            return (
+              statusCode: 200,
+              payload: {
+                'stream': body['stream'],
+                'epoch': body['epoch'],
+                'results': [
+                  for (final op in ops)
+                    {'op_id': op['op_id'], 'outcome': 'applied', 'revision': 1},
+                ],
+              },
+            );
+          }),
+          gitRunner: (_) async {
+            callIndex++;
+            if (callIndex == 1) await firstPushGate.future;
+            return (exitCode: 0, stdout: 'main\n', stderr: '');
+          },
+        );
+        addTearDown(ctrl.dispose);
+
+        const step0 = ChatStep(
+          index: 0,
+          kind: ChatStepKind.userInput,
+          rawType: 'CORTEX_STEP_TYPE_USER_INPUT',
+          status: 'CORTEX_STEP_STATUS_DONE',
+          title: 'User',
+          text: 'Turn 1 prompt',
+        );
+        const step1 = ChatStep(
+          index: 1,
+          kind: ChatStepKind.plannerResponse,
+          rawType: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+          status: 'CORTEX_STEP_STATUS_DONE',
+          title: 'Assistant',
+          text: 'Turn 1 reply',
+        );
+
+        final first = ctrl.syncConversationSteps(
+          cascadeId: 'cid-c',
+          steps: const [step0],
+        );
+        final second = ctrl.syncConversationSteps(
+          cascadeId: 'cid-c',
+          steps: const [step0, step1],
+        );
+
+        firstPushGate.complete();
+        final firstIds = await first;
+        final secondIds = await second;
+        expect(firstIds, hasLength(1));
+        expect(secondIds, hasLength(2));
+        expect(pushedTexts, containsAll(['Turn 1 prompt', 'Turn 1 reply']));
       },
     );
   });

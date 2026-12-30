@@ -142,6 +142,7 @@ HermeticTestController _seededUsageController({
     history.addBurn(
       hourEpochMs: QuotaUsageHistory.floorHourMs(at),
       accountId: 'default',
+      accountEmail: 'user@example.com',
       groupKey: group,
       window: win,
       burnedPct: pct,
@@ -319,4 +320,160 @@ void main() {
       ctrl.dispose();
     }
   });
+
+  testWidgets(
+    'P2-6: Usage balance card and chart stay aligned on group and window when Claude only has 7d',
+    (tester) async {
+      final now = DateTime(2026, 5, 20, 9, 41);
+      final backend = _MixedWindowQuotaBackend(now: now);
+      final ctrl = _UsageTestController(backend: backend, quotaNow: () => now);
+      addTearDown(ctrl.dispose);
+
+      ctrl.quotaUsageHistory.addBurn(
+        hourEpochMs: QuotaUsageHistory.floorHourMs(now),
+        accountId: 'default',
+        accountEmail: 'user@example.com',
+        groupKey: 'claude',
+        window: 'weekly',
+        burnedPct: 15,
+      );
+
+      await ctrl.initialize();
+      await tester.pump(const Duration(milliseconds: 450));
+      final refresh = ctrl.refreshQuota(forceRefresh: true);
+      await tester.pump(const Duration(milliseconds: 450));
+      await refresh;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAgyTheme(
+            brightness: Brightness.dark,
+            seedColor: const Color(kAgyDefaultSeedArgb),
+          ),
+          locale: const Locale('en'),
+          supportedLocales: supportedUiLocales,
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          home: Scaffold(body: QuotaUsageSettings(ctrl)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Initially Gemini 5h is shown (80%).
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('usage_remaining_pct')))
+            .data,
+        '80',
+      );
+
+      // Tap Claude group chip: Claude only has weekly (42%), never falls back to Gemini 5h (80%).
+      final claudeChip = find.text('Claude and GPT models');
+      await Scrollable.ensureVisible(
+        tester.element(claudeChip),
+        alignment: 0.5,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(claudeChip);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('usage_remaining_pct')))
+            .data,
+        '42',
+      );
+      expect(find.textContaining('15%'), findsWidgets);
+    },
+  );
+}
+
+class _MixedWindowQuotaBackend extends FakeNativeBackend {
+  _MixedWindowQuotaBackend({required this.now})
+    : super(
+        serverState: 'running',
+        nativeLoaded: false,
+        supportsEventWakeup: false,
+        initialSettings: const ClientSettings(
+          autoStartServer: false,
+          accounts: [
+            AccountProfile(
+              id: 'default',
+              appDataDir: 'antigravity',
+              email: 'user@example.com',
+              isolated: false,
+            ),
+          ],
+        ),
+      );
+
+  final DateTime now;
+
+  @override
+  void rpcAsync(
+    String requestId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    final data = switch (method) {
+      'GetAuthStatus' => {
+        'authResult': {'hasValidAuth': true},
+      },
+      'GetUserStatus' => {
+        'userStatus': {'email': 'user@example.com'},
+      },
+      'RetrieveUserQuotaSummary' => {
+        'groups': [
+          {
+            'displayName': 'Gemini Models',
+            'buckets': [
+              {
+                'bucketId': 'gemini_5h',
+                'window': '5h',
+                'displayName': '5-Hour Limit',
+                'remainingFraction': 0.80,
+                'resetTime': now
+                    .add(const Duration(hours: 4))
+                    .toUtc()
+                    .toIso8601String(),
+              },
+              {
+                'bucketId': 'gemini_7d',
+                'window': 'weekly',
+                'displayName': 'Weekly Limit',
+                'remainingFraction': 0.90,
+                'resetTime': now
+                    .add(const Duration(days: 5))
+                    .toUtc()
+                    .toIso8601String(),
+              },
+            ],
+          },
+          {
+            'displayName': 'Claude and GPT models',
+            'buckets': [
+              {
+                'bucketId': 'claude_7d',
+                'window': 'weekly',
+                'displayName': 'Weekly Limit',
+                'remainingFraction': 0.42,
+                'resetTime': now
+                    .add(const Duration(days: 4))
+                    .toUtc()
+                    .toIso8601String(),
+              },
+            ],
+          },
+        ],
+      },
+      _ => <String, dynamic>{},
+    };
+    enqueueEvent(
+      CoreEvent.fromJson({
+        'type': 'rpcResult',
+        'requestId': requestId,
+        'ok': true,
+        'data': data,
+      }),
+    );
+  }
 }

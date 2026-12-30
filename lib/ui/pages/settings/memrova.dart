@@ -86,12 +86,7 @@ class _MemrovaSettingsState extends State<MemrovaSettings> {
       if (_urlCtrl.text != normalized) {
         _urlCtrl.text = normalized;
       }
-      _ctrl.updateClientSettings(
-        _ctrl.settings.copyWith(memrovaUrl: normalized),
-      );
-      if (check) {
-        await _memrova.checkConnection(overrideUrl: normalized);
-      }
+      await _memrova.updateServerUrl(normalized, check: check);
     } on FormatException catch (e) {
       if (mounted) {
         setState(() => _urlValidationError = e.message);
@@ -117,17 +112,11 @@ class _MemrovaSettingsState extends State<MemrovaSettings> {
     if (tok.isEmpty) return;
     await _saveEndpointAndCheck(check: false);
     if (_urlValidationError != null) return;
-    _ctrl.updateClientSettings(
-      _ctrl.settings.copyWith(
-        memrovaEnabled: true,
-        memrovaToken: tok,
-      ),
-    );
     _manualTokenCtrl.clear();
     if (mounted) {
       setState(() => _showManualToken = false);
     }
-    await _memrova.checkConnection();
+    await _memrova.setManualToken(tok, overrideUrl: _urlCtrl.text);
   }
 
   Future<void> _pickCliFile() async {

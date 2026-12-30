@@ -149,6 +149,7 @@ class AgyController extends ControllerNotifications
       required slices,
       required boardMessages,
       required synthesizedOutput,
+      workspaceUri,
     }) {
       if (!memrova.isConfigured || !settings.memrovaSwarmAutoHandoff) return;
       unawaited(
@@ -158,6 +159,7 @@ class AgyController extends ControllerNotifications
           slices: slices,
           boardMessages: boardMessages,
           synthesizedOutput: synthesizedOutput,
+          sourceWorkspaceUri: workspaceUri,
         ),
       );
     },
@@ -677,6 +679,7 @@ class AgyController extends ControllerNotifications
     accountController.cancelModelsRetry();
     _streams.stopProfileWatches();
     workspaceController.resetWorkspaceWatch();
+    memrova.invalidateScope();
 
     accountController.resetProfile();
     quotaService.cancelWorkerQuota(previousActiveId);

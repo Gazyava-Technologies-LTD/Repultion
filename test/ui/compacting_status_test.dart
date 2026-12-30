@@ -196,7 +196,7 @@ void main() {
       expect(ctrl.activeHook?.isCompacting, isTrue);
       expect(ctrl.activeIsCompacting, isTrue);
 
-      // Next update clears activeHook and starts a running CHECKPOINT step.
+      // Sparse steps-only update omits activeHook -> preserves activeHook (P2-5).
       _emitStream(backend, 'agent_state', {
         'update': {
           'conversationId': 'conv-1',
@@ -219,6 +219,20 @@ void main() {
               ],
             },
           },
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(ctrl.activeHook?.isCompacting, isTrue);
+      expect(ctrl.activeIsCheckpointCompacting, isTrue);
+      expect(ctrl.activeIsCompacting, isTrue);
+
+      // Explicit activeHook: null clears activeHook while CHECKPOINT stays active.
+      _emitStream(backend, 'agent_state', {
+        'update': {
+          'conversationId': 'conv-1',
+          'status': 'CASCADE_RUN_STATUS_RUNNING',
+          'fullyIdle': false,
+          'activeHook': null,
         },
       });
       await Future<void>.delayed(const Duration(milliseconds: 80));
@@ -338,18 +352,50 @@ void main() {
       expect(ctrl.splitModelRequestStatus?.attempt, 1);
       expect(ctrl.splitIsCanceling, isTrue);
 
-      // Next update omits executionStatus -> clears modelRequestStatus.
+      // Sparse update omitting executionStatus preserves modelRequestStatus (P2-5).
+      _emitStream(backend, 'agent_state', {
+        'update': {
+          'conversationId': 'conv-m',
+          'status': 'CASCADE_RUN_STATUS_RUNNING',
+          'fullyIdle': false,
+          'contextWindowUsage': {'inputTokens': 1200, 'maxInputTokens': 100000},
+        },
+      });
+      _emitStream(backend, 'agent_state_split', {
+        'update': {
+          'conversationId': 'split-m',
+          'status': 'CASCADE_RUN_STATUS_CANCELING',
+          'fullyIdle': false,
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(ctrl.activeModelRequestStatus?.attempt, 2);
+      expect(ctrl.splitModelRequestStatus?.attempt, 1);
+
+      // Explicit executionStatus: null clears modelRequestStatus.
       _emitStream(backend, 'agent_state', {
         'update': {
           'conversationId': 'conv-m',
           'status': 'CASCADE_RUN_STATUS_CANCELING',
           'fullyIdle': false,
+          'executionStatus': null,
         },
       });
       await Future<void>.delayed(const Duration(milliseconds: 80));
       expect(ctrl.activeModelRequestStatus, isNull);
       expect(ctrl.activeHasExecutionStatus, isFalse);
       expect(ctrl.activeIsCanceling, isTrue);
+
+      // Transition to IDLE clears remaining split modelRequestStatus automatically.
+      _emitStream(backend, 'agent_state_split', {
+        'update': {
+          'conversationId': 'split-m',
+          'status': 'CASCADE_RUN_STATUS_IDLE',
+          'fullyIdle': true,
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(ctrl.splitModelRequestStatus, isNull);
 
       ctrl.closeSplitConversation();
       expect(ctrl.splitModelRequestStatus, isNull);

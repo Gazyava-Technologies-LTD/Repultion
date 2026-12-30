@@ -721,14 +721,20 @@ class TrajectoryController {
       );
       final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
       final fullyIdle = mainUpd?['fullyIdle'] ?? update['fullyIdle'];
-      _state.splitActiveHook = ActiveHookStatus.fromJson(
-        update['activeHook'] ?? update['active_hook'],
-      );
-      final splitExec = parseExecutionStatus(
-        update['executionStatus'] ?? update['execution_status'],
-      );
-      _state.splitExecutionStatus = splitExec.text;
-      _state.splitModelRequestStatus = splitExec.modelRequest;
+      if (update.containsKey('activeHook') ||
+          update.containsKey('active_hook')) {
+        _state.splitActiveHook = ActiveHookStatus.fromJson(
+          update['activeHook'] ?? update['active_hook'],
+        );
+      }
+      if (update.containsKey('executionStatus') ||
+          update.containsKey('execution_status')) {
+        final splitExec = parseExecutionStatus(
+          update['executionStatus'] ?? update['execution_status'],
+        );
+        _state.splitExecutionStatus = splitExec.text;
+        _state.splitModelRequestStatus = splitExec.modelRequest;
+      }
       var newUserStep = false;
       var userStepUpdated = false;
       var waitingStep = false;
@@ -907,14 +913,20 @@ class TrajectoryController {
           update['contextWindowUsage'] as Map<String, dynamic>,
         );
       }
-      _state.activeHook = ActiveHookStatus.fromJson(
-        update['activeHook'] ?? update['active_hook'],
-      );
-      final parsedExec = parseExecutionStatus(
-        update['executionStatus'] ?? update['execution_status'],
-      );
-      _state.activeExecutionStatus = parsedExec.text;
-      _state.activeModelRequestStatus = parsedExec.modelRequest;
+      if (update.containsKey('activeHook') ||
+          update.containsKey('active_hook')) {
+        _state.activeHook = ActiveHookStatus.fromJson(
+          update['activeHook'] ?? update['active_hook'],
+        );
+      }
+      if (update.containsKey('executionStatus') ||
+          update.containsKey('execution_status')) {
+        final parsedExec = parseExecutionStatus(
+          update['executionStatus'] ?? update['execution_status'],
+        );
+        _state.activeExecutionStatus = parsedExec.text;
+        _state.activeModelRequestStatus = parsedExec.modelRequest;
+      }
 
       var newUserStep = false;
       var userStepUpdated = false;
@@ -1152,15 +1164,19 @@ class TrajectoryController {
             final lastNotified = _state.lastNotifiedCompletionStepCount[activeId];
             final isDuplicate = lastNotified != null &&
                 (stepMarker == -1 || stepMarker <= lastNotified);
-            if (!wasLoading &&
+            final lastTurnCompleted =
+                _state.lastTurnCompletedStepCount[activeId];
+            final isTurnCompletedDuplicate = lastTurnCompleted != null &&
+                (stepMarker == -1 || stepMarker <= lastTurnCompleted);
+            final canFinishTurn = !wasLoading &&
                 !userCancelled &&
                 !isCanceledByReason &&
                 !hasRunningTasks &&
                 !hasRunningSubagents &&
                 !stillNotFullyIdle &&
                 !isSubagent &&
-                !isSideQuestion &&
-                !isDuplicate) {
+                !isSideQuestion;
+            if (canFinishTurn && !isDuplicate) {
               _state.lastNotifiedCompletionStepCount[activeId] = stepMarker;
               final copy = formatAgentFinishedNotification(summary?.title);
               _desktop.triggerNotification(
@@ -1171,6 +1187,9 @@ class TrajectoryController {
                 messageArgs: copy.bodyArgs,
                 isConversationInView: true,
               );
+            }
+            if (canFinishTurn && !isTurnCompletedDuplicate) {
+              _state.lastTurnCompletedStepCount[activeId] = stepMarker;
               _onTurnCompleted?.call(
                 activeId,
                 List<ChatStep>.unmodifiable(_state.activeStepsByIndex.values),
