@@ -330,6 +330,7 @@ class _ConversationSettingsState extends State<ConversationSettings> {
 
   Widget _customizationRow(BuildContext context, CustomizationItem item) {
     final scheme = Theme.of(context).colorScheme;
+    final subtitle = item.description.isNotEmpty ? item.description : item.path;
     return SettingsTile(
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -352,32 +353,40 @@ class _ConversationSettingsState extends State<ConversationSettings> {
                     ),
                     if (item.scope.isNotEmpty) ...[
                       const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 1.5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: scheme.primaryContainer.withValues(alpha: 0.65),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          item.scope,
-                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                fontSize: 10,
-                                color: scheme.onPrimaryContainer,
-                                fontWeight: FontWeight.w600,
-                              ),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 120),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: scheme.primaryContainer.withValues(
+                              alpha: 0.65,
+                            ),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            context.tr(item.scope),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelSmall
+                                ?.copyWith(
+                                  fontSize: 10,
+                                  color: scheme.onPrimaryContainer,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          ),
                         ),
                       ),
                     ],
                   ],
                 ),
-                if (item.description.isNotEmpty) ...[
+                if (subtitle.isNotEmpty) ...[
                   const SizedBox(height: 3),
                   Text(
-                    item.description,
-                    maxLines: 2,
+                    subtitle,
+                    maxLines: item.description.isNotEmpty ? 2 : 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                           color: scheme.onSurfaceVariant,
@@ -387,7 +396,8 @@ class _ConversationSettingsState extends State<ConversationSettings> {
               ],
             ),
           ),
-          if (item.path.isNotEmpty)
+          if (item.path.isNotEmpty) ...[
+            const SizedBox(width: 8),
             IconButton(
               tooltip: context.tr('Copy file path'),
               visualDensity: VisualDensity.compact,
@@ -406,6 +416,7 @@ class _ConversationSettingsState extends State<ConversationSettings> {
                 color: scheme.onSurfaceVariant,
               ),
             ),
+          ],
         ],
       ),
     );

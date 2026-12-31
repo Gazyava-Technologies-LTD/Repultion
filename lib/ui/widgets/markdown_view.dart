@@ -1016,33 +1016,32 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
         child: InkWell(
           mouseCursor: SystemMouseCursors.click,
           onTap: () => _handleLinkTap(target),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 2),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (isFile) ...[
-                  AgyFileIcon(target, size: 13.5),
-                  const SizedBox(width: 3.5),
-                ],
-                Flexible(
-                  child: Text(
-                    label,
-                    textScaler: TextScaler.noScaling,
-                    style: (base ?? const TextStyle()).copyWith(
-                      color: scheme.primary,
-                      fontWeight: isFile
-                          ? FontWeight.w500
-                          : (base?.fontWeight ?? FontWeight.w500),
-                      decoration: isFile
-                          ? TextDecoration.none
-                          : TextDecoration.underline,
-                      decorationColor: scheme.primary.withValues(alpha: 0.5),
-                    ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              if (isFile) ...[
+                AgyFileIcon(target, size: 13.5),
+                const SizedBox(width: 3.5),
+              ],
+              Flexible(
+                child: Text(
+                  label,
+                  textScaler: TextScaler.noScaling,
+                  style: (base ?? const TextStyle()).copyWith(
+                    height: 1.15,
+                    color: scheme.primary,
+                    fontWeight: isFile
+                        ? FontWeight.w500
+                        : (base?.fontWeight ?? FontWeight.w500),
+                    decoration: isFile
+                        ? TextDecoration.none
+                        : TextDecoration.underline,
+                    decorationColor: scheme.primary.withValues(alpha: 0.5),
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
@@ -1430,9 +1429,16 @@ List<InlineSpan> _parseInline(
       final occKey = (target, label);
       final occurrence = occurrences[occKey] ?? 0;
       occurrences[occKey] = occurrence + 1;
+      final isPillTarget =
+          target.startsWith('customization://') ||
+          target.startsWith('sidecar://') ||
+          target.startsWith('conversation://');
       spans.add(
         WidgetSpan(
-          alignment: PlaceholderAlignment.middle,
+          alignment: isPillTarget
+              ? PlaceholderAlignment.middle
+              : PlaceholderAlignment.baseline,
+          baseline: isPillTarget ? null : TextBaseline.alphabetic,
           child: _MarkdownLink(
             label,
             target,

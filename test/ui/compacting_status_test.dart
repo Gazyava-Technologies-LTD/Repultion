@@ -196,12 +196,10 @@ void main() {
       expect(ctrl.activeHook?.isCompacting, isTrue);
       expect(ctrl.activeIsCompacting, isTrue);
 
-      // Sparse steps-only update omits activeHook -> preserves activeHook (P2-5).
+      // Sparse steps-only update (without top-level status) omits activeHook -> preserves activeHook.
       _emitStream(backend, 'agent_state', {
         'update': {
           'conversationId': 'conv-1',
-          'status': 'CASCADE_RUN_STATUS_RUNNING',
-          'fullyIdle': false,
           'mainTrajectoryUpdate': {
             'stepsUpdate': {
               'indices': [0, 1],
@@ -226,7 +224,32 @@ void main() {
       expect(ctrl.activeIsCheckpointCompacting, isTrue);
       expect(ctrl.activeIsCompacting, isTrue);
 
-      // Explicit activeHook: null clears activeHook while CHECKPOINT stays active.
+      // Full AgentStateUpdate with status that omits activeHook (proto3 default
+      // omission after compaction finishes) clears activeHook while CHECKPOINT stays active.
+      _emitStream(backend, 'agent_state', {
+        'update': {
+          'conversationId': 'conv-1',
+          'status': 'CASCADE_RUN_STATUS_RUNNING',
+          'fullyIdle': false,
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(ctrl.activeHook, isNull);
+      expect(ctrl.activeIsCheckpointCompacting, isTrue);
+      expect(ctrl.activeIsCompacting, isTrue);
+
+      // Explicit activeHook: null also clears activeHook.
+      _emitStream(backend, 'agent_state', {
+        'update': {
+          'conversationId': 'conv-1',
+          'status': 'CASCADE_RUN_STATUS_RUNNING',
+          'fullyIdle': false,
+          'activeHook': {'hookName': 'context_summary'},
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(ctrl.activeHook?.isCompacting, isTrue);
+
       _emitStream(backend, 'agent_state', {
         'update': {
           'conversationId': 'conv-1',
@@ -352,19 +375,16 @@ void main() {
       expect(ctrl.splitModelRequestStatus?.attempt, 1);
       expect(ctrl.splitIsCanceling, isTrue);
 
-      // Sparse update omitting executionStatus preserves modelRequestStatus (P2-5).
+      // Sparse update (without top-level status) omitting executionStatus preserves modelRequestStatus.
       _emitStream(backend, 'agent_state', {
         'update': {
           'conversationId': 'conv-m',
-          'status': 'CASCADE_RUN_STATUS_RUNNING',
-          'fullyIdle': false,
           'contextWindowUsage': {'inputTokens': 1200, 'maxInputTokens': 100000},
         },
       });
       _emitStream(backend, 'agent_state_split', {
         'update': {
           'conversationId': 'split-m',
-          'status': 'CASCADE_RUN_STATUS_CANCELING',
           'fullyIdle': false,
         },
       });
@@ -372,7 +392,33 @@ void main() {
       expect(ctrl.activeModelRequestStatus?.attempt, 2);
       expect(ctrl.splitModelRequestStatus?.attempt, 1);
 
-      // Explicit executionStatus: null clears modelRequestStatus.
+      // Full AgentStateUpdate with status omitting executionStatus (proto3
+      // default omission once retry succeeds) clears modelRequestStatus.
+      _emitStream(backend, 'agent_state', {
+        'update': {
+          'conversationId': 'conv-m',
+          'status': 'CASCADE_RUN_STATUS_RUNNING',
+          'fullyIdle': false,
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(ctrl.activeModelRequestStatus, isNull);
+      expect(ctrl.activeHasExecutionStatus, isFalse);
+
+      // Explicit executionStatus: null also clears modelRequestStatus.
+      _emitStream(backend, 'agent_state', {
+        'update': {
+          'conversationId': 'conv-m',
+          'status': 'CASCADE_RUN_STATUS_RUNNING',
+          'fullyIdle': false,
+          'executionStatus': {
+            'modelRequest': {'attempt': 3, 'maxAttempts': 5},
+          },
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(ctrl.activeModelRequestStatus?.attempt, 3);
+
       _emitStream(backend, 'agent_state', {
         'update': {
           'conversationId': 'conv-m',

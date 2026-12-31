@@ -726,6 +726,10 @@ class TrajectoryController {
         _state.splitActiveHook = ActiveHookStatus.fromJson(
           update['activeHook'] ?? update['active_hook'],
         );
+      } else if (update['status'] != null) {
+        // Proto3 omits cleared active_hook on full AgentStateUpdate snapshots
+        // (matching Antigravity 2.0's Kda: `c.activeHook = b.activeHook`).
+        _state.splitActiveHook = null;
       }
       if (update.containsKey('executionStatus') ||
           update.containsKey('execution_status')) {
@@ -734,6 +738,11 @@ class TrajectoryController {
         );
         _state.splitExecutionStatus = splitExec.text;
         _state.splitModelRequestStatus = splitExec.modelRequest;
+      } else if (update['status'] != null) {
+        _state.splitModelRequestStatus = null;
+        if (!_state.splitExecutionStatus.toLowerCase().contains('resuming')) {
+          _state.splitExecutionStatus = '';
+        }
       }
       var newUserStep = false;
       var userStepUpdated = false;
@@ -918,6 +927,10 @@ class TrajectoryController {
         _state.activeHook = ActiveHookStatus.fromJson(
           update['activeHook'] ?? update['active_hook'],
         );
+      } else if (update['status'] != null) {
+        // Proto3 omits cleared active_hook on full AgentStateUpdate snapshots
+        // (matching Antigravity 2.0's Kda: `c.activeHook = b.activeHook`).
+        _state.activeHook = null;
       }
       if (update.containsKey('executionStatus') ||
           update.containsKey('execution_status')) {
@@ -926,6 +939,11 @@ class TrajectoryController {
         );
         _state.activeExecutionStatus = parsedExec.text;
         _state.activeModelRequestStatus = parsedExec.modelRequest;
+      } else if (update['status'] != null) {
+        _state.activeModelRequestStatus = null;
+        if (!_state.activeExecutionStatus.toLowerCase().contains('resuming')) {
+          _state.activeExecutionStatus = '';
+        }
       }
 
       var newUserStep = false;
