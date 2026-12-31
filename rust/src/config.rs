@@ -30,6 +30,8 @@ pub struct AccountProfile {
     pub label: String,
     #[serde(default)]
     pub isolated: bool,
+    #[serde(default)]
+    pub shared_quota_subscription: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -95,6 +97,8 @@ pub struct ClientSettings {
     pub show_context_window: bool,
     #[serde(default)]
     pub load_remote_images: bool,
+    #[serde(default)]
+    pub shared_quota_subscription: bool,
     #[serde(default = "default_voice_engine")]
     pub voice_engine: String,
     #[serde(default = "default_voice_model_id")]
@@ -246,6 +250,7 @@ impl Default for ClientSettings {
             conversation_width: default_conversation_width(),
             show_context_window: true,
             load_remote_images: false,
+            shared_quota_subscription: false,
             voice_engine: default_voice_engine(),
             voice_model_id: default_voice_model_id(),
             voice_language: default_voice_language(),
@@ -1666,6 +1671,56 @@ mod tests {
 
         save_settings(settings_dir, &enabled, &before).unwrap();
         assert!(!load_settings(settings_dir).unwrap().load_remote_images);
+    }
+
+    #[test]
+    fn round_trips_and_merges_per_account_shared_quota_subscription() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings_dir = Some(dir.path());
+        let before = ClientSettings {
+            accounts: vec![
+                AccountProfile {
+                    id: "default".into(),
+                    app_data_dir: "antigravity".into(),
+                    email: "family@example.com".into(),
+                    user_name: String::new(),
+                    plan_name: String::new(),
+                    is_pro: true,
+                    label: "Default".into(),
+                    isolated: false,
+                    shared_quota_subscription: false,
+                },
+                AccountProfile {
+                    id: "acc-2".into(),
+                    app_data_dir: "antigravity-acc-2".into(),
+                    email: "solo@example.com".into(),
+                    user_name: String::new(),
+                    plan_name: String::new(),
+                    is_pro: true,
+                    label: "Solo".into(),
+                    isolated: true,
+                    shared_quota_subscription: false,
+                },
+            ],
+            ..ClientSettings::default()
+        };
+        save_settings(settings_dir, &ClientSettings::default(), &before).unwrap();
+
+        let mut after = before.clone();
+        after.accounts[0].shared_quota_subscription = true;
+        let saved = save_settings(settings_dir, &before, &after).unwrap();
+        assert!(saved.accounts[0].shared_quota_subscription);
+        assert!(!saved.accounts[1].shared_quota_subscription);
+
+        let reloaded = load_settings(settings_dir).unwrap();
+        assert!(reloaded.accounts[0].shared_quota_subscription);
+        assert!(!reloaded.accounts[1].shared_quota_subscription);
+
+        let mut turned_off = reloaded.clone();
+        turned_off.accounts[0].shared_quota_subscription = false;
+        let saved_off = save_settings(settings_dir, &reloaded, &turned_off).unwrap();
+        assert!(!saved_off.accounts[0].shared_quota_subscription);
+        assert!(!load_settings(settings_dir).unwrap().accounts[0].shared_quota_subscription);
     }
 
     #[test]

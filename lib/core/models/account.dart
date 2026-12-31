@@ -31,6 +31,7 @@ class AccountProfile {
     this.isPro = false,
     this.label = '',
     this.isolated = false,
+    this.sharedQuotaSubscription = false,
   });
 
   final String id;
@@ -41,6 +42,7 @@ class AccountProfile {
   final bool isPro;
   final String label;
   final bool isolated;
+  final bool sharedQuotaSubscription;
 
   String get displayTitle => displayTitleFor('en');
 
@@ -61,6 +63,7 @@ class AccountProfile {
     bool? isPro,
     String? label,
     bool? isolated,
+    bool? sharedQuotaSubscription,
   }) =>
       AccountProfile(
         id: id,
@@ -71,6 +74,8 @@ class AccountProfile {
         isPro: isPro ?? this.isPro,
         label: label ?? this.label,
         isolated: isolated ?? this.isolated,
+        sharedQuotaSubscription:
+            sharedQuotaSubscription ?? this.sharedQuotaSubscription,
       );
 
   factory AccountProfile.fromJson(Map<String, dynamic> json) => AccountProfile(
@@ -82,6 +87,7 @@ class AccountProfile {
         isPro: json['isPro'] as bool? ?? false,
         label: json['label'] as String? ?? '',
         isolated: json['isolated'] as bool? ?? false,
+        sharedQuotaSubscription: json['sharedQuotaSubscription'] == true,
       );
 
   Map<String, dynamic> toJson() => {
@@ -93,6 +99,7 @@ class AccountProfile {
         'isPro': isPro,
         'label': label,
         'isolated': isolated,
+        'sharedQuotaSubscription': sharedQuotaSubscription,
       };
 
   @override
@@ -106,7 +113,8 @@ class AccountProfile {
           planName == other.planName &&
           isPro == other.isPro &&
           label == other.label &&
-          isolated == other.isolated;
+          isolated == other.isolated &&
+          sharedQuotaSubscription == other.sharedQuotaSubscription;
 
   @override
   int get hashCode => Object.hash(
@@ -118,6 +126,7 @@ class AccountProfile {
         isPro,
         label,
         isolated,
+        sharedQuotaSubscription,
       );
 }
 

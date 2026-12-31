@@ -428,6 +428,7 @@ fn merge_accounts_preserves_reorder_and_concurrent_additions() {
         is_pro: true,
         label: label.to_string(),
         isolated: true,
+        shared_quota_subscription: false,
     };
 
     let a = account("a", "Alpha");

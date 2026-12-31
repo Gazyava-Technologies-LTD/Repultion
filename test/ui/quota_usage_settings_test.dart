@@ -386,10 +386,14 @@ void main() {
   );
 
   testWidgets(
-    'Shared / family subscription toggle persists setting and surfaces External burn KPI',
+    'Shared / family subscription toggle persists per account and surfaces External burn KPI independently',
     (tester) async {
       final now = DateTime(2026, 5, 15, 14, 30);
-      final ctrl = _seededUsageController(now: now);
+      final backend = _MultiAccountQuotaBackend(now: now);
+      final ctrl = _UsageTestController(
+        backend: backend,
+        quotaNow: () => now,
+      );
       addTearDown(ctrl.dispose);
       await ctrl.initialize();
       await tester.pump(const Duration(milliseconds: 450));
@@ -397,10 +401,18 @@ void main() {
       ctrl.quotaUsageHistory.addExternalBurn(
         hourEpochMs: QuotaUsageHistory.floorHourMs(now),
         accountId: 'default',
-        accountEmail: 'user@example.com',
+        accountEmail: 'family@example.com',
         groupKey: 'gemini',
         window: '5h',
         externalBurnedPct: 24.0,
+      );
+      ctrl.quotaUsageHistory.addExternalBurn(
+        hourEpochMs: QuotaUsageHistory.floorHourMs(now),
+        accountId: 'acc-solo',
+        accountEmail: 'solo@example.com',
+        groupKey: 'gemini',
+        window: '5h',
+        externalBurnedPct: 11.0,
       );
 
       await tester.pumpWidget(
@@ -416,8 +428,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Hidden while sharedQuotaSubscription is off.
-      expect(ctrl.settings.sharedQuotaSubscription, isFalse);
+      // Hidden on default account while off.
+      expect(ctrl.isSharedQuotaSubscriptionForId('default'), isFalse);
+      expect(ctrl.isSharedQuotaSubscriptionForId('acc-solo'), isFalse);
       expect(find.byKey(const ValueKey('usage_external_pct')), findsNothing);
 
       final toggleLabel = find.text('Shared / family subscription');
@@ -429,7 +442,9 @@ void main() {
       await tester.tap(toggleLabel);
       await tester.pumpAndSettle();
 
-      expect(ctrl.settings.sharedQuotaSubscription, isTrue);
+      // Enabled ONLY on default account; solo account stays off.
+      expect(ctrl.isSharedQuotaSubscriptionForId('default'), isTrue);
+      expect(ctrl.isSharedQuotaSubscriptionForId('acc-solo'), isFalse);
       expect(find.byKey(const ValueKey('usage_external_pct')), findsOneWidget);
       expect(
         tester
@@ -437,8 +452,99 @@ void main() {
             .data,
         '24',
       );
+
+      // Switch to solo account -> toggle is off and External KPI is hidden.
+      final soloChip = find.text('solo@example.com');
+      await Scrollable.ensureVisible(tester.element(soloChip), alignment: 0.2);
+      await tester.pumpAndSettle();
+      await tester.tap(soloChip);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('usage_external_pct')), findsNothing);
+      expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
+
+      // Switch back to default account -> toggle remains on and External KPI returns.
+      final familyChip = find.text('family@example.com');
+      await Scrollable.ensureVisible(tester.element(familyChip), alignment: 0.2);
+      await tester.pumpAndSettle();
+      await tester.tap(familyChip);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
+      expect(find.byKey(const ValueKey('usage_external_pct')), findsOneWidget);
     },
   );
+}
+
+class _MultiAccountQuotaBackend extends FakeNativeBackend {
+  _MultiAccountQuotaBackend({required this.now})
+    : super(
+        serverState: 'running',
+        nativeLoaded: false,
+        supportsEventWakeup: false,
+        initialSettings: const ClientSettings(
+          autoStartServer: false,
+          accounts: [
+            AccountProfile(
+              id: 'default',
+              appDataDir: 'antigravity',
+              email: 'family@example.com',
+              isolated: false,
+            ),
+            AccountProfile(
+              id: 'acc-solo',
+              appDataDir: 'antigravity-solo',
+              email: 'solo@example.com',
+              isolated: true,
+            ),
+          ],
+        ),
+      );
+
+  final DateTime now;
+
+  @override
+  void rpcAsync(
+    String requestId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    final data = switch (method) {
+      'RetrieveUserQuotaSummary' => {
+        'groups': [
+          {
+            'displayName': 'Gemini Models',
+            'buckets': [
+              {
+                'bucketId': 'gemini_5h',
+                'window': '5h',
+                'displayName': '5-Hour Limit',
+                'remainingFraction': 0.72,
+                'resetTime': now
+                    .add(const Duration(hours: 3))
+                    .toUtc()
+                    .toIso8601String(),
+              },
+            ],
+          },
+        ],
+      },
+      'GetAuthStatus' => {
+        'authResult': {'hasValidAuth': true},
+      },
+      'GetUserStatus' => {
+        'userStatus': {'email': 'family@example.com'},
+      },
+      _ => <String, dynamic>{},
+    };
+    enqueueEvent(
+      CoreEvent.fromJson({
+        'type': 'rpcResult',
+        'requestId': requestId,
+        'ok': true,
+        'data': data,
+      }),
+    );
+  }
 }
 
 class _MixedWindowQuotaBackend extends FakeNativeBackend {

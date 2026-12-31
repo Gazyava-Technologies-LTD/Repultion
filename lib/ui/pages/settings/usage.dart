@@ -215,6 +215,7 @@ class _QuotaUsageSettingsState extends State<QuotaUsageSettings> {
     final barColor = (remainingPct != null && remainingPct <= 15)
         ? scheme.error
         : scheme.primary;
+    final isSharedSub = _ctrl.isSharedQuotaSubscriptionFor(account);
 
     return pageShell(
       context,
@@ -497,8 +498,7 @@ class _QuotaUsageSettingsState extends State<QuotaUsageSettings> {
                     labelColor: scheme.primary,
                     valueColor: scheme.primary,
                   ),
-                  if (_ctrl.settings.sharedQuotaSubscription &&
-                      chart.currentExternalPct >= 0.5)
+                  if (isSharedSub && chart.currentExternalPct >= 0.5)
                     _kpiColumn(
                       context,
                       valueKey: const ValueKey('usage_external_pct'),
@@ -613,12 +613,14 @@ class _QuotaUsageSettingsState extends State<QuotaUsageSettings> {
             switchTile(
               context,
               title: context.tr('Shared / family subscription'),
-              subtitle: context.tr(
-                'Count limit burn only during local activity and skip initial cold-start seeding.',
-              ),
-              value: _ctrl.settings.sharedQuotaSubscription,
-              onChanged: (v) => _ctrl.updateClientSettings(
-                _ctrl.settings.copyWith(sharedQuotaSubscription: v),
+              subtitle: _ctrl.accounts.length > 1
+                  ? '${account.displayTitleFor(lang)} · ${context.tr('Count limit burn only during local activity and skip initial cold-start seeding.')}'
+                  : context.tr(
+                      'Count limit burn only during local activity and skip initial cold-start seeding.',
+                    ),
+              value: isSharedSub,
+              onChanged: (v) => unawaited(
+                _ctrl.setAccountSharedQuotaSubscription(account.id, v),
               ),
             ),
             if (_ctrl.conversationTokenUsage case final localTokens?

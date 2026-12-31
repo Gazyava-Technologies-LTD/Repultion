@@ -66,7 +66,7 @@ class QuotaService {
   final void Function({bool onlyIfFaster}) _scheduleNextPoll;
   final AccountQuotaSnapshot? Function(AccountProfile) _callQuotaForAccount;
   final File? Function()? _resolveCacheFile;
-  final bool Function()? _readSharedQuotaSubscription;
+  final bool Function(String profileId)? _readSharedQuotaSubscription;
   final bool Function(String profileId)? _readHasActiveLocalRun;
 
   static const Duration _localActivityGraceWindow = Duration(seconds: 90);
@@ -270,7 +270,7 @@ class QuotaService {
       return null;
     }
     final previousSnapshot = _accountQuotas[key]?.snapshot;
-    final sharedSub = _readSharedQuotaSubscription?.call() ?? false;
+    final sharedSub = _readSharedQuotaSubscription?.call(key.id) ?? false;
     final activeNow = _readHasActiveLocalRun?.call(key.id) ?? false;
     if (activeNow) {
       _lastLocalActivityAt[key] = snapshot.fetchedAt;

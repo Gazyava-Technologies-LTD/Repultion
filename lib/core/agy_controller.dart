@@ -1175,7 +1175,7 @@ class AgyController extends ControllerNotifications
     scheduleNextPoll: _scheduleNextPoll,
     callQuotaForAccount: quotaForAccount,
     resolveCacheFile: _resolveQuotaCacheFile,
-    readSharedQuotaSubscription: () => settings.sharedQuotaSubscription,
+    readSharedQuotaSubscription: isSharedQuotaSubscriptionForId,
     readHasActiveLocalRun: (profileId) =>
         (profileId == activeAccount.id &&
             (activeIsRunning ||
