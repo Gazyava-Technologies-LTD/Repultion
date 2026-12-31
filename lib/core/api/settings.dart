@@ -249,11 +249,13 @@ mixin SettingsApi {
     String hostOrMultiHop, {
     String? name,
     String? identityFile,
+    bool clearIdentityFile = false,
     bool save = false,
   }) => remoteController.connectRemote(
     hostOrMultiHop,
     name: name,
     identityFile: identityFile,
+    clearIdentityFile: clearIdentityFile,
     save: save,
   );
 
@@ -261,10 +263,12 @@ mixin SettingsApi {
     String hostOrMultiHop, {
     String? name,
     String? identityFile,
+    bool clearIdentityFile = false,
   }) => remoteController.saveRemoteHost(
     hostOrMultiHop,
     name: name,
     identityFile: identityFile,
+    clearIdentityFile: clearIdentityFile,
   );
 
   Future<bool> respondToRemotePrompt(String response) =>

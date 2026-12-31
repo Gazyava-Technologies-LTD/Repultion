@@ -1181,7 +1181,7 @@ class AgyController extends ControllerNotifications
             (activeIsRunning ||
                 splitIsRunning ||
                 conversationState.conversations.any((c) => c.isRunning))) ||
-        harness.isRunning,
+        harness.isProfileRunning(profileId),
   );
 
   @override

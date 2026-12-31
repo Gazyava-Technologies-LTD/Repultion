@@ -187,9 +187,24 @@ impl SshRemoteManager {
         if let Ok(mut desc) = serde_json::from_value::<SshRemoteDescriptor>(desc_val.clone()) {
             let trimmed_hop = desc.remote_multi_hop.trim().to_string();
             if !trimmed_hop.is_empty() {
+                let clear_identity = body
+                    .get("clearIdentityFile")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 desc.remote_multi_hop = trimmed_hop.clone();
                 desc.identity_file = desc.identity_file.trim().to_string();
-                lock_or_recover(&self.saved).insert(trimmed_hop, desc);
+                {
+                    let mut saved = lock_or_recover(&self.saved);
+                    if desc.identity_file.is_empty() && !clear_identity {
+                        if let Some(prev) = saved.get(&trimmed_hop) {
+                            let prev_key = prev.identity_file.trim();
+                            if !prev_key.is_empty() {
+                                desc.identity_file = prev_key.to_string();
+                            }
+                        }
+                    }
+                    saved.insert(trimmed_hop, desc);
+                }
                 self.persist_saved_best_effort();
             }
         }
@@ -1195,6 +1210,30 @@ mod tests {
         assert_eq!(arr.len(), 1);
         assert_eq!(arr[0]["remoteMultiHop"], "ssh://ubuntu@10.0.0.5:2222");
         assert_eq!(arr[0]["identityFile"], key_path.to_str().unwrap());
+
+        // Re-saving the same host without specifying identityFile preserves
+        // the previously saved key; passing clearIdentityFile: true clears it.
+        mgr2.save_remote_from_body(&json!({
+            "descriptor": {
+                "remoteMultiHop": "ssh://ubuntu@10.0.0.5:2222",
+                "name": "prod-box",
+                "type": "ssh",
+            }
+        }));
+        assert_eq!(
+            mgr2.list_saved_json()["remotes"][0]["identityFile"],
+            key_path.to_str().unwrap()
+        );
+
+        mgr2.save_remote_from_body(&json!({
+            "clearIdentityFile": true,
+            "descriptor": {
+                "remoteMultiHop": "ssh://ubuntu@10.0.0.5:2222",
+                "name": "prod-box",
+                "type": "ssh",
+            }
+        }));
+        assert!(mgr2.list_saved_json()["remotes"][0].get("identityFile").is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

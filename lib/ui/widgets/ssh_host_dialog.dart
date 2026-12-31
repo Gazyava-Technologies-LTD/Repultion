@@ -76,6 +76,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
   final FocusNode _hostFocus = FocusNode();
   final FocusNode _promptFocus = FocusNode();
   String? _identityFile;
+  bool _identityFileCleared = false;
   bool _savingHost = false;
   String? _localError;
   bool _showConnectError = true;
@@ -117,6 +118,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
     }
     setState(() {
       _identityFile = trimmed;
+      _identityFileCleared = false;
       _localError = null;
       _showConnectError = false;
     });
@@ -140,6 +142,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
     final ok = await widget.controller.saveRemoteHost(
       trimmed,
       identityFile: _identityFile,
+      clearIdentityFile: _identityFileCleared,
     );
     if (!mounted) return;
     setState(() {
@@ -171,10 +174,13 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
     final effectiveKey = (identityFile ?? '').trim().isNotEmpty
         ? identityFile!.trim()
         : _identityFile;
+    final clearKey =
+        (identityFile ?? '').trim().isEmpty && _identityFileCleared;
     final res = await widget.controller.connectRemote(
       trimmed,
       name: name,
       identityFile: effectiveKey,
+      clearIdentityFile: clearKey,
       save: true,
     );
     if (!mounted) return;
@@ -352,7 +358,10 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                           visualDensity: VisualDensity.compact,
                           onPressed: connecting
                               ? null
-                              : () => setState(() => _identityFile = null),
+                              : () => setState(() {
+                                    _identityFile = null;
+                                    _identityFileCleared = true;
+                                  }),
                           icon: const Icon(Symbols.close_rounded, size: 15),
                         ),
                       TextButton.icon(

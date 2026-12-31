@@ -452,7 +452,10 @@ AppUpdateAsset? selectReleaseAsset(
   bool isArm64Name(String n) =>
       n.contains('arm64') || n.contains('aarch64') || n.contains('apple-silicon');
   bool isX64Name(String n) =>
-      n.contains('x86_64') || n.contains('x64') || n.contains('intel');
+      n.contains('x86_64') ||
+      n.contains('x64') ||
+      n.contains('amd64') ||
+      n.contains('intel');
   bool isUniversalName(String n) => n.contains('universal');
 
   AppUpdateAsset? matchMacosDmg() {
@@ -471,13 +474,11 @@ AppUpdateAsset? selectReleaseAsset(
     if (preferArm64) {
       return pick(isArm64Name) ??
           pick(isUniversalName) ??
-          pick((n) => !isX64Name(n)) ??
-          dmgs.first;
+          pick((n) => !isX64Name(n));
     }
     return pick(isX64Name) ??
         pick(isUniversalName) ??
-        pick((n) => !isArm64Name(n)) ??
-        dmgs.first;
+        pick((n) => !isArm64Name(n));
   }
 
   AppUpdateAsset? matchLinuxAppImage() =>
@@ -500,7 +501,7 @@ AppUpdateAsset? selectReleaseAsset(
     AppInstallKind.windowsInstaller => matchWindowsSetup() ?? matchWindowsZip(),
     AppInstallKind.windowsPortable => matchWindowsZip(),
     AppInstallKind.macosBundle => matchMacosDmg(),
-    AppInstallKind.linuxAppImage => matchLinuxAppImage() ?? matchLinuxTarball(),
+    AppInstallKind.linuxAppImage => matchLinuxAppImage(),
     AppInstallKind.linuxPortable ||
     AppInstallKind.linuxPacman ||
     AppInstallKind.linuxReadOnly => matchLinuxTarball(),

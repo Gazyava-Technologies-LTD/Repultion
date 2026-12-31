@@ -667,6 +667,7 @@ class _R33SshController extends HermeticTestController {
     String host, {
     String? name,
     String? identityFile,
+    bool clearIdentityFile = false,
     bool save = true,
   }) => _result;
 }

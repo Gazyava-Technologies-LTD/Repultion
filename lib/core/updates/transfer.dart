@@ -292,23 +292,29 @@ class AppUpdateTransfer {
     required int generation,
     required void Function(int received, int total) onProgress,
     bool centralDirectoryFollowsData = true,
-  }) => ZipPieceDownload.assemble(
-    httpClientFactory: _httpClientFactory,
-    url: url,
-    userAgent: 'Repultion/${_currentVersion()}',
-    base: baseZip,
-    target: target,
-    centralDirectoryFollowsData: centralDirectoryFollowsData,
-    onProgress: onProgress,
-    isCancelled: () => _isCancelled(generation),
-    onActiveClient: (client) {
-      if (client != null) {
-        _activeDownloadClient = client;
-      } else if (_activeDownloadClient != null) {
-        _activeDownloadClient = null;
-      }
-    },
-  );
+  }) {
+    HttpClient? ownedClient;
+    return ZipPieceDownload.assemble(
+      httpClientFactory: _httpClientFactory,
+      url: url,
+      userAgent: 'Repultion/${_currentVersion()}',
+      base: baseZip,
+      target: target,
+      centralDirectoryFollowsData: centralDirectoryFollowsData,
+      onProgress: onProgress,
+      isCancelled: () => _isCancelled(generation),
+      onActiveClient: (client) {
+        if (client != null) {
+          ownedClient = client;
+          _activeDownloadClient = client;
+        } else if (ownedClient != null &&
+            identical(_activeDownloadClient, ownedClient)) {
+          _activeDownloadClient = null;
+          ownedClient = null;
+        }
+      },
+    );
+  }
 
   Future<void> download(
     String url,

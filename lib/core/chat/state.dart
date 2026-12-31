@@ -922,6 +922,13 @@ class ConversationState {
         (cascadeId == splitCascadeId && splitIsSideQuestion);
     if (!isSideQuestion) return (_) => false;
     final trajectoryId = knownTrajectoryIdFor(cascadeId);
+    bool isKnownInherited(ChatStep step) =>
+        (forkStepCount != null && step.index < forkStepCount) ||
+        step.isInheritedFromForkFor(
+          cascadeId: cascadeId,
+          trajectoryId: trajectoryId,
+        );
+
     var explicitBoundaryIdx = -1;
     for (final step in steps) {
       if (step.index >= 0 &&
@@ -930,17 +937,70 @@ class ConversationState {
         explicitBoundaryIdx = step.index;
       }
     }
+
+    var effectiveBoundaryCutoff = explicitBoundaryIdx;
+    if (explicitBoundaryIdx >= 0) {
+      // Match partitionSideQuestionSteps: when the server emits the explicit
+      // boundary AFTER the first own user question (e.g. own user idx=2,
+      // boundary idx=3, own reply idx=4), keep idx=2 as an own turn so
+      // observeStepsModel sees lastUserIndex=2 and unlocks the pick lock.
+      ChatStep? firstAfterBoundary;
+      ChatStep? lastBeforeBoundary;
+      for (final step in steps) {
+        if (step.index < 0 ||
+            step.isExplicitSideQuestionBoundary ||
+            step.isSideQuestionBoundary ||
+            step.kind == ChatStepKind.other) {
+          continue;
+        }
+        if (step.index < explicitBoundaryIdx) {
+          if (lastBeforeBoundary == null ||
+              step.index > lastBeforeBoundary.index) {
+            lastBeforeBoundary = step;
+          }
+        } else if (step.index > explicitBoundaryIdx) {
+          if (firstAfterBoundary == null ||
+              step.index < firstAfterBoundary.index) {
+            firstAfterBoundary = step;
+          }
+        }
+      }
+      final boundaryAfterFirstQuestion =
+          (firstAfterBoundary != null &&
+              firstAfterBoundary.kind != ChatStepKind.userInput) ||
+          (firstAfterBoundary == null &&
+              lastBeforeBoundary != null &&
+              lastBeforeBoundary.kind == ChatStepKind.userInput &&
+              !isKnownInherited(lastBeforeBoundary) &&
+              steps.any(
+                (s) => s.index >= 0 && s.index < lastBeforeBoundary!.index,
+              ));
+      if (boundaryAfterFirstQuestion) {
+        var questionIdx = -1;
+        for (final step in steps) {
+          if (step.index >= 0 &&
+              step.index < explicitBoundaryIdx &&
+              step.kind == ChatStepKind.userInput &&
+              !isKnownInherited(step) &&
+              step.index > questionIdx) {
+            questionIdx = step.index;
+          }
+        }
+        if (questionIdx >= 0) {
+          effectiveBoundaryCutoff = questionIdx - 1;
+        }
+      }
+    }
+
     return (ChatStep step) {
-      if (explicitBoundaryIdx >= 0 && step.index <= explicitBoundaryIdx) {
+      if (explicitBoundaryIdx >= 0 && step.index == explicitBoundaryIdx) {
         return true;
       }
-      if (forkStepCount != null && step.index < forkStepCount) {
+      if (effectiveBoundaryCutoff >= 0 &&
+          step.index <= effectiveBoundaryCutoff) {
         return true;
       }
-      return step.isInheritedFromForkFor(
-        cascadeId: cascadeId,
-        trajectoryId: trajectoryId,
-      );
+      return isKnownInherited(step);
     };
   }
 
@@ -1575,11 +1635,11 @@ class ConversationState {
   }
 
   static final RegExp _kGoalSlashRe = RegExp(
-    r'(?:^|\s)/goal(?:\s|$)',
+    r'^\s*/goal(?:\s|$)',
     caseSensitive: false,
   );
   static final RegExp _kGoalPrefixRe = RegExp(
-    r'^.*?/goal\s*',
+    r'^\s*/goal(?:\s+|$)',
     caseSensitive: false,
   );
   static final RegExp _kGoalWhitespaceRe = RegExp(r'\s+');

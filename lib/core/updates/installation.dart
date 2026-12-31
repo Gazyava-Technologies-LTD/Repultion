@@ -1040,7 +1040,7 @@ write_result "\$RESULT_OK" "\$RESULT_CODE" "\$RESULT_MSG" "\$TARGET_VERSION"
 ''';
 
 /// Builds the POSIX shell script that replaces a Linux `.AppImage` in place
-/// and relaunches the updated AppImage.
+/// via same-filesystem staging, atomic swap, rollback on failure, and relaunch.
 String buildLinuxAppImageUpdaterScript() =>
     '$_kPosixWaitPreamble'
     r'''
@@ -1054,27 +1054,62 @@ RESULT_OK=false
 RESULT_CODE=1
 RESULT_MSG="AppImage replacement failed"
 
+STAGED="${TARGET_APPIMAGE}.staging.$$"
+BACKUP="${TARGET_APPIMAGE}.bak.$$"
+
+restore_backup() {
+  if [ -f "$BACKUP" ]; then
+    mv -f -- "$BACKUP" "$TARGET_APPIMAGE" 2>/dev/null || true
+  fi
+}
+
 if [ ! -f "$NEW_APPIMAGE" ]; then
   RESULT_MSG="Downloaded AppImage missing: $NEW_APPIMAGE"
   log_msg "$RESULT_MSG"
 else
-  chmod +x -- "$NEW_APPIMAGE" 2>/dev/null || true
-  if mv -f -- "$NEW_APPIMAGE" "$TARGET_APPIMAGE" 2>/dev/null; then
-    chmod +x -- "$TARGET_APPIMAGE" 2>/dev/null || true
-    RESULT_OK=true
-    RESULT_CODE=0
-    RESULT_MSG="AppImage replaced successfully"
+  rm -f -- "$STAGED" "$BACKUP" 2>/dev/null || true
+  NEW_SIZE=$(wc -c < "$NEW_APPIMAGE" 2>/dev/null | tr -d '[:space:]')
+  if [ -z "$NEW_SIZE" ] || [ "$NEW_SIZE" -le 0 ] 2>/dev/null; then
+    RESULT_MSG="Downloaded AppImage is empty: $NEW_APPIMAGE"
     log_msg "$RESULT_MSG"
-  elif cp -f -- "$NEW_APPIMAGE" "$TARGET_APPIMAGE" 2>/dev/null; then
-    rm -f -- "$NEW_APPIMAGE" 2>/dev/null || true
-    chmod +x -- "$TARGET_APPIMAGE" 2>/dev/null || true
-    RESULT_OK=true
-    RESULT_CODE=0
-    RESULT_MSG="AppImage replaced successfully"
+  elif ! cp -- "$NEW_APPIMAGE" "$STAGED" 2>/dev/null; then
+    rm -f -- "$STAGED" 2>/dev/null || true
+    RESULT_MSG="Failed to stage AppImage next to $TARGET_APPIMAGE"
     log_msg "$RESULT_MSG"
   else
-    RESULT_MSG="Failed to replace AppImage at $TARGET_APPIMAGE"
-    log_msg "$RESULT_MSG"
+    STAGED_SIZE=$(wc -c < "$STAGED" 2>/dev/null | tr -d '[:space:]')
+    if [ "$STAGED_SIZE" != "$NEW_SIZE" ]; then
+      rm -f -- "$STAGED" 2>/dev/null || true
+      RESULT_MSG="Staged AppImage size mismatch ($STAGED_SIZE != $NEW_SIZE)"
+      log_msg "$RESULT_MSG"
+    elif ! chmod +x -- "$STAGED" 2>/dev/null; then
+      rm -f -- "$STAGED" 2>/dev/null || true
+      RESULT_MSG="Failed to mark staged AppImage executable"
+      log_msg "$RESULT_MSG"
+    else
+      BACKUP_OK=true
+      if [ -f "$TARGET_APPIMAGE" ]; then
+        if ! ln -- "$TARGET_APPIMAGE" "$BACKUP" 2>/dev/null && ! cp -p -- "$TARGET_APPIMAGE" "$BACKUP" 2>/dev/null; then
+          BACKUP_OK=false
+        fi
+      fi
+      if [ "$BACKUP_OK" != "true" ]; then
+        rm -f -- "$STAGED" "$BACKUP" 2>/dev/null || true
+        RESULT_MSG="Failed to create rollback backup for $TARGET_APPIMAGE"
+        log_msg "$RESULT_MSG"
+      elif mv -f -- "$STAGED" "$TARGET_APPIMAGE" 2>/dev/null; then
+        rm -f -- "$BACKUP" "$NEW_APPIMAGE" 2>/dev/null || true
+        RESULT_OK=true
+        RESULT_CODE=0
+        RESULT_MSG="AppImage replaced successfully"
+        log_msg "$RESULT_MSG"
+      else
+        rm -f -- "$STAGED" 2>/dev/null || true
+        restore_backup
+        RESULT_MSG="Failed to swap staged AppImage into $TARGET_APPIMAGE; rolled back"
+        log_msg "$RESULT_MSG"
+      fi
+    fi
   fi
 fi
 

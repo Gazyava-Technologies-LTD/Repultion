@@ -386,6 +386,15 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       _phase == HarnessPhase.failover ||
       _phase == HarnessPhase.synthesizing;
 
+  /// Returns true when [profileId] is an active participant in the current
+  /// cluster/swarm run (never leaking local-activity credit to unrelated
+  /// idle accounts).
+  bool isProfileRunning(String profileId) {
+    if (!isRunning || profileId.isEmpty) return false;
+    if (_slices.any((s) => s.profileId == profileId)) return true;
+    return selectedProfileIds.contains(profileId);
+  }
+
   bool get hasActiveWorktrees => _worktrees.hasActiveWorktrees;
 
   void clearDirtyWorktreeWarning() {

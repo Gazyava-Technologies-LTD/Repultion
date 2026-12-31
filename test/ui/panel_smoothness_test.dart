@@ -5,6 +5,7 @@ import 'package:agy_client/ui/pages/inspector/review.dart';
 import 'package:agy_client/ui/pages/inspector/review_cache.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/shell/layout.dart';
+import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/chat_timeline_view.dart';
 import 'package:agy_client/ui/widgets/code_syntax.dart';
 import 'package:flutter/gestures.dart';
@@ -74,9 +75,10 @@ class _LayoutCounterState extends State<_LayoutCounter> {
 }
 
 class _StatefulProbe extends StatefulWidget {
-  const _StatefulProbe({required this.onInit});
+  const _StatefulProbe({super.key, required this.onInit, this.child});
 
   final VoidCallback onInit;
+  final Widget? child;
 
   @override
   State<_StatefulProbe> createState() => _StatefulProbeState();
@@ -90,10 +92,12 @@ class _StatefulProbeState extends State<_StatefulProbe> {
   }
 
   @override
-  Widget build(BuildContext context) => const ColoredBox(
-    color: Colors.teal,
-    child: Center(child: Text('Inspector probe')),
-  );
+  Widget build(BuildContext context) =>
+      widget.child ??
+      const ColoredBox(
+        color: Colors.teal,
+        child: Center(child: Text('Inspector probe')),
+      );
 }
 
 void main() {
@@ -223,9 +227,12 @@ void main() {
         WorkspaceSplitAnimator.debugEnablePreWarm = true;
         addTearDown(() => WorkspaceSplitAnimator.debugEnablePreWarm = null);
 
+        var mainInitCount = 0;
         var inspectorInitCount = 0;
         var open = false;
         late StateSetter setHostState;
+        final mainScrollCtrl = ScrollController();
+        addTearDown(mainScrollCtrl.dispose);
 
         await tester.pumpWidget(
           MaterialApp(
@@ -243,9 +250,17 @@ void main() {
                         inspector: open ? 480.0 : 0.0,
                       ),
                       animate: true,
-                      main: const ColoredBox(
-                        key: ValueKey('main-surface'),
-                        color: Colors.black,
+                      main: _StatefulProbe(
+                        key: const ValueKey('main-surface'),
+                        onInit: () => mainInitCount++,
+                        child: ListView.builder(
+                          controller: mainScrollCtrl,
+                          itemCount: 40,
+                          itemBuilder: (_, i) => SizedBox(
+                            height: 60,
+                            child: Text('Row $i'),
+                          ),
+                        ),
                       ),
                       sidebar: null,
                       split: null,
@@ -262,6 +277,10 @@ void main() {
           ),
         );
 
+        mainScrollCtrl.jumpTo(240.0);
+        await tester.pump();
+        expect(mainInitCount, 1);
+        expect(mainScrollCtrl.offset, 240.0);
         expect(inspectorInitCount, 0);
         expect(
           tester.getSize(find.byKey(const ValueKey('main-workspace'))).width,
@@ -271,8 +290,10 @@ void main() {
         // Open inspector -> Frame 1 is pre-warm frame 1 (inspector mounted behind main).
         setHostState(() => open = true);
         await tester.pump();
+        expect(mainInitCount, 1);
+        expect(mainScrollCtrl.offset, 240.0);
         expect(inspectorInitCount, 1);
-        expect(find.byType(_StatefulProbe), findsOneWidget);
+        expect(find.byType(_StatefulProbe), findsNWidgets(2));
         // Main workspace stays at full 1200px during pre-warm!
         expect(
           tester.getSize(find.byKey(const ValueKey('main-workspace'))).width,
@@ -281,6 +302,8 @@ void main() {
 
         // Frame 2 is pre-warm frame 2 (still behind main, no remount).
         await tester.pump(const Duration(milliseconds: 6));
+        expect(mainInitCount, 1);
+        expect(mainScrollCtrl.offset, 240.0);
         expect(inspectorInitCount, 1);
         expect(
           tester.getSize(find.byKey(const ValueKey('main-workspace'))).width,
@@ -288,9 +311,11 @@ void main() {
         );
 
         // Frame 3 launches spring -> inspector seamlessly moves into WorkspacePanel
-        // without recreating State (inspectorInitCount stays 1!).
+        // without recreating either main or inspector State.
         await tester.pump(const Duration(milliseconds: 6));
         await tester.pump(const Duration(milliseconds: 60));
+        expect(mainInitCount, 1);
+        expect(mainScrollCtrl.offset, 240.0);
         expect(inspectorInitCount, 1);
         final midMainWidth = tester
             .getSize(find.byKey(const ValueKey('main-workspace')))
@@ -298,8 +323,10 @@ void main() {
         expect(midMainWidth, lessThan(1200));
         expect(midMainWidth, greaterThan(720));
 
-        // Settle spring -> reaches exact target widths cleanly.
+        // Settle spring -> reaches exact target widths cleanly without remount.
         await tester.pumpAndSettle();
+        expect(mainInitCount, 1);
+        expect(mainScrollCtrl.offset, 240.0);
         expect(inspectorInitCount, 1);
         expect(
           tester.getSize(find.byKey(const ValueKey('main-workspace'))).width,
@@ -458,6 +485,104 @@ void main() {
         await tester.pump(const Duration(milliseconds: 16));
         await tester.pumpAndSettle();
         expect(scrollCtrl.offset, greaterThan(0.0));
+      },
+    );
+
+    testWidgets(
+      'Review with >70 expanded small diffs settles cleanly without infinite scheduleVisible loop',
+      (tester) async {
+        clearReviewDiffSharedCache();
+        addTearDown(clearReviewDiffSharedCache);
+        addTearDown(disposeReviewDiffWorkers);
+
+        final ctrl = _SmoothnessTestController();
+        addTearDown(ctrl.dispose);
+        ctrl.setDiffs([
+          for (var i = 0; i < 80; i++)
+            FileDiffItem(
+              uri: 'file:///d:/repo/lib/small_$i.dart',
+              originalContent: 'final a$i = $i;\n',
+              modifiedContent: 'final a$i = ${i + 1};\n',
+            ),
+        ]);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAgyTheme(
+              seedColor: const Color(0xFF1A73E8),
+              brightness: Brightness.dark,
+            ),
+            home: Scaffold(
+              body: SizedBox(
+                width: 640,
+                height: 600,
+                child: InspectorPanel(
+                  controller: ctrl,
+                  activeTab: InspectorTab.diffs,
+                  onTabChanged: (_) {},
+                  onClose: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        // Must settle in finite frames without hitting pumpAndSettle timeout!
+        await tester.pumpAndSettle();
+        expect(find.byType(VirtualizedReviewDiffList), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'VirtualizedReviewDiffList wrapLines measures wide CJK/emoji lines without clipping',
+      (tester) async {
+        const cjkLine =
+            '日本語の非常に長いコメント文字列で折り返し高さを正確に計測するためのテスト行🎉🚀🔥日本語テスト';
+        final diff = computeUnifiedDiff(
+          'const a = 1;\n',
+          'const a = "$cjkLine";\n',
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAgyTheme(
+              seedColor: const Color(0xFF1A73E8),
+              brightness: Brightness.dark,
+            ),
+            home: Scaffold(
+              body: SizedBox(
+                width: 260,
+                height: 400,
+                child: VirtualizedReviewDiffList(
+                  files: [
+                    ReviewDiffFile(
+                      uri: 'file:///d:/repo/cjk.dart',
+                      filePath: 'd:/repo/cjk.dart',
+                      fileName: 'cjk.dart',
+                      displayDir: 'd:/repo',
+                      diff: diff,
+                      collapsed: false,
+                    ),
+                  ],
+                  fontSize: 13,
+                  wrapLines: true,
+                  expandAllHunks: true,
+                  onToggleFileCollapse: (_) {},
+                  onOpenFile: (_) {},
+                  onCopyPath: (_) {},
+                  onAddLineComment: (_, _, _, _) {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final cjkFinder = find.textContaining('日本語の非常に長い', findRichText: true);
+        expect(cjkFinder, findsOneWidget);
+        // Narrow 260px viewport forces multi-line wrap; measured row height
+        // must exceed single-line height (~22px).
+        expect(tester.getSize(cjkFinder).height, greaterThan(34.0));
+        expect(tester.takeException(), isNull);
       },
     );
   });

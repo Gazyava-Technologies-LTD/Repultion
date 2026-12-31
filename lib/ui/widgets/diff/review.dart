@@ -189,6 +189,13 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
     return (charWidth: charW, singleLineH: singleH);
   }
 
+  static bool _isPureAscii(String text) {
+    for (var i = 0; i < text.length; i++) {
+      if (text.codeUnitAt(i) >= 0x80) return false;
+    }
+    return true;
+  }
+
   double _wrappedRowHeight(
     String text, {
     required double codeMaxWidth,
@@ -201,9 +208,11 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
     if (text.isEmpty || codeMaxWidth <= 0 || !codeMaxWidth.isFinite) {
       return minWrapH;
     }
-    // Fast path: 95%+ of source lines fit strictly on 1 line with zero
-    // TextPainter work.
-    if (text.length * metrics.charWidth <= codeMaxWidth - 8.0) {
+    // Fast path: pure-ASCII lines whose conservative ASCII-W width fits
+    // strictly on 1 line skip TextPainter; non-ASCII (CJK, emoji, fullwidth)
+    // is measured via cached TextPainter so wide glyphs never clip or overlap.
+    if (_isPureAscii(text) &&
+        text.length * metrics.charWidth <= codeMaxWidth - 8.0) {
       return minWrapH;
     }
     final widthBucket = codeMaxWidth.floor();

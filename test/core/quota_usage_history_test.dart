@@ -544,5 +544,43 @@ void main() {
         expect(roundTripped.externalBurnedPct, closeTo(20.0, 0.01));
       },
     );
+
+    test(
+      'harness.isProfileRunning isolates active cluster participants from idle accounts',
+      () async {
+        final backend = FakeNativeBackend(
+          serverState: 'running',
+          nativeLoaded: false,
+          supportsEventWakeup: false,
+          initialSettings: const ClientSettings(
+            autoStartServer: false,
+            accounts: [
+              AccountProfile(
+                id: 'acc-a',
+                appDataDir: 'antigravity-a',
+                email: 'a@example.com',
+                isolated: true,
+              ),
+              AccountProfile(
+                id: 'acc-b',
+                appDataDir: 'antigravity-b',
+                email: 'b@example.com',
+                isolated: true,
+                sharedQuotaSubscription: true,
+              ),
+            ],
+          ),
+        );
+        final ctrl = _TestQuotaController(backend: backend);
+        addTearDown(ctrl.dispose);
+        await ctrl.initialize();
+
+        ctrl.harness.toggleProfileSelected('acc-b');
+        expect(ctrl.harness.isProfileRunning('acc-a'), isFalse);
+        expect(ctrl.harness.isProfileRunning('acc-b'), isFalse);
+        expect(ctrl.isSharedQuotaSubscriptionForId('acc-a'), isFalse);
+        expect(ctrl.isSharedQuotaSubscriptionForId('acc-b'), isTrue);
+      },
+    );
   });
 }

@@ -229,6 +229,7 @@ class RemoteController {
     String hostOrMultiHop, {
     String? name,
     String? identityFile,
+    bool clearIdentityFile = false,
     bool save = false,
   }) async {
     if (_session.disposed) {
@@ -287,14 +288,23 @@ class RemoteController {
       }
     }
 
+    final existingSaved = _availableRemotes
+        .where((r) => r.remoteMultiHop == normalizedHop)
+        .firstOrNull;
+    var effectiveIdentityFile = trimmedKey.isNotEmpty
+        ? trimmedKey
+        : (clearIdentityFile ? '' : (existingSaved?.identityFile.trim() ?? ''));
+
     void finishConnected(String remoteId) {
       final desc = RemoteHostDescriptor(
         remoteMultiHop: normalizedHop,
         name: (name ?? '').trim().isNotEmpty
             ? name!.trim()
-            : sshHostLabelFromMultiHop(normalizedHop),
+            : (existingSaved?.name.trim().isNotEmpty == true
+                  ? existingSaved!.name.trim()
+                  : sshHostLabelFromMultiHop(normalizedHop)),
         type: 'ssh',
-        identityFile: trimmedKey,
+        identityFile: effectiveIdentityFile,
       );
       final context = _session.serverContext;
       _connectedRemotes = {..._connectedRemotes, remoteId: desc};
@@ -303,8 +313,8 @@ class RemoteController {
       );
       if (existingIdx < 0) {
         _availableRemotes = [..._availableRemotes, desc];
-      } else if (trimmedKey.isNotEmpty &&
-          _availableRemotes[existingIdx].identityFile != trimmedKey) {
+      } else if (_availableRemotes[existingIdx].identityFile !=
+          effectiveIdentityFile) {
         final next = List<RemoteHostDescriptor>.of(_availableRemotes);
         next[existingIdx] = desc;
         _availableRemotes = next;
@@ -317,7 +327,7 @@ class RemoteController {
       }
       unawaited(selectRemoteHost(remoteId));
       if (save && _session.activeRemoteId == remoteId) {
-        unawaited(saveRemote(desc));
+        unawaited(saveRemote(desc, clearIdentityFile: clearIdentityFile));
       }
     }
 
@@ -328,7 +338,8 @@ class RemoteController {
       'ConnectRemote',
       {
         'remoteMultiHop': normalizedHop,
-        if (trimmedKey.isNotEmpty) 'identityFile': trimmedKey,
+        if (effectiveIdentityFile.isNotEmpty)
+          'identityFile': effectiveIdentityFile,
       },
       (payload) {
         if (_connectingStreamId != streamId || _session.disposed) return;
@@ -338,6 +349,16 @@ class RemoteController {
             '';
         if (rid.isNotEmpty) {
           _connectingRemoteId = rid;
+        }
+        final payloadKey =
+            (payload['identityFile'] ?? payload['identity_file'])
+                ?.toString()
+                .trim() ??
+            '';
+        if (!clearIdentityFile &&
+            trimmedKey.isEmpty &&
+            payloadKey.isNotEmpty) {
+          effectiveIdentityFile = payloadKey;
         }
 
         final promptRaw = payload['prompt'];
@@ -462,6 +483,7 @@ class RemoteController {
     String hostOrMultiHop, {
     String? name,
     String? identityFile,
+    bool clearIdentityFile = false,
   }) async {
     final normalizedHop = normalizeSshMultiHop(hostOrMultiHop);
     if (normalizedHop == null) return false;
@@ -469,15 +491,23 @@ class RemoteController {
     if (trimmedKey.isNotEmpty && !isValidSshIdentityFilePath(trimmedKey)) {
       return false;
     }
+    final existingSaved = _availableRemotes
+        .where((r) => r.remoteMultiHop == normalizedHop)
+        .firstOrNull;
+    final effectiveKey = trimmedKey.isNotEmpty
+        ? trimmedKey
+        : (clearIdentityFile ? '' : (existingSaved?.identityFile.trim() ?? ''));
     final desc = RemoteHostDescriptor(
       remoteMultiHop: normalizedHop,
       name: (name ?? '').trim().isNotEmpty
           ? name!.trim()
-          : sshHostLabelFromMultiHop(normalizedHop),
+          : (existingSaved?.name.trim().isNotEmpty == true
+                ? existingSaved!.name.trim()
+                : sshHostLabelFromMultiHop(normalizedHop)),
       type: 'ssh',
-      identityFile: trimmedKey,
+      identityFile: effectiveKey,
     );
-    final saved = await saveRemote(desc);
+    final saved = await saveRemote(desc, clearIdentityFile: clearIdentityFile);
     if (saved && !_session.disposed) {
       final idx = _availableRemotes.indexWhere(
         (r) => r.remoteMultiHop == normalizedHop,
@@ -494,13 +524,19 @@ class RemoteController {
     return saved;
   }
 
-  Future<bool> saveRemote(RemoteHostDescriptor descriptor) async {
+  Future<bool> saveRemote(
+    RemoteHostDescriptor descriptor, {
+    bool clearIdentityFile = false,
+  }) async {
     if (!_session.serverStatus.isRunning) return false;
     final context = _session.serverContext;
     try {
       await _rpc(
         'SaveRemote',
-        {'descriptor': descriptor.toJson()},
+        {
+          'descriptor': descriptor.toJson(),
+          if (clearIdentityFile) 'clearIdentityFile': true,
+        },
         kRemotingService,
         const Duration(seconds: 15),
       );

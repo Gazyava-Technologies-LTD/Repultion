@@ -272,27 +272,30 @@ class _WorkspaceSplitAnimatorState extends State<WorkspaceSplitAnimator>
       },
     );
 
-    if (!preWarming) return row;
-
-    // Pre-warm the inspector at its exact target width behind the opaque
-    // workspace so cold inflation and Skia shader compilation complete before
-    // frame 1 of the spring slide.
+    // Always keep the same Stack/ColoredBox ancestor chain around `row` so
+    // toggling preWarming on the first inspector open never remounts ChatPage
+    // or loses its scroll position, search state, or focus.
     return Stack(
       fit: StackFit.expand,
       children: [
-        Positioned(
-          top: 0,
-          bottom: 0,
-          right: 0,
-          width: _to.inspector,
-          child: ExcludeFocus(
-            child: ExcludeSemantics(
-              child: IgnorePointer(child: keyedInspector),
+        if (preWarming)
+          Positioned(
+            key: const ValueKey('inspector-prewarm-underlay'),
+            top: 0,
+            bottom: 0,
+            right: 0,
+            width: _to.inspector,
+            child: ExcludeFocus(
+              child: ExcludeSemantics(
+                child: IgnorePointer(child: keyedInspector),
+              ),
             ),
           ),
-        ),
         ColoredBox(
-          color: Theme.of(context).scaffoldBackgroundColor,
+          key: const ValueKey('workspace-row-layer'),
+          color: preWarming
+              ? Theme.of(context).scaffoldBackgroundColor
+              : Colors.transparent,
           child: row,
         ),
       ],

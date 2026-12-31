@@ -166,6 +166,16 @@ class _TestCtrl extends HermeticTestController {
     );
   }
 
+  void observeSplitSteps(String cascadeId, List<ChatStep> steps) {
+    for (final step in steps) {
+      conversationState.splitStepsByIndex[step.index] = step;
+    }
+    conversationState.observeStepsModel(
+      cascadeId,
+      conversationState.splitStepsByIndex.values,
+    );
+  }
+
   void setRunningModel(String cascadeId, String label) {
     conversationState.recordRunningModel(cascadeId, label);
   }
@@ -678,5 +688,33 @@ void main() {
           as Map)['requestedModel'],
       {'model': 'MODEL_HELIUM_LOW'},
     );
+
+    // When the server emits side_question_boundary AFTER the first own user
+    // question (idx 2 own user -> idx 3 boundary -> idx 4 own Opus reply),
+    // observeStepsModel must keep idx 2 as own user turn and unlock the pick lock.
+    ctrl.observeSplitSteps(btwId, [
+      ChatStep.fromJson(2, {
+        'type': 'CORTEX_STEP_TYPE_USER_INPUT',
+        'status': 'CORTEX_STEP_STATUS_DONE',
+        'userInput': {'userResponse': 'Anything left?'},
+      }),
+      ChatStep.fromJson(3, {
+        'type': 'CORTEX_STEP_TYPE_EPHEMERAL_MESSAGE',
+        'status': 'CORTEX_STEP_STATUS_DONE',
+        'ephemeralMessage': {'source': 'side_question_boundary'},
+      }),
+      ChatStep.fromJson(4, {
+        'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        'status': 'CORTEX_STEP_STATUS_DONE',
+        'plannerResponse': {'response': 'Reply from Opus'},
+        'metadata': {
+          'modelInfo': {
+            'model': 'MODEL_CLAUDE_OPUS',
+            'displayName': 'Claude Opus 4.5',
+          },
+        },
+      }),
+    ]);
+    expect(ctrl.splitSelectedModel?.id, 'MODEL_CLAUDE_OPUS');
   });
 }

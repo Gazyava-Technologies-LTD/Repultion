@@ -447,5 +447,61 @@ void main() {
         expect(find.text('1 active goal'), findsNothing);
       },
     );
+
+    test(
+      'mentioning /goal mid-sentence or on line 2 does not create an active goal or conclude an earlier real /goal',
+      () {
+        final ctrl = _GoalAndVerifyController();
+        addTearDown(ctrl.dispose);
+
+        // Plain prose mentioning /goal must NOT trigger an active goal.
+        ctrl.setActiveChatState(
+          cascadeId: 'prose-goal',
+          steps: const [
+            ChatStep(
+              index: 0,
+              kind: ChatStepKind.userInput,
+              rawType: 'USER_INPUT',
+              status: 'DONE',
+              text: 'Explain how /goal works',
+            ),
+            ChatStep(
+              index: 1,
+              kind: ChatStepKind.userInput,
+              rawType: 'USER_INPUT',
+              status: 'DONE',
+              text: 'Line 1\n/goal on second line',
+            ),
+          ],
+        );
+        expect(ctrl.activeGoals, isEmpty);
+        expect(ctrl.activeGoalCount, 0);
+
+        // A real leading /goal stays active even when a follow-up mentions /goal in prose.
+        ctrl.setActiveChatState(
+          cascadeId: 'real-goal-then-prose',
+          steps: const [
+            ChatStep(
+              index: 0,
+              kind: ChatStepKind.userInput,
+              rawType: 'USER_INPUT',
+              status: 'DONE',
+              text: '/goal finish release checks',
+            ),
+            ChatStep(
+              index: 1,
+              kind: ChatStepKind.userInput,
+              rawType: 'USER_INPUT',
+              status: 'DONE',
+              text: 'Also explain how /goal detects completion',
+            ),
+          ],
+        );
+        expect(ctrl.activeGoals, hasLength(1));
+        expect(ctrl.activeGoals.single.title, 'finish release checks');
+        expect(ctrl.activeGoals.single.isActive, isTrue);
+        expect(ctrl.activeGoalCount, 1);
+      },
+    );
   });
 }

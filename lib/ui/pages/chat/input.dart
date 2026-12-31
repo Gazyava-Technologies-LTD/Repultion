@@ -140,8 +140,6 @@ class ChatComposerState extends State<ChatComposer> {
   void didUpdateWidget(covariant ChatComposer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller == widget.controller) return;
-    _unregisterNativePaste?.call();
-    _unregisterNativePaste = null;
     _unregisterVoiceHandler?.call();
     oldWidget.controller.mainConversationChanges.removeListener(_syncDraft);
     oldWidget.controller.draftChanges.removeListener(_syncDraft);

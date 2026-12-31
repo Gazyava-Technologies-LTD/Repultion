@@ -177,7 +177,13 @@ class ReviewDiffStore {
           diff.originalContent.length + diff.modifiedContent.length >=
           asyncInspectorDiffThreshold;
       if (!isLarge) {
-        if (cachedDiffOrScheduleAsync(diff) != null) {
+        final snap = snapshotOf(diff);
+        final existing = _diffCache[diff.uri] ?? _visibleDiffs[diff.uri];
+        final alreadyReady =
+            existing != null &&
+            existing.diff != null &&
+            existing.snapshot == snap;
+        if (!alreadyReady && cachedDiffOrScheduleAsync(diff) != null) {
           changed = true;
         }
         continue;

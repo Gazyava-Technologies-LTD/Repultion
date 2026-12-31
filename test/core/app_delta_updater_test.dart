@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:agy_client/core/app_updater.dart';
+import 'package:agy_client/core/updates/transfer.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -77,10 +78,11 @@ class _FakeRequest implements HttpClientRequest {
 }
 
 class _FakeHttpClient implements HttpClient {
-  _FakeHttpClient(this._handler);
+  _FakeHttpClient(this._handler, {this.onClose});
 
   final Future<HttpClientResponse> Function(Uri uri, _FakeHeaders headers)
   _handler;
+  final void Function()? onClose;
 
   @override
   bool autoUncompress = true;
@@ -93,7 +95,9 @@ class _FakeHttpClient implements HttpClient {
       _FakeRequest((headers) => _handler(url, headers));
 
   @override
-  void close({bool force = false}) {}
+  void close({bool force = false}) {
+    onClose?.call();
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -438,6 +442,199 @@ void main() {
         // Off (0) disables auto-prompt completely.
         await ctrl2.setPromptIntervalDays(0);
         expect(ctrl2.shouldAutoPrompt, isFalse);
+      },
+    );
+
+    test(
+      'AppImage never falls back to tarball, macOS DMG never picks opposite arch, and AppImage script stages atomically with rollback',
+      () {
+        final tarballOnly = [
+          const AppUpdateAsset(
+            name: 'Repultion-linux-x64.tar.gz',
+            downloadUrl: 'https://example.com/Repultion-linux-x64.tar.gz',
+            size: 1024,
+          ),
+        ];
+        expect(
+          selectReleaseAsset(
+            tarballOnly,
+            AppInstallKind.linuxAppImage,
+          ),
+          isNull,
+        );
+
+        final intelOnlyDmg = [
+          const AppUpdateAsset(
+            name: 'Repultion-macos-x86_64.dmg',
+            downloadUrl: 'https://example.com/Repultion-macos-x86_64.dmg',
+            size: 2048,
+          ),
+        ];
+        expect(
+          selectReleaseAsset(
+            intelOnlyDmg,
+            AppInstallKind.macosBundle,
+            macosArm64: true,
+          ),
+          isNull,
+        );
+
+        final armOnlyDmg = [
+          const AppUpdateAsset(
+            name: 'Repultion-macos-arm64.dmg',
+            downloadUrl: 'https://example.com/Repultion-macos-arm64.dmg',
+            size: 2048,
+          ),
+        ];
+        expect(
+          selectReleaseAsset(
+            armOnlyDmg,
+            AppInstallKind.macosBundle,
+            macosArm64: false,
+          ),
+          isNull,
+        );
+
+        final script = buildLinuxAppImageUpdaterScript();
+        expect(script, contains('STAGED="\${TARGET_APPIMAGE}.staging.\$\$"'));
+        expect(script, contains('BACKUP="\${TARGET_APPIMAGE}.bak.\$\$"'));
+        expect(script, contains('restore_backup'));
+        expect(script, isNot(contains('cp -f -- "\$NEW_APPIMAGE" "\$TARGET_APPIMAGE"')));
+      },
+    );
+
+    test(
+      'ZipPieceDownload._probe rejects invalid or overrunning 206 responses instead of hanging',
+      () async {
+        final tmp = await Directory.systemTemp.createTemp(
+          'repultion_delta_bad206_',
+        );
+        addTearDown(() async {
+          if (await tmp.exists()) await tmp.delete(recursive: true);
+        });
+        final zipBytes = _buildTestZip({
+          'payload.bin': Uint8List.fromList(List<int>.filled(64 * 1024, 9)),
+        });
+        final baseFile = File(p.join(tmp.path, 'base.zip'));
+        await baseFile.writeAsBytes(zipBytes, flush: true);
+
+        // 206 claiming bytes 0-99/1000 instead of 0-0 -> rejected (returns null).
+        final out1 = File(p.join(tmp.path, 'out1.zip'));
+        final badRange = await ZipPieceDownload.assemble(
+          httpClientFactory: () => _FakeHttpClient(
+            (_, _) async => _FakeResponse(
+              statusCode: HttpStatus.partialContent,
+              bytes: Uint8List(100),
+              responseHeaders: const {
+                HttpHeaders.contentRangeHeader: 'bytes 0-99/1000',
+              },
+            ),
+          ),
+          url: 'https://releases.example.com/update.zip',
+          userAgent: 'Repultion/0.3.0',
+          base: baseFile,
+          target: out1,
+          centralDirectoryFollowsData: true,
+        );
+        expect(badRange, isNull);
+
+        // 206 header says 0-0/1000 but body overruns with >1 byte -> rejected.
+        final out2 = File(p.join(tmp.path, 'out2.zip'));
+        final overrun = await ZipPieceDownload.assemble(
+          httpClientFactory: () => _FakeHttpClient(
+            (_, _) async => _FakeResponse(
+              statusCode: HttpStatus.partialContent,
+              bytes: Uint8List(16),
+              responseHeaders: const {
+                HttpHeaders.contentRangeHeader: 'bytes 0-0/1000',
+              },
+            ),
+          ),
+          url: 'https://releases.example.com/update.zip',
+          userAgent: 'Repultion/0.3.0',
+          base: baseFile,
+          target: out2,
+          centralDirectoryFollowsData: true,
+        );
+        expect(overrun, isNull);
+      },
+    );
+
+    test(
+      'late delta download completion does not clear cancellation ownership of a newer download',
+      () async {
+        final tmp = await Directory.systemTemp.createTemp(
+          'repultion_transfer_owner_',
+        );
+        addTearDown(() async {
+          if (await tmp.exists()) await tmp.delete(recursive: true);
+        });
+        final baseFile = File(p.join(tmp.path, 'base.zip'));
+        await baseFile.writeAsBytes(
+          _buildTestZip({'a.bin': Uint8List.fromList(List<int>.filled(32 * 1024, 1))}),
+          flush: true,
+        );
+
+        final gateA = Completer<void>();
+        final gateB = Completer<void>();
+        var closedB = false;
+        var clientCount = 0;
+
+        final transfer = AppUpdateTransfer(
+          httpClientFactory: () {
+            final idx = ++clientCount;
+            return _FakeHttpClient(
+              (_, _) async {
+                if (idx == 1) {
+                  await gateA.future;
+                  return _FakeResponse(
+                    statusCode: HttpStatus.ok,
+                    bytes: Uint8List(0),
+                  );
+                }
+                await gateB.future;
+                return _FakeResponse(
+                  statusCode: HttpStatus.ok,
+                  bytes: Uint8List(0),
+                );
+              },
+              onClose: () {
+                if (idx == 2) closedB = true;
+              },
+            );
+          },
+          currentVersion: () => '0.3.0',
+          isCancelled: (_) => false,
+        );
+
+        final futA = transfer.downloadDeltaZip(
+          'https://releases.example.com/a.zip',
+          baseZip: baseFile,
+          target: File(p.join(tmp.path, 'a.out')),
+          generation: 1,
+          onProgress: (_, _) {},
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        final futB = transfer.downloadDeltaZip(
+          'https://releases.example.com/b.zip',
+          baseZip: baseFile,
+          target: File(p.join(tmp.path, 'b.out')),
+          generation: 2,
+          onProgress: (_, _) {},
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        // Complete A late while B is still active.
+        gateA.complete();
+        await futA;
+
+        // Cancelling active transfer MUST still close B's client.
+        transfer.cancel();
+        expect(closedB, isTrue);
+
+        gateB.complete();
+        await futB;
       },
     );
   });

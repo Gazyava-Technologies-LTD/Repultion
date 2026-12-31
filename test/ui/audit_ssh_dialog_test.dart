@@ -120,6 +120,35 @@ void main() {
     },
   );
 
+  testWidgets(
+    'reconnecting to a saved SSH host without picking a key preserves its saved identityFile',
+    (tester) async {
+      const keyPath = r'C:\Users\dev\.ssh\saved_ed25519';
+      final backend = _DialogBackend();
+      final ctrl = _DialogController(backend);
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+
+      // Save host with key first.
+      expect(
+        await ctrl.saveRemoteHost(
+          'ubuntu@10.0.0.9:2222',
+          identityFile: keyPath,
+        ),
+        isTrue,
+      );
+
+      // Reconnect by typing host without specifying identityFile (not cleared).
+      unawaited(
+        ctrl.connectRemote('ubuntu@10.0.0.9:2222', save: true),
+      );
+      await tester.pump();
+      expect(backend.lastConnectBody?['identityFile'], keyPath);
+
+      ctrl.cancelRemoteConnect();
+    },
+  );
+
   test('buildSshLaunchCommand passes -i and IdentitiesOnly=yes and blocks unsafe key paths', () {
     final winCmd = buildSshLaunchCommand(
       'ubuntu@10.0.0.5:2222',

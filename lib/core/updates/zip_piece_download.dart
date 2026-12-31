@@ -293,11 +293,38 @@ class ZipPieceDownload {
       final response = await req.close().timeout(_stepTimeout(elapsed));
 
       if (response.statusCode == HttpStatus.partialContent) {
-        await response.drain<void>();
         final range = _contentRange(
           response.headers.value(HttpHeaders.contentRangeHeader),
         );
-        if (range == null || range.start != 0) return null;
+        if (range == null ||
+            range.start != 0 ||
+            range.end != 0 ||
+            range.total <= 0) {
+          await response.listen((_) {}).cancel();
+          return null;
+        }
+        var got = 0;
+        final iter = StreamIterator<List<int>>(response);
+        try {
+          while (true) {
+            if (isCancelled?.call() ?? false) {
+              throw const AppUpdateCancelledException();
+            }
+            if (!await iter.moveNext().timeout(_stepTimeout(elapsed))) {
+              break;
+            }
+            if (isCancelled?.call() ?? false) {
+              throw const AppUpdateCancelledException();
+            }
+            got += iter.current.length;
+            if (got > 1) return null;
+          }
+        } on TimeoutException {
+          return null;
+        } finally {
+          await iter.cancel();
+        }
+        if (got != 1) return null;
         return (uri: uri, total: range.total);
       }
 

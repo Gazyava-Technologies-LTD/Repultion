@@ -1076,7 +1076,6 @@ class _SplitComposerState extends State<_SplitComposer> {
       'split',
       _insertVoiceTranscript,
     );
-    _unregisterNativePaste = NativePasteBridge.register(_handleNativePaste);
     _syncDraft();
   }
 
