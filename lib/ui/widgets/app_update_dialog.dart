@@ -177,7 +177,7 @@ class _AppVersionUpdateCardState extends State<AppVersionUpdateCard> {
           statusLabel = context.tr('Check failed');
         } else if (updateAvailable) {
           statusColor = scheme.primary;
-          statusIcon = Symbols.system_update_rounded;
+          statusIcon = Symbols.system_update_alt_rounded;
           statusLabel = context.tr('Update available');
         } else if (state.phase == AppUpdatePhase.upToDate) {
           statusColor = AgyStatusColors.positive(context);
@@ -428,44 +428,29 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
             titlePadding: const EdgeInsets.fromLTRB(22, 20, 22, 0),
             contentPadding: const EdgeInsets.fromLTRB(22, 14, 22, 0),
             actionsPadding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-            title: Row(
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Container(
-                  width: 38,
-                  height: 38,
-                  decoration: BoxDecoration(
-                    color: scheme.primaryContainer,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    Symbols.system_update_rounded,
-                    color: scheme.onPrimaryContainer,
-                    size: 20,
+                Text(
+                  state.isBusy
+                      ? context.tr('Updating Repultion')
+                      : context.tr('Update available'),
+                  style: textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
-                const SizedBox(width: ExpressiveSpacing.medium),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        state.isBusy ? context.tr('Updating Repultion') : context.tr('Update available'),
-                        style: textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      if (result != null && result.latestVersion.isNotEmpty)
-                        Text(
-                          'v${state.currentVersion} → v${result.latestVersion}',
-                          style: textTheme.bodySmall?.copyWith(
-                            fontFamily: kCodeFontFamily,
-                            fontWeight: FontWeight.w600,
-                            color: scheme.primary,
-                          ),
-                        ),
-                    ],
+                if (result != null && result.latestVersion.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    'v${state.currentVersion} → v${result.latestVersion}',
+                    style: textTheme.bodySmall?.copyWith(
+                      fontFamily: kCodeFontFamily,
+                      fontWeight: FontWeight.w600,
+                      color: scheme.primary,
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
             content: Column(

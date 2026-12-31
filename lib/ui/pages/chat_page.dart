@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import '../../l10n/strings.dart';
@@ -342,13 +345,13 @@ class _ChatPageState extends State<_ChatPageContent> {
             fit: StackFit.expand,
             children: [
               Positioned.fill(
-                child: IgnorePointer(
-                  child: ListenableBuilder(
-                    listenable: ctrl.mainConversationChanges,
-                    builder: (context, _) => CustomPaint(
-                      key: const ValueKey('chat_ambient_backdrop'),
-                      painter: _ChatAmbientBackdropPainter(
+                child: RepaintBoundary(
+                  child: IgnorePointer(
+                    child: ListenableBuilder(
+                      listenable: ctrl.mainConversationChanges,
+                      builder: (context, _) => _ChatAmbientBackdrop(
                         brightness: scheme.brightness,
+                        surface: scheme.surface,
                         primary: scheme.primary,
                         tertiary: scheme.tertiary,
                         isEmptyDraft: _isEmptyDraft(ctrl),
@@ -1595,21 +1598,138 @@ class _ChatPageState extends State<_ChatPageContent> {
   }
 }
 
-/// Soft semantic Material 3 tonal gradient backdrop for the main conversation
-/// canvas. Keeps text contrast intact while giving the empty welcome screen
-/// and active conversation area gentle atmospheric depth.
-class _ChatAmbientBackdropPainter extends CustomPainter {
-  const _ChatAmbientBackdropPainter({
+/// Lazily creates a cached 128×128 Interleaved Gradient Noise tile used to
+/// eliminate 8-bit gradient banding on desktop displays.
+class _AmbientDitherCache {
+  static ui.Image? _tile;
+  static Future<ui.Image>? _pending;
+
+  static ui.Image? get current => _tile;
+
+  static Future<ui.Image?> ensureLoaded() async {
+    if (_tile != null) return _tile;
+    if (Platform.environment.containsKey('FLUTTER_TEST')) return null;
+    final inFlight = _pending;
+    if (inFlight != null) return inFlight;
+
+    const dim = 128;
+    final pixels = Uint8List(dim * dim * 4);
+    for (var y = 0; y < dim; y++) {
+      for (var x = 0; x < dim; x++) {
+        // Interleaved Gradient Noise (Jimenez 2014) in [0, 1).
+        final inner = (0.06711056 * x + 0.00583715 * y) % 1.0;
+        final ign = (52.9829189 * inner) % 1.0;
+        final signed = (ign - 0.5) * 2.0; // [-1, 1)
+        final offset = (y * dim + x) * 4;
+        if (signed >= 0) {
+          pixels[offset] = 255;
+          pixels[offset + 1] = 255;
+          pixels[offset + 2] = 255;
+          pixels[offset + 3] = (signed * 3.0).round().clamp(0, 3);
+        } else {
+          pixels[offset] = 0;
+          pixels[offset + 1] = 0;
+          pixels[offset + 2] = 0;
+          pixels[offset + 3] = (-signed * 3.0).round().clamp(0, 3);
+        }
+      }
+    }
+
+    final completer = Completer<ui.Image>();
+    _pending = completer.future;
+    ui.decodeImageFromPixels(
+      pixels,
+      dim,
+      dim,
+      ui.PixelFormat.rgba8888,
+      (image) {
+        _tile = image;
+        if (!completer.isCompleted) completer.complete(image);
+      },
+    );
+    return completer.future;
+  }
+}
+
+class _ChatAmbientBackdrop extends StatefulWidget {
+  const _ChatAmbientBackdrop({
     required this.brightness,
+    required this.surface,
     required this.primary,
     required this.tertiary,
     required this.isEmptyDraft,
   });
 
   final Brightness brightness;
+  final Color surface;
   final Color primary;
   final Color tertiary;
   final bool isEmptyDraft;
+
+  @override
+  State<_ChatAmbientBackdrop> createState() => _ChatAmbientBackdropState();
+}
+
+class _ChatAmbientBackdropState extends State<_ChatAmbientBackdrop> {
+  ui.Image? _ditherTile;
+
+  @override
+  void initState() {
+    super.initState();
+    _ditherTile = _AmbientDitherCache.current;
+    if (_ditherTile == null) {
+      unawaited(
+        _AmbientDitherCache.ensureLoaded().then((img) {
+          if (mounted && img != null && _ditherTile == null) {
+            setState(() => _ditherTile = img);
+          }
+        }),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      key: const ValueKey('chat_ambient_backdrop'),
+      painter: _ChatAmbientBackdropPainter(
+        brightness: widget.brightness,
+        surface: widget.surface,
+        primary: widget.primary,
+        tertiary: widget.tertiary,
+        isEmptyDraft: widget.isEmptyDraft,
+        ditherTile: _ditherTile,
+      ),
+    );
+  }
+}
+
+/// Soft semantic Material 3 tonal gradient backdrop for the main conversation
+/// canvas with smoothstep stops and ordered blue-noise dithering to prevent
+/// 8-bit color banding on Windows/desktop displays.
+class _ChatAmbientBackdropPainter extends CustomPainter {
+  const _ChatAmbientBackdropPainter({
+    required this.brightness,
+    required this.surface,
+    required this.primary,
+    required this.tertiary,
+    required this.isEmptyDraft,
+    this.ditherTile,
+  });
+
+  final Brightness brightness;
+  final Color surface;
+  final Color primary;
+  final Color tertiary;
+  final bool isEmptyDraft;
+  final ui.Image? ditherTile;
+
+  static final Float64List _identityMatrix = Float64List.fromList(<double>[
+    1, 0, 0, 0,
+    0, 1, 0, 0,
+    0, 0, 1, 0,
+    0, 0, 0, 1,
+  ]);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1617,63 +1737,75 @@ class _ChatAmbientBackdropPainter extends CustomPainter {
     final rect = Offset.zero & size;
     final isDark = brightness == Brightness.dark;
 
-    // 1. Subtle top-to-bottom ambient tonal wash.
-    final topAlpha = isDark
-        ? (isEmptyDraft ? 0.10 : 0.06)
-        : (isEmptyDraft ? 0.07 : 0.04);
-    final bottomAlpha = isDark
-        ? (isEmptyDraft ? 0.07 : 0.04)
-        : (isEmptyDraft ? 0.05 : 0.03);
+    // 1. Single opaque base wash interpolated directly from surface (avoids
+    // compounding quantization across multiple low-alpha passes).
+    final topMix = isDark
+        ? (isEmptyDraft ? 0.055 : 0.03)
+        : (isEmptyDraft ? 0.045 : 0.025);
+    final bottomMix = isDark
+        ? (isEmptyDraft ? 0.035 : 0.02)
+        : (isEmptyDraft ? 0.03 : 0.018);
+
+    final topColor = Color.lerp(surface, primary, topMix)!;
+    final midTopColor = Color.lerp(surface, primary, topMix * 0.35)!;
+    final midBottomColor = Color.lerp(surface, tertiary, bottomMix * 0.35)!;
+    final bottomColor = Color.lerp(surface, tertiary, bottomMix)!;
+
     final linearPaint = Paint()
       ..shader = LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
         colors: [
-          primary.withValues(alpha: topAlpha),
-          primary.withValues(alpha: 0.0),
-          tertiary.withValues(alpha: bottomAlpha),
+          topColor,
+          midTopColor,
+          surface,
+          midBottomColor,
+          bottomColor,
         ],
-        stops: const [0.0, 0.52, 1.0],
+        stops: const [0.0, 0.28, 0.54, 0.78, 1.0],
       ).createShader(rect);
     canvas.drawRect(rect, linearPaint);
 
-    if (!isEmptyDraft) return;
+    // 2. Gentle smoothstep upper glow on the empty welcome screen.
+    if (isEmptyDraft) {
+      final glowAlpha = isDark ? 0.055 : 0.045;
+      final glowPaint = Paint()
+        ..shader = RadialGradient(
+          center: const Alignment(0.0, -0.55),
+          radius: 0.92,
+          colors: [
+            primary.withValues(alpha: glowAlpha),
+            primary.withValues(alpha: glowAlpha * 0.72),
+            primary.withValues(alpha: glowAlpha * 0.36),
+            primary.withValues(alpha: glowAlpha * 0.11),
+            primary.withValues(alpha: 0.0),
+          ],
+          stops: const [0.0, 0.25, 0.52, 0.78, 1.0],
+        ).createShader(rect);
+      canvas.drawRect(rect, glowPaint);
+    }
 
-    // 2. Soft upper radial tint anchored near the hero.
-    final primaryGlowAlpha = isDark ? 0.12 : 0.08;
-    final primaryGlowPaint = Paint()
-      ..shader = RadialGradient(
-        center: const Alignment(-0.22, -0.78),
-        radius: 1.05,
-        colors: [
-          primary.withValues(alpha: primaryGlowAlpha),
-          primary.withValues(alpha: primaryGlowAlpha * 0.35),
-          primary.withValues(alpha: 0.0),
-        ],
-        stops: const [0.0, 0.45, 1.0],
-      ).createShader(rect);
-    canvas.drawRect(rect, primaryGlowPaint);
-
-    // 3. Secondary warm/tertiary radial tint near the lower-right composer edge.
-    final tertiaryGlowAlpha = isDark ? 0.09 : 0.06;
-    final tertiaryGlowPaint = Paint()
-      ..shader = RadialGradient(
-        center: const Alignment(0.72, 0.88),
-        radius: 0.95,
-        colors: [
-          tertiary.withValues(alpha: tertiaryGlowAlpha),
-          tertiary.withValues(alpha: tertiaryGlowAlpha * 0.3),
-          tertiary.withValues(alpha: 0.0),
-        ],
-        stops: const [0.0, 0.45, 1.0],
-      ).createShader(rect);
-    canvas.drawRect(rect, tertiaryGlowPaint);
+    // 3. Subtle Interleaved Gradient Noise dither pass breaks up remaining
+    // 8-bit quantization steps into an imperceptibly smooth transition.
+    final tile = ditherTile;
+    if (tile != null) {
+      final ditherPaint = Paint()
+        ..shader = ui.ImageShader(
+          tile,
+          TileMode.repeated,
+          TileMode.repeated,
+          _identityMatrix,
+        );
+      canvas.drawRect(rect, ditherPaint);
+    }
   }
 
   @override
   bool shouldRepaint(covariant _ChatAmbientBackdropPainter oldDelegate) =>
       oldDelegate.brightness != brightness ||
+      oldDelegate.surface != surface ||
       oldDelegate.primary != primary ||
       oldDelegate.tertiary != tertiary ||
-      oldDelegate.isEmptyDraft != isEmptyDraft;
+      oldDelegate.isEmptyDraft != isEmptyDraft ||
+      oldDelegate.ditherTile != ditherTile;
 }

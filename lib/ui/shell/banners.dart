@@ -133,7 +133,7 @@ class ShellBanner extends StatelessWidget {
                   padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
                   child: ExpressiveNotice(
                     color: scheme.primary,
-                    icon: Symbols.system_update_rounded,
+                    icon: Symbols.system_update_alt_rounded,
                     text: context.tr('Repultion v{0} is available', [appUpdateLatest]),
                     action: Row(
                       mainAxisSize: MainAxisSize.min,
