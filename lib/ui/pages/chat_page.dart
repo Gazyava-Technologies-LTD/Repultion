@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
@@ -10,6 +9,7 @@ import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
+import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
 import '../../core/services/notifications.dart' show formatHomeGreeting;
 import '../theme.dart' show agyFieldDecoration;
@@ -1598,76 +1598,34 @@ class _ChatPageState extends State<_ChatPageContent> {
   }
 }
 
-/// Builds a premultiplied-alpha RGBA8888 128×128 Interleaved Gradient Noise
-/// tile whose per-pixel delta is strictly bounded to 1/255 (`R,G,B <= A <= 1`).
-@visibleForTesting
-Uint8List buildAmbientDitherPixels({required bool isDark, int dim = 128}) {
-  final pixels = Uint8List(dim * dim * 4);
-  for (var y = 0; y < dim; y++) {
-    for (var x = 0; x < dim; x++) {
-      // Interleaved Gradient Noise (Jimenez 2014) in [0, 1).
-      final inner = (0.06711056 * x + 0.00583715 * y) % 1.0;
-      final ign = (52.9829189 * inner) % 1.0;
-      if (ign > 0.5) {
-        final offset = (y * dim + x) * 4;
-        if (isDark) {
-          // Premultiplied +1/255 lift on dark surfaces (R=G=B=A=1).
-          pixels[offset] = 1;
-          pixels[offset + 1] = 1;
-          pixels[offset + 2] = 1;
-          pixels[offset + 3] = 1;
-        } else {
-          // Premultiplied -1/255 shade on light surfaces (R=G=B=0, A=1).
-          pixels[offset + 3] = 1;
-        }
-      }
-    }
-  }
-  return pixels;
-}
+/// Lazily loads and caches the float32 TPDF-dithered GLSL fragment shader for
+/// the ambient chat backdrop so 8-bit desktop displays show zero color banding.
+class _AmbientBackdropShaderCache {
+  static const String assetPath = 'shaders/ambient_backdrop.frag';
 
-/// Lazily creates cached 128×128 premultiplied dither tiles (one per brightness)
-/// used to eliminate 8-bit gradient banding on desktop displays.
-class _AmbientDitherCache {
-  static ui.Image? _darkTile;
-  static ui.Image? _lightTile;
-  static Future<ui.Image>? _pendingDark;
-  static Future<ui.Image>? _pendingLight;
+  static ui.FragmentProgram? _program;
+  static Future<ui.FragmentProgram?>? _pending;
 
-  static ui.Image? current(Brightness brightness) =>
-      brightness == Brightness.dark ? _darkTile : _lightTile;
+  static ui.FragmentProgram? get current => _program;
 
-  static Future<ui.Image?> ensureLoaded(Brightness brightness) async {
-    final isDark = brightness == Brightness.dark;
-    final cached = current(brightness);
-    if (cached != null) return cached;
+  static Future<ui.FragmentProgram?> ensureLoaded() async {
+    if (_program != null) return _program;
     if (Platform.environment.containsKey('FLUTTER_TEST')) return null;
-    final inFlight = isDark ? _pendingDark : _pendingLight;
+    final inFlight = _pending;
     if (inFlight != null) return inFlight;
 
-    const dim = 128;
-    final pixels = buildAmbientDitherPixels(isDark: isDark, dim: dim);
-    final completer = Completer<ui.Image>();
-    if (isDark) {
-      _pendingDark = completer.future;
-    } else {
-      _pendingLight = completer.future;
-    }
-    ui.decodeImageFromPixels(
-      pixels,
-      dim,
-      dim,
-      ui.PixelFormat.rgba8888,
-      (image) {
-        if (isDark) {
-          _darkTile = image;
-        } else {
-          _lightTile = image;
-        }
-        if (!completer.isCompleted) completer.complete(image);
-      },
-    );
-    return completer.future;
+    final future = () async {
+      try {
+        final loaded = await ui.FragmentProgram.fromAsset(assetPath);
+        _program = loaded;
+        return loaded;
+      } catch (e, st) {
+        reportCaughtError('AMBIENT_SHADER', e, st, 'DEBUG');
+        return null;
+      }
+    }();
+    _pending = future;
+    return future;
   }
 }
 
@@ -1691,34 +1649,17 @@ class _ChatAmbientBackdrop extends StatefulWidget {
 }
 
 class _ChatAmbientBackdropState extends State<_ChatAmbientBackdrop> {
-  ui.Image? _ditherTile;
+  ui.FragmentProgram? _program;
 
   @override
   void initState() {
     super.initState();
-    _syncDitherTile();
-  }
-
-  @override
-  void didUpdateWidget(covariant _ChatAmbientBackdrop oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.brightness != widget.brightness) {
-      _syncDitherTile();
-    }
-  }
-
-  void _syncDitherTile() {
-    final brightness = widget.brightness;
-    final cached = _AmbientDitherCache.current(brightness);
-    _ditherTile = cached;
-    if (cached == null) {
+    _program = _AmbientBackdropShaderCache.current;
+    if (_program == null) {
       unawaited(
-        _AmbientDitherCache.ensureLoaded(brightness).then((img) {
-          if (mounted &&
-              img != null &&
-              widget.brightness == brightness &&
-              _ditherTile != img) {
-            setState(() => _ditherTile = img);
+        _AmbientBackdropShaderCache.ensureLoaded().then((loaded) {
+          if (mounted && loaded != null && _program != loaded) {
+            setState(() => _program = loaded);
           }
         }),
       );
@@ -1735,15 +1676,15 @@ class _ChatAmbientBackdropState extends State<_ChatAmbientBackdrop> {
         primary: widget.primary,
         tertiary: widget.tertiary,
         isEmptyDraft: widget.isEmptyDraft,
-        ditherTile: _ditherTile,
+        program: _program,
       ),
     );
   }
 }
 
 /// Soft semantic Material 3 tonal gradient backdrop for the main conversation
-/// canvas with smoothstep stops and ordered blue-noise dithering to prevent
-/// 8-bit color banding on Windows/desktop displays.
+/// canvas rendered in float32 with pre-quantization TPDF dithering (GLSL
+/// `shaders/ambient_backdrop.frag`) to prevent 8-bit color banding on desktop.
 class _ChatAmbientBackdropPainter extends CustomPainter {
   const _ChatAmbientBackdropPainter({
     required this.brightness,
@@ -1751,7 +1692,7 @@ class _ChatAmbientBackdropPainter extends CustomPainter {
     required this.primary,
     required this.tertiary,
     required this.isEmptyDraft,
-    this.ditherTile,
+    this.program,
   });
 
   final Brightness brightness;
@@ -1759,14 +1700,7 @@ class _ChatAmbientBackdropPainter extends CustomPainter {
   final Color primary;
   final Color tertiary;
   final bool isEmptyDraft;
-  final ui.Image? ditherTile;
-
-  static final Float64List _identityMatrix = Float64List.fromList(<double>[
-    1, 0, 0, 0,
-    0, 1, 0, 0,
-    0, 0, 1, 0,
-    0, 0, 0, 1,
-  ]);
+  final ui.FragmentProgram? program;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1774,67 +1708,57 @@ class _ChatAmbientBackdropPainter extends CustomPainter {
     final rect = Offset.zero & size;
     final isDark = brightness == Brightness.dark;
 
-    // 1. Single opaque base wash interpolated directly from surface (avoids
-    // compounding quantization across multiple low-alpha passes).
     final topMix = isDark
         ? (isEmptyDraft ? 0.055 : 0.03)
         : (isEmptyDraft ? 0.045 : 0.025);
     final bottomMix = isDark
         ? (isEmptyDraft ? 0.035 : 0.02)
         : (isEmptyDraft ? 0.03 : 0.018);
+    final glowAlpha = isEmptyDraft ? (isDark ? 0.055 : 0.045) : 0.0;
 
+    final prog = program;
+    if (prog != null) {
+      final shader = prog.fragmentShader();
+      var i = 0;
+      // uSize (vec2)
+      shader.setFloat(i++, size.width);
+      shader.setFloat(i++, size.height);
+      // uSurface (vec4)
+      shader.setFloat(i++, surface.r);
+      shader.setFloat(i++, surface.g);
+      shader.setFloat(i++, surface.b);
+      shader.setFloat(i++, 1.0);
+      // uPrimary (vec4)
+      shader.setFloat(i++, primary.r);
+      shader.setFloat(i++, primary.g);
+      shader.setFloat(i++, primary.b);
+      shader.setFloat(i++, 1.0);
+      // uTertiary (vec4)
+      shader.setFloat(i++, tertiary.r);
+      shader.setFloat(i++, tertiary.g);
+      shader.setFloat(i++, tertiary.b);
+      shader.setFloat(i++, 1.0);
+      // uTopMix, uBottomMix, uGlowAlpha
+      shader.setFloat(i++, topMix);
+      shader.setFloat(i++, bottomMix);
+      shader.setFloat(i++, glowAlpha);
+
+      final paint = Paint()..shader = shader;
+      canvas.drawRect(rect, paint);
+      return;
+    }
+
+    // Fallback while shader loads (or inside FLUTTER_TEST).
     final topColor = Color.lerp(surface, primary, topMix)!;
-    final midTopColor = Color.lerp(surface, primary, topMix * 0.35)!;
-    final midBottomColor = Color.lerp(surface, tertiary, bottomMix * 0.35)!;
     final bottomColor = Color.lerp(surface, tertiary, bottomMix)!;
-
     final linearPaint = Paint()
       ..shader = LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
-        colors: [
-          topColor,
-          midTopColor,
-          surface,
-          midBottomColor,
-          bottomColor,
-        ],
-        stops: const [0.0, 0.28, 0.54, 0.78, 1.0],
+        colors: [topColor, surface, bottomColor],
+        stops: const [0.0, 0.54, 1.0],
       ).createShader(rect);
     canvas.drawRect(rect, linearPaint);
-
-    // 2. Gentle smoothstep upper glow on the empty welcome screen.
-    if (isEmptyDraft) {
-      final glowAlpha = isDark ? 0.055 : 0.045;
-      final glowPaint = Paint()
-        ..shader = RadialGradient(
-          center: const Alignment(0.0, -0.55),
-          radius: 0.92,
-          colors: [
-            primary.withValues(alpha: glowAlpha),
-            primary.withValues(alpha: glowAlpha * 0.72),
-            primary.withValues(alpha: glowAlpha * 0.36),
-            primary.withValues(alpha: glowAlpha * 0.11),
-            primary.withValues(alpha: 0.0),
-          ],
-          stops: const [0.0, 0.25, 0.52, 0.78, 1.0],
-        ).createShader(rect);
-      canvas.drawRect(rect, glowPaint);
-    }
-
-    // 3. Subtle Interleaved Gradient Noise dither pass breaks up remaining
-    // 8-bit quantization steps into an imperceptibly smooth transition.
-    final tile = ditherTile;
-    if (tile != null) {
-      final ditherPaint = Paint()
-        ..shader = ui.ImageShader(
-          tile,
-          TileMode.repeated,
-          TileMode.repeated,
-          _identityMatrix,
-        );
-      canvas.drawRect(rect, ditherPaint);
-    }
   }
 
   @override
@@ -1844,5 +1768,5 @@ class _ChatAmbientBackdropPainter extends CustomPainter {
       oldDelegate.primary != primary ||
       oldDelegate.tertiary != tertiary ||
       oldDelegate.isEmptyDraft != isEmptyDraft ||
-      oldDelegate.ditherTile != ditherTile;
+      oldDelegate.program != program;
 }

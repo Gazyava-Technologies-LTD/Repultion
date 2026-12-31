@@ -65,3 +65,5 @@ flutter:
       fonts:
         - asset: assets/fonts/NotoSansMath-Regular.ttf
           weight: 400
+  shaders:
+    - shaders/ambient_backdrop.frag
