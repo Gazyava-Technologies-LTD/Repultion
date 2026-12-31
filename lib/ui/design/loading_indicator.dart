@@ -1,8 +1,53 @@
 import '../../l10n/strings.dart';
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
+
+/// Shared ~30 FPS clock for continuous background activity spinners
+/// ([AgyLoadingIndicator], [AgyExpressiveLoadingIndicator], [AgyFourDotSpinner]).
+///
+/// Running unbounded 180Hz+ `AnimationController.repeat()` loops for small
+/// background spinners forces Flutter's Windows ANGLE/D3D11 rasterizer to
+/// composite and swap the full window surface 180 times per second. Sharing a
+/// single 30 FPS timer cuts idle/working CPU and GPU load by ~6x while keeping
+/// interactive animations (scrolling, toggles, panels) at native refresh rate.
+class _SharedSpinnerClock extends ChangeNotifier {
+  static const Duration _frameInterval = Duration(milliseconds: 33);
+
+  Timer? _timer;
+  final Stopwatch _watch = Stopwatch();
+  int _activeCount = 0;
+  int _elapsedMs = 0;
+
+  int get elapsedMs => _elapsedMs;
+  bool get isActive => _timer != null;
+  int get activeCount => _activeCount;
+
+  void attach() {
+    _activeCount++;
+    if (_activeCount == 1) {
+      _watch.start();
+      _timer ??= Timer.periodic(_frameInterval, (_) {
+        _elapsedMs = _watch.elapsedMilliseconds;
+        notifyListeners();
+      });
+    }
+  }
+
+  void detach() {
+    if (_activeCount <= 0) return;
+    _activeCount--;
+    if (_activeCount == 0) {
+      _timer?.cancel();
+      _timer = null;
+      _watch.stop();
+    }
+  }
+}
+
+final _sharedSpinnerClock = _SharedSpinnerClock();
 
 /// Calm M3 circular loading indicator that stops ticking under reduced motion,
 /// disabled [TickerMode], or hidden app lifecycle states.
@@ -20,19 +65,20 @@ class AgyLoadingIndicator extends StatefulWidget {
   final double? strokeWidth;
   final String? semanticsLabel;
 
+  @visibleForTesting
+  static bool get debugIsClockActive => _sharedSpinnerClock.isActive;
+
   @override
   State<AgyLoadingIndicator> createState() => _AgyLoadingIndicatorState();
 }
 
-class _AgyLoadingIndicatorState extends State<AgyLoadingIndicator>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1100),
-  );
+class _AgyLoadingIndicatorState extends State<AgyLoadingIndicator> {
+  static const int _periodMs = 1100;
+
   late final AppLifecycleListener _lifecycle;
   ValueListenable<TickerModeData>? _ticking;
   bool _reduceMotion = false;
+  bool _attached = false;
 
   @override
   void initState() {
@@ -69,20 +115,23 @@ class _AgyLoadingIndicatorState extends State<AgyLoadingIndicator>
         lifecycle == AppLifecycleState.resumed ||
         lifecycle == AppLifecycleState.inactive;
     final active = !_reduceMotion && (_ticking?.value.enabled ?? true) && visible;
-    if (active) {
-      if (!_controller.isAnimating) {
-        _controller.repeat();
-      }
-    } else if (_controller.isAnimating) {
-      _controller.stop();
+    if (active && !_attached) {
+      _attached = true;
+      _sharedSpinnerClock.attach();
+    } else if (!active && _attached) {
+      _attached = false;
+      _sharedSpinnerClock.detach();
     }
   }
 
   @override
   void dispose() {
+    if (_attached) {
+      _attached = false;
+      _sharedSpinnerClock.detach();
+    }
     _ticking?.removeListener(_sync);
     _lifecycle.dispose();
-    _controller.dispose();
     super.dispose();
   }
 
@@ -98,7 +147,8 @@ class _AgyLoadingIndicatorState extends State<AgyLoadingIndicator>
         child: RepaintBoundary(
           child: CustomPaint(
             painter: _ArcSpinnerPainter(
-              progress: _reduceMotion ? null : _controller,
+              clock: _reduceMotion ? null : _sharedSpinnerClock,
+              periodMs: _periodMs,
               color: color,
               strokeWidth: strokeWidth,
             ),
@@ -111,12 +161,14 @@ class _AgyLoadingIndicatorState extends State<AgyLoadingIndicator>
 
 class _ArcSpinnerPainter extends CustomPainter {
   _ArcSpinnerPainter({
-    required this.progress,
+    required this.clock,
+    required this.periodMs,
     required this.color,
     required this.strokeWidth,
-  }) : super(repaint: progress);
+  }) : super(repaint: clock);
 
-  final Animation<double>? progress;
+  final _SharedSpinnerClock? clock;
+  final int periodMs;
   final Color color;
   final double strokeWidth;
 
@@ -138,9 +190,9 @@ class _ArcSpinnerPainter extends CustomPainter {
       ..strokeWidth = strokeWidth
       ..strokeCap = StrokeCap.round;
 
-    final t = progress?.value ?? 0.0;
+    final t = clock == null ? 0.0 : ((clock!.elapsedMs % periodMs) / periodMs);
     final startAngle = -math.pi / 2 + (t * math.pi * 2);
-    final sweepAngle = progress == null
+    final sweepAngle = clock == null
         ? math.pi * 0.9
         : math.pi * (0.65 + 0.35 * math.sin(t * math.pi * 2));
     canvas.drawArc(
@@ -154,7 +206,8 @@ class _ArcSpinnerPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _ArcSpinnerPainter oldDelegate) =>
-      oldDelegate.progress != progress ||
+      oldDelegate.clock != clock ||
+      oldDelegate.periodMs != periodMs ||
       oldDelegate.color != color ||
       oldDelegate.strokeWidth != strokeWidth;
 }
@@ -187,15 +240,13 @@ class AgyExpressiveLoadingIndicator extends StatefulWidget {
 }
 
 class _AgyExpressiveLoadingIndicatorState
-    extends State<AgyExpressiveLoadingIndicator>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 2600),
-  );
+    extends State<AgyExpressiveLoadingIndicator> {
+  static const int _periodMs = 2600;
+
   late final AppLifecycleListener _lifecycle;
   ValueListenable<TickerModeData>? _ticking;
   bool _reduceMotion = false;
+  bool _attached = false;
 
   @override
   void initState() {
@@ -232,20 +283,23 @@ class _AgyExpressiveLoadingIndicatorState
         lifecycle == AppLifecycleState.resumed ||
         lifecycle == AppLifecycleState.inactive;
     final active = !_reduceMotion && (_ticking?.value.enabled ?? true) && visible;
-    if (active) {
-      if (!_controller.isAnimating) {
-        _controller.repeat();
-      }
-    } else if (_controller.isAnimating) {
-      _controller.stop();
+    if (active && !_attached) {
+      _attached = true;
+      _sharedSpinnerClock.attach();
+    } else if (!active && _attached) {
+      _attached = false;
+      _sharedSpinnerClock.detach();
     }
   }
 
   @override
   void dispose() {
+    if (_attached) {
+      _attached = false;
+      _sharedSpinnerClock.detach();
+    }
     _ticking?.removeListener(_sync);
     _lifecycle.dispose();
-    _controller.dispose();
     super.dispose();
   }
 
@@ -265,7 +319,8 @@ class _AgyExpressiveLoadingIndicatorState
         child: RepaintBoundary(
           child: CustomPaint(
             painter: _ExpressiveMorphPainter(
-              progress: _reduceMotion ? null : _controller,
+              clock: _reduceMotion ? null : _sharedSpinnerClock,
+              periodMs: _periodMs,
               shapeColor: shapeColor,
               containerColor: bgColor,
             ),
@@ -278,17 +333,35 @@ class _AgyExpressiveLoadingIndicatorState
 
 class _ExpressiveMorphPainter extends CustomPainter {
   _ExpressiveMorphPainter({
-    required this.progress,
+    required this.clock,
+    required this.periodMs,
     required this.shapeColor,
     required this.containerColor,
-  }) : super(repaint: progress);
+  }) : super(repaint: clock);
 
-  final Animation<double>? progress;
+  final _SharedSpinnerClock? clock;
+  final int periodMs;
   final Color shapeColor;
   final Color? containerColor;
 
   static const int _shapeCount = 4;
-  static const int _samples = 72;
+  static const int _samples = 48;
+
+  static final Float64List _cosTable = Float64List.fromList([
+    for (var i = 0; i < _samples; i++)
+      math.cos((i / _samples) * math.pi * 2),
+  ]);
+  static final Float64List _sinTable = Float64List.fromList([
+    for (var i = 0; i < _samples; i++)
+      math.sin((i / _samples) * math.pi * 2),
+  ]);
+  static final List<Float64List> _radiiTables = List<Float64List>.generate(
+    _shapeCount,
+    (shapeIndex) => Float64List.fromList([
+      for (var i = 0; i < _samples; i++)
+        _radiusForShape(shapeIndex, (i / _samples) * math.pi * 2),
+    ]),
+  );
 
   static double _radiusForShape(int shapeIndex, double theta) {
     return switch (shapeIndex % _shapeCount) {
@@ -327,25 +400,22 @@ class _ExpressiveMorphPainter extends CustomPainter {
     final shapeRadius = containerColor != null
         ? outerRadius * 0.76
         : outerRadius * 0.94;
-    final t = progress?.value ?? 0.0;
+    final t = clock == null ? 0.0 : ((clock!.elapsedMs % periodMs) / periodMs);
     final scaled = t * _shapeCount;
     final fromIdx = scaled.floor() % _shapeCount;
     final toIdx = (fromIdx + 1) % _shapeCount;
     final localT = scaled - scaled.floor();
     final easedT = Curves.easeInOutCubicEmphasized.transform(localT);
     // Gentle continuous rotation with an expressive impulse per morph step.
-    final rotation =
-        (t * math.pi * 2) + (easedT * (math.pi / 4));
+    final rotation = (t * math.pi * 2) + (easedT * (math.pi / 4));
 
+    final radii0 = _radiiTables[fromIdx];
+    final radii1 = _radiiTables[toIdx];
     final path = Path();
-    for (var i = 0; i <= _samples; i++) {
-      final theta = (i / _samples) * math.pi * 2;
-      final r0 = _radiusForShape(fromIdx, theta);
-      final r1 = _radiusForShape(toIdx, theta);
-      final r = (r0 + (r1 - r0) * easedT) * shapeRadius;
-      final angle = theta + rotation;
-      final x = center.dx + r * math.cos(angle);
-      final y = center.dy + r * math.sin(angle);
+    for (var i = 0; i < _samples; i++) {
+      final r = (radii0[i] + (radii1[i] - radii0[i]) * easedT) * shapeRadius;
+      final x = r * _cosTable[i];
+      final y = r * _sinTable[i];
       if (i == 0) {
         path.moveTo(x, y);
       } else {
@@ -354,6 +424,9 @@ class _ExpressiveMorphPainter extends CustomPainter {
     }
     path.close();
 
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(rotation);
     canvas.drawPath(
       path,
       Paint()
@@ -361,11 +434,13 @@ class _ExpressiveMorphPainter extends CustomPainter {
         ..style = PaintingStyle.fill
         ..isAntiAlias = true,
     );
+    canvas.restore();
   }
 
   @override
   bool shouldRepaint(covariant _ExpressiveMorphPainter oldDelegate) =>
-      oldDelegate.progress != progress ||
+      oldDelegate.clock != clock ||
+      oldDelegate.periodMs != periodMs ||
       oldDelegate.shapeColor != shapeColor ||
       oldDelegate.containerColor != containerColor;
 }
@@ -389,15 +464,13 @@ class AgyFourDotSpinner extends StatefulWidget {
   State<AgyFourDotSpinner> createState() => _AgyFourDotSpinnerState();
 }
 
-class _AgyFourDotSpinnerState extends State<AgyFourDotSpinner>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1200),
-  );
+class _AgyFourDotSpinnerState extends State<AgyFourDotSpinner> {
+  static const int _periodMs = 1200;
+
   late final AppLifecycleListener _lifecycle;
   ValueListenable<TickerModeData>? _ticking;
   bool _reduceMotion = false;
+  bool _attached = false;
 
   @override
   void initState() {
@@ -434,20 +507,23 @@ class _AgyFourDotSpinnerState extends State<AgyFourDotSpinner>
         lifecycle == AppLifecycleState.resumed ||
         lifecycle == AppLifecycleState.inactive;
     final active = !_reduceMotion && (_ticking?.value.enabled ?? true) && visible;
-    if (active) {
-      if (!_controller.isAnimating) {
-        _controller.repeat();
-      }
-    } else if (_controller.isAnimating) {
-      _controller.stop();
+    if (active && !_attached) {
+      _attached = true;
+      _sharedSpinnerClock.attach();
+    } else if (!active && _attached) {
+      _attached = false;
+      _sharedSpinnerClock.detach();
     }
   }
 
   @override
   void dispose() {
+    if (_attached) {
+      _attached = false;
+      _sharedSpinnerClock.detach();
+    }
     _ticking?.removeListener(_sync);
     _lifecycle.dispose();
-    _controller.dispose();
     super.dispose();
   }
 
@@ -461,7 +537,8 @@ class _AgyFourDotSpinnerState extends State<AgyFourDotSpinner>
         child: RepaintBoundary(
           child: CustomPaint(
             painter: _FourDotPainter(
-              progress: _reduceMotion ? null : _controller,
+              clock: _reduceMotion ? null : _sharedSpinnerClock,
+              periodMs: _periodMs,
               color: color,
             ),
           ),
@@ -472,10 +549,14 @@ class _AgyFourDotSpinnerState extends State<AgyFourDotSpinner>
 }
 
 class _FourDotPainter extends CustomPainter {
-  _FourDotPainter({required this.progress, required this.color})
-    : super(repaint: progress);
+  _FourDotPainter({
+    required this.clock,
+    required this.periodMs,
+    required this.color,
+  }) : super(repaint: clock);
 
-  final Animation<double>? progress;
+  final _SharedSpinnerClock? clock;
+  final int periodMs;
   final Color color;
 
   // Clockwise traversal: top-left, top-right, bottom-right, bottom-left.
@@ -491,7 +572,7 @@ class _FourDotPainter extends CustomPainter {
     final side = math.min(size.width, size.height);
     if (side <= 0) return;
     final radius = (side * 0.165).clamp(1.6, 3.4);
-    final t = progress?.value;
+    final t = clock == null ? null : ((clock!.elapsedMs % periodMs) / periodMs);
     final paint = Paint()
       ..style = PaintingStyle.fill
       ..isAntiAlias = true;
@@ -517,5 +598,7 @@ class _FourDotPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _FourDotPainter oldDelegate) =>
-      oldDelegate.progress != progress || oldDelegate.color != color;
+      oldDelegate.clock != clock ||
+      oldDelegate.periodMs != periodMs ||
+      oldDelegate.color != color;
 }

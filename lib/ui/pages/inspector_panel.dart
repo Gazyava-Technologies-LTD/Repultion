@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/rendering.dart'
-    show RenderBox, RenderObject, RenderSliverToBoxAdapter, RenderViewport;
+    show RenderBox, RenderObject, RenderViewport;
 import 'package:flutter/services.dart';
 import '../../l10n/strings.dart';
 import '../design/design.dart';
@@ -372,40 +372,10 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
 
   @override
   void scrollToDiffFile(String uri) {
-    final list =
-        diffs.reviewListKey.currentWidget as VirtualizedReviewDiffList?;
-    if (list == null) return;
-    final pathKey = reviewPathKey(fileUriToPath(uri));
-    var index = list.files.indexWhere(
-      (file) => reviewPathKey(file.filePath) == pathKey,
+    diffs.reviewListKey.currentState?.scrollToFile(
+      uri,
+      filePath: fileUriToPath(uri),
     );
-    if (index < 0) return;
-
-    final view = reviewViewport();
-    if (view == null) return;
-    var card = view.firstChild;
-    if (card != null && list.padding.top > 0) card = view.childAfter(card);
-    // Each file ends with an unpadded gap sliver, including custom image cards.
-    while (card != null && index > 0) {
-      if (card is RenderSliverToBoxAdapter) index--;
-      card = view.childAfter(card);
-    }
-    if (card == null) return;
-    final position = view.offset;
-    if (position is! ScrollPosition || !position.hasContentDimensions) return;
-    final target = view
-        .getOffsetToReveal(card, 0)
-        .offset
-        .clamp(position.minScrollExtent, position.maxScrollExtent);
-    if (MediaQuery.disableAnimationsOf(context)) {
-      position.jumpTo(target);
-    } else {
-      position.animateTo(
-        target,
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-      );
-    }
   }
 
   void _focusRequestedDiff() {
@@ -593,7 +563,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     return Material(
       color: scheme.surface,
       borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-      clipBehavior: Clip.antiAlias,
+      clipBehavior: Clip.hardEdge,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1377,10 +1347,21 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     return dirParts.join('/');
   }
 
+  static final _reviewTurnWhitespaceRe = RegExp(r'\s+');
+  List<ChatStep>? _cachedReviewTurnSteps;
+  String? _cachedReviewTurnLang;
+  List<({int stepIndex, String label, Set<String> fileUris})>
+  _cachedReviewTurns = const [];
+
   @override
   List<({int stepIndex, String label, Set<String> fileUris})>
   collectReviewTurns(AgyController ctrl) {
     final steps = ctrl.activeSteps;
+    final lang = context.uiLanguage;
+    if (identical(steps, _cachedReviewTurnSteps) &&
+        lang == _cachedReviewTurnLang) {
+      return _cachedReviewTurns;
+    }
     final turns = <({int stepIndex, String label, Set<String> fileUris})>[];
     int? curStepIdx;
     String curLabel = '';
@@ -1396,7 +1377,9 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       if (s.kind == ChatStepKind.userInput) {
         flush();
         curStepIdx = s.index;
-        final raw = s.displayUserText.replaceAll(RegExp(r'\s+'), ' ').trim();
+        final raw = s.displayUserText
+            .replaceAll(_reviewTurnWhitespaceRe, ' ')
+            .trim();
         curLabel = raw.isEmpty
             ? context.tr('Turn {0}', [turns.length + 1])
             : (raw.length > 52 ? '${raw.substring(0, 52)}…' : raw);
@@ -1409,6 +1392,9 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       }
     }
     flush();
-    return turns;
+    _cachedReviewTurnSteps = steps;
+    _cachedReviewTurnLang = lang;
+    _cachedReviewTurns = List.unmodifiable(turns);
+    return _cachedReviewTurns;
   }
 }

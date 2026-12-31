@@ -1740,12 +1740,30 @@ class ChatController {
         return;
       }
       final raw = resp['diffs'] as List<dynamic>? ?? const [];
-      _state.activeDiffs = raw
+      final nextDiffs = raw
           .whereType<Map<String, dynamic>>()
           .map(FileDiffItem.fromJson)
           .where((d) => !d.isNoop)
           .toList();
-      _notify({ChangeSlice.workspace});
+      final prevDiffs = _state.activeDiffs;
+      var sameDiffs = prevDiffs.length == nextDiffs.length;
+      if (sameDiffs) {
+        for (var i = 0; i < nextDiffs.length; i++) {
+          final a = prevDiffs[i];
+          final b = nextDiffs[i];
+          if (a.uri != b.uri ||
+              a.isNewFile != b.isNewFile ||
+              a.originalContent != b.originalContent ||
+              a.modifiedContent != b.modifiedContent) {
+            sameDiffs = false;
+            break;
+          }
+        }
+      }
+      _state.activeDiffs = nextDiffs;
+      if (!sameDiffs) {
+        _notify({ChangeSlice.workspace});
+      }
     } catch (e) {
       _reportCaught('DIFFS', e);
     }

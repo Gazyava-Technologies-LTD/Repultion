@@ -4,7 +4,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
-const double _kSmoothTau = 0.09;
+const double _kSmoothTau = 0.022;
 
 class SmoothScrollController extends ScrollController {
   SmoothScrollController({
@@ -162,12 +162,13 @@ class _SmoothWheelActivity extends ScrollActivity {
     }
     final Duration? previous = _lastElapsed;
     _lastElapsed = elapsed;
-    final double dt =
-        (elapsed - (previous ?? Duration.zero)).inMicroseconds /
-        Duration.microsecondsPerSecond;
+    final double dt = previous == null && elapsed == Duration.zero
+        ? (1.0 / 120.0)
+        : (elapsed - (previous ?? Duration.zero)).inMicroseconds /
+              Duration.microsecondsPerSecond;
     if (dt <= 0) return;
 
-    if (_remaining.abs() < 0.5) {
+    if (_remaining.abs() < 0.85) {
       _velocity = 0.0;
       delegate.goBallistic(0.0);
       return;

@@ -123,6 +123,10 @@ class _ChatPageState extends State<_ChatPageContent> {
   int _userScrollRevision = 0;
   int _turnNavigationRevision = 0;
   final Set<int> _expandedTurnChangeSteps = {};
+  int _layoutBuildToken = 0;
+  double _currentMaxWidth = 0;
+  (int, double, bool, double)? _cachedLayoutKey;
+  Widget? _cachedLayoutChild;
   @override
   void initState() {
     super.initState();
@@ -289,6 +293,8 @@ class _ChatPageState extends State<_ChatPageContent> {
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     final slices = _chatSlices(ctrl);
+    final scheme = Theme.of(context).colorScheme;
+    final layoutBuildToken = ++_layoutBuildToken;
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
@@ -309,26 +315,43 @@ class _ChatPageState extends State<_ChatPageContent> {
       },
       child: LayoutBuilder(
         builder: (context, constraints) {
+          _currentMaxWidth = constraints.maxWidth;
           final horizontalInset = constraints.maxWidth < 480
               ? ExpressiveSpacing.medium
               : ExpressiveSpacing.extraLarge;
-          final scheme = Theme.of(context).colorScheme;
-          return Stack(
+          final contentThreshold =
+              ctrl.settings.conversationMaxWidth + 2 * horizontalInset;
+          final fitsFullContent = constraints.maxWidth >= contentThreshold;
+          // While side panels slide open/closed on wide windows, keep the chat
+          // subtree cached so LayoutBuilder does not rebuild the full timeline
+          // and composer on every animation frame.
+          final widthBucket = fitsFullContent
+              ? -1.0
+              : (constraints.maxWidth / 8).floorToDouble();
+          final layoutKey = (
+            layoutBuildToken,
+            widthBucket,
+            horizontalInset == ExpressiveSpacing.medium,
+            constraints.maxHeight,
+          );
+          if (_cachedLayoutKey == layoutKey && _cachedLayoutChild != null) {
+            return _cachedLayoutChild!;
+          }
+          final maxHeight = constraints.maxHeight;
+          final child = Stack(
             fit: StackFit.expand,
             children: [
               Positioned.fill(
                 child: IgnorePointer(
                   child: ListenableBuilder(
                     listenable: ctrl.mainConversationChanges,
-                    builder: (context, _) => RepaintBoundary(
-                      child: CustomPaint(
-                        key: const ValueKey('chat_ambient_backdrop'),
-                        painter: _ChatAmbientBackdropPainter(
-                          brightness: scheme.brightness,
-                          primary: scheme.primary,
-                          tertiary: scheme.tertiary,
-                          isEmptyDraft: _isEmptyDraft(ctrl),
-                        ),
+                    builder: (context, _) => CustomPaint(
+                      key: const ValueKey('chat_ambient_backdrop'),
+                      painter: _ChatAmbientBackdropPainter(
+                        brightness: scheme.brightness,
+                        primary: scheme.primary,
+                        tertiary: scheme.tertiary,
+                        isEmptyDraft: _isEmptyDraft(ctrl),
                       ),
                     ),
                   ),
@@ -339,15 +362,32 @@ class _ChatPageState extends State<_ChatPageContent> {
                   Expanded(
                     child: ListenableBuilder(
                       listenable: slices,
-                      builder: (context, _) =>
-                          _buildPage(context, ctrl, constraints, horizontalInset),
+                      builder: (context, _) => _buildPage(
+                        context,
+                        ctrl,
+                        BoxConstraints(
+                          maxWidth: _currentMaxWidth,
+                          maxHeight: maxHeight,
+                        ),
+                        horizontalInset,
+                      ),
                     ),
                   ),
-                  _buildComposerSlot(ctrl, slices, constraints, horizontalInset),
+                  _buildComposerSlot(
+                    ctrl,
+                    slices,
+                    BoxConstraints(
+                      maxWidth: _currentMaxWidth,
+                      maxHeight: maxHeight,
+                    ),
+                    horizontalInset,
+                  ),
                 ],
               ),
             ],
           );
+          _cachedLayoutKey = layoutKey;
+          return _cachedLayoutChild = child;
         },
       ),
     );
@@ -562,16 +602,14 @@ class _ChatPageState extends State<_ChatPageContent> {
     bool isCurrentController() =>
         mounted && identical(widget.controller, ctrl);
     final cascadeId = ctrl.activeCascadeId;
-    final active = ctrl.conversations
-        .where((c) => c.cascadeId == cascadeId)
-        .firstOrNull;
+    final active = ctrl.activeConversationSummary;
     final projectName = active?.workspaceName.isNotEmpty == true
         ? active!.workspaceName
         : (ctrl.draftProject?.name ?? '');
     final contextUsage = ctrl.settings.showContextWindow
         ? ctrl.activeContextUsage
         : null;
-    final taskTiming = TaskElapsedTiming.fromSteps(
+    final taskTiming = _timeline.taskTiming(
       ctrl.activeSteps,
       fallbackCreatedAt: active?.createdTime,
       fallbackLastModifiedAt: active?.lastModifiedTime,
@@ -915,9 +953,7 @@ class _ChatPageState extends State<_ChatPageContent> {
             16,
           ),
           maxContentWidth: ctrl.settings.conversationMaxWidth,
-          entryIds: [
-            for (final entry in entries.reversed) _timeline.idFor(entry),
-          ],
+          entryIds: _timeline.reversedIds(entries),
           estimateExtent: (index) {
             final entryIndex = entries.length - 1 - index;
             return entries[entryIndex].estimateExtent(
@@ -1098,30 +1134,8 @@ class _ChatPageState extends State<_ChatPageContent> {
   }
 
   Widget _buildTurnNavigator(List<ChatTimelineEntry> entries) {
-    final turns = <({int turnNumber, String preview, String entryId})>[];
-    var turnNo = 0;
-    for (var i = 0; i < entries.length; i++) {
-      final step = entries[i].step;
-      if (step?.kind != ChatStepKind.userInput) continue;
-      turnNo++;
-      final firstLine = step!.displayUserText
-          .trim()
-          .split('\n')
-          .first
-          .replaceAll(RegExp(r'\s+'), ' ')
-          .trim();
-      final preview = firstLine.length > 64
-          ? '${firstLine.substring(0, 64)}…'
-          : firstLine;
-      turns.add((
-        turnNumber: turnNo,
-        preview: preview,
-        entryId: _timeline.idFor(entries[i]),
-      ));
-    }
-
     return ConversationTurnNavigator(
-      turns: turns,
+      turns: _timeline.turnNavItems(entries),
       onSelectTurn: _scrollToEntry,
     );
   }
@@ -1462,10 +1476,10 @@ class _ChatAmbientBackdropPainter extends CustomPainter {
       ).createShader(rect);
     canvas.drawRect(rect, linearPaint);
 
-    // 2. Soft upper radial tint anchored near the hero / conversation header.
-    final primaryGlowAlpha = isDark
-        ? (isEmptyDraft ? 0.12 : 0.065)
-        : (isEmptyDraft ? 0.08 : 0.045);
+    if (!isEmptyDraft) return;
+
+    // 2. Soft upper radial tint anchored near the hero.
+    final primaryGlowAlpha = isDark ? 0.12 : 0.08;
     final primaryGlowPaint = Paint()
       ..shader = RadialGradient(
         center: const Alignment(-0.22, -0.78),
@@ -1480,9 +1494,7 @@ class _ChatAmbientBackdropPainter extends CustomPainter {
     canvas.drawRect(rect, primaryGlowPaint);
 
     // 3. Secondary warm/tertiary radial tint near the lower-right composer edge.
-    final tertiaryGlowAlpha = isDark
-        ? (isEmptyDraft ? 0.09 : 0.05)
-        : (isEmptyDraft ? 0.06 : 0.035);
+    final tertiaryGlowAlpha = isDark ? 0.09 : 0.06;
     final tertiaryGlowPaint = Paint()
       ..shader = RadialGradient(
         center: const Alignment(0.72, 0.88),

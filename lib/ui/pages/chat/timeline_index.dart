@@ -184,11 +184,21 @@ class TimelineIndex {
   List<ChatStep>? _cachedTimelineSteps;
   List<ChatTimelineEntry> _cachedTimelineEntries = const [];
   Map<ChatTimelineEntry, String> _timelineIds = const {};
+  List<ChatTimelineEntry>? _cachedReversedIdsSource;
+  List<String> _cachedReversedIds = const [];
+  List<ChatTimelineEntry>? _cachedTurnsSource;
+  List<({int turnNumber, String preview, String entryId})> _cachedTurns =
+      const [];
+  List<ChatStep>? _cachedTaskTimingSteps;
+  DateTime? _cachedTaskTimingCreated;
+  DateTime? _cachedTaskTimingModified;
+  TaskElapsedTiming? _cachedTaskTiming;
   final _stepSearchFields = Expando<List<String>>();
   final _entrySearchFields = Expando<List<String>>();
   List<ChatStep>? _turnChangeSteps;
   Map<int, TurnChanges> _turnChangesByStep = const {};
   static final _changeStatPattern = RegExp(r'\+(\d+)\s*-(\d+)');
+  static final _whitespacePattern = RegExp(r'\s+');
 
   List<ChatTimelineEntry> _buildTimelineEntries(List<ChatStep> steps) =>
       buildChatTimelineEntries(steps);
@@ -215,6 +225,14 @@ class TimelineIndex {
     _cachedTimelineSteps = null;
     _cachedTimelineEntries = const [];
     _timelineIds = const {};
+    _cachedReversedIdsSource = null;
+    _cachedReversedIds = const [];
+    _cachedTurnsSource = null;
+    _cachedTurns = const [];
+    _cachedTaskTimingSteps = null;
+    _cachedTaskTimingCreated = null;
+    _cachedTaskTimingModified = null;
+    _cachedTaskTiming = null;
     _turnChangeSteps = null;
     _turnChangesByStep = const {};
   }
@@ -285,6 +303,69 @@ class TimelineIndex {
   String idFor(ChatTimelineEntry entry) => _timelineIds[entry]!;
   TurnChanges? changesFor(int stepIndex) => _turnChangesByStep[stepIndex];
 
+  List<String> reversedIds(List<ChatTimelineEntry> entries) {
+    if (identical(entries, _cachedReversedIdsSource)) {
+      return _cachedReversedIds;
+    }
+    _cachedReversedIdsSource = entries;
+    _cachedReversedIds = List<String>.unmodifiable([
+      for (var i = entries.length - 1; i >= 0; i--) _timelineIds[entries[i]]!,
+    ]);
+    return _cachedReversedIds;
+  }
+
+  List<({int turnNumber, String preview, String entryId})> turnNavItems(
+    List<ChatTimelineEntry> entries,
+  ) {
+    if (identical(entries, _cachedTurnsSource)) {
+      return _cachedTurns;
+    }
+    final turns = <({int turnNumber, String preview, String entryId})>[];
+    var turnNo = 0;
+    for (var i = 0; i < entries.length; i++) {
+      final step = entries[i].step;
+      if (step?.kind != ChatStepKind.userInput) continue;
+      turnNo++;
+      final raw = step!.displayUserText.trim();
+      final nl = raw.indexOf('\n');
+      final firstLine = (nl == -1 ? raw : raw.substring(0, nl))
+          .replaceAll(_whitespacePattern, ' ')
+          .trim();
+      final preview = firstLine.length > 64
+          ? '${firstLine.substring(0, 64)}…'
+          : firstLine;
+      turns.add((
+        turnNumber: turnNo,
+        preview: preview,
+        entryId: _timelineIds[entries[i]]!,
+      ));
+    }
+    _cachedTurnsSource = entries;
+    _cachedTurns = List.unmodifiable(turns);
+    return _cachedTurns;
+  }
+
+  TaskElapsedTiming? taskTiming(
+    List<ChatStep> allSteps, {
+    DateTime? fallbackCreatedAt,
+    DateTime? fallbackLastModifiedAt,
+  }) {
+    if (identical(allSteps, _cachedTaskTimingSteps) &&
+        fallbackCreatedAt == _cachedTaskTimingCreated &&
+        fallbackLastModifiedAt == _cachedTaskTimingModified) {
+      return _cachedTaskTiming;
+    }
+    _cachedTaskTimingSteps = allSteps;
+    _cachedTaskTimingCreated = fallbackCreatedAt;
+    _cachedTaskTimingModified = fallbackLastModifiedAt;
+    _cachedTaskTiming = TaskElapsedTiming.fromSteps(
+      allSteps,
+      fallbackCreatedAt: fallbackCreatedAt,
+      fallbackLastModifiedAt: fallbackLastModifiedAt,
+    );
+    return _cachedTaskTiming;
+  }
+
   List<ChatTimelineEntry> entries(
     List<ChatStep> steps,
     List<ChatStep> allSteps,
@@ -294,6 +375,8 @@ class TimelineIndex {
       _cachedTimelineSteps = steps;
       _cachedTimelineEntries = _buildTimelineEntries(steps);
       _timelineIds = ChatTimelineEntry.idsFor(_cachedTimelineEntries);
+      _cachedReversedIdsSource = null;
+      _cachedTurnsSource = null;
     }
 
     if (!identical(_turnChangeSteps, allSteps)) {

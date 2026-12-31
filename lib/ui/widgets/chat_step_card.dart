@@ -3096,99 +3096,15 @@ class _ToolPillHeader extends StatelessWidget {
   }
 }
 
-class _ChecklistActiveDots extends StatefulWidget {
+class _ChecklistActiveDots extends StatelessWidget {
   const _ChecklistActiveDots({required this.color});
 
   final Color color;
 
   @override
-  State<_ChecklistActiveDots> createState() => _ChecklistActiveDotsState();
-}
-
-class _ChecklistActiveDotsState extends State<_ChecklistActiveDots>
-    with SingleTickerProviderStateMixin {
-  AnimationController? _ctrl;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final animate =
-        !MediaQuery.disableAnimationsOf(context) &&
-        TickerMode.valuesOf(context).enabled;
-    if (animate) {
-      final ctrl = _ctrl ??= AnimationController(
-        vsync: this,
-        duration: const Duration(milliseconds: 1100),
-      );
-      if (!ctrl.isAnimating) ctrl.repeat();
-    } else {
-      _ctrl?.stop();
-    }
-  }
-
-  @override
-  void dispose() {
-    _ctrl?.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final ctrl = _ctrl;
-    final animate =
-        ctrl != null &&
-        !MediaQuery.disableAnimationsOf(context) &&
-        TickerMode.valuesOf(context).enabled;
-    if (!animate) {
-      return _buildGrid(0.0, staticMode: true);
-    }
-    return AnimatedBuilder(
-      animation: ctrl,
-      builder: (context, _) => _buildGrid(ctrl.value, staticMode: false),
-    );
-  }
-
-  Widget _buildGrid(double t, {required bool staticMode}) {
-    double opacityFor(int dotIndex) {
-      if (staticMode) return dotIndex.isEven ? 0.9 : 0.45;
-      final phase = (t - dotIndex * 0.25) % 1.0;
-      final wave = phase < 0.5 ? 1.0 - phase * 2.0 : (phase - 0.5) * 2.0;
-      return 0.3 + 0.7 * wave;
-    }
-
-    return SizedBox.square(
-      dimension: 12,
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        spacing: 2,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            spacing: 2,
-            children: [
-              _dot(opacityFor(0)),
-              _dot(opacityFor(1)),
-            ],
-          ),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            spacing: 2,
-            children: [
-              _dot(opacityFor(3)),
-              _dot(opacityFor(2)),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _dot(double opacity) => Container(
-    width: 3.5,
-    height: 3.5,
-    decoration: BoxDecoration(
-      shape: BoxShape.circle,
-      color: widget.color.withValues(alpha: opacity),
-    ),
+  Widget build(BuildContext context) => AgyFourDotSpinner(
+    size: 12,
+    color: color,
+    semanticsLabel: context.tr('In progress'),
   );
 }

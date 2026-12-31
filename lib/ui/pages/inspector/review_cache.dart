@@ -17,11 +17,288 @@ ReviewDiffSnapshot snapshotOf(FileDiffItem diff) =>
 
 const asyncInspectorDiffThreshold = 4096;
 
-Future<ComputedDiff> computeInspectorDiff(String original, String modified) {
-  if (original.length + modified.length < asyncInspectorDiffThreshold) {
-    return Future.value(computeUnifiedDiff(original, modified));
+const _sharedDiffCacheMaxEntries = 48;
+const _sharedDiffCacheMaxBytes = 8 * 1024 * 1024;
+final _sharedDiffCache =
+    <
+      (int, int, int, int),
+      ({String original, String modified, ComputedDiff diff, int bytes})
+    >{};
+var _sharedDiffCacheBytes = 0;
+
+(int, int, int, int) _sharedDiffKey(String original, String modified) => (
+  original.length,
+  modified.length,
+  original.hashCode,
+  modified.hashCode,
+);
+
+/// Looks up a previously computed diff by exact `(original, modified)` content
+/// so closing and reopening Review (or revisiting a file whose stats were
+/// already computed) completes immediately with zero isolate work.
+ComputedDiff? lookupSharedInspectorDiff(String original, String modified) {
+  if (_sharedDiffCache.isEmpty) return null;
+  final key = _sharedDiffKey(original, modified);
+  final hit = _sharedDiffCache.remove(key);
+  if (hit == null) return null;
+  if (hit.original == original && hit.modified == modified) {
+    _sharedDiffCache[key] = hit;
+    return hit.diff;
   }
-  return Isolate.run(() => computeUnifiedDiff(original, modified));
+  _sharedDiffCacheBytes -= hit.bytes;
+  return null;
+}
+
+void storeSharedInspectorDiff(
+  String original,
+  String modified,
+  ComputedDiff diff,
+) {
+  final bytes = estimatedDiffBytes(
+    '',
+    (original: original, modified: modified),
+  );
+  if (bytes > _sharedDiffCacheMaxBytes) return;
+  final key = _sharedDiffKey(original, modified);
+  final prev = _sharedDiffCache.remove(key);
+  if (prev != null) _sharedDiffCacheBytes -= prev.bytes;
+  while (_sharedDiffCache.length >= _sharedDiffCacheMaxEntries ||
+      _sharedDiffCacheBytes + bytes > _sharedDiffCacheMaxBytes) {
+    final oldest = _sharedDiffCache.remove(_sharedDiffCache.keys.first)!;
+    _sharedDiffCacheBytes -= oldest.bytes;
+  }
+  _sharedDiffCache[key] = (
+    original: original,
+    modified: modified,
+    diff: diff,
+    bytes: bytes,
+  );
+  _sharedDiffCacheBytes += bytes;
+}
+
+void clearReviewDiffSharedCache() {
+  _sharedDiffCache.clear();
+  _sharedDiffCacheBytes = 0;
+}
+
+/// Persistent lazy worker pool for Review diff computation.
+///
+/// Reuses up to 2 background isolates instead of spawning and tearing down a
+/// fresh Dart isolate for every single modified file on Review open. Each
+/// worker shuts itself down after 20s of inactivity (timer lives inside the
+/// worker isolate, never on the main isolate).
+class _ReviewDiffWorker {
+  _ReviewDiffWorker._(this._sendPort, this._receivePort);
+
+  final SendPort _sendPort;
+  final ReceivePort _receivePort;
+  final Map<int, Completer<ComputedDiff>> _pending = {};
+  int _nextId = 1;
+  bool _closed = false;
+
+  int get inFlight => _pending.length;
+  bool get isClosed => _closed;
+
+  static Future<_ReviewDiffWorker> spawn() => Zone.root.run(() async {
+    final receive = ReceivePort();
+    final ready = Completer<SendPort>();
+    late final _ReviewDiffWorker worker;
+    receive.listen((message) {
+      if (!ready.isCompleted && message is SendPort) {
+        ready.complete(message);
+        return;
+      }
+      if (message == null) {
+        worker._onClosed();
+        return;
+      }
+      if (message is List && message.length == 3) {
+        final id = message[0] as int;
+        final completer = worker._pending.remove(id);
+        if (completer == null) return;
+        final error = message[2];
+        if (error != null) {
+          completer.completeError(StateError(error.toString()));
+        } else {
+          completer.complete(message[1] as ComputedDiff);
+        }
+      }
+    });
+    try {
+      await Isolate.spawn(
+        _workerEntry,
+        receive.sendPort,
+        debugName: 'review_diff',
+      );
+      final sendPort = await ready.future;
+      worker = _ReviewDiffWorker._(sendPort, receive);
+      return worker;
+    } catch (_) {
+      receive.close();
+      rethrow;
+    }
+  });
+
+  void dispose() {
+    if (_closed) return;
+    _sendPort.send(null);
+    _onClosed();
+  }
+
+  Future<ComputedDiff> compute(String original, String modified) {
+    if (_closed) {
+      return Future.error(StateError('Review diff worker closed'));
+    }
+    final id = _nextId++;
+    final completer = Completer<ComputedDiff>();
+    _pending[id] = completer;
+    _sendPort.send([id, original, modified]);
+    return completer.future;
+  }
+
+  void _onClosed() {
+    if (_closed) return;
+    _closed = true;
+    _receivePort.close();
+    for (final completer in _pending.values) {
+      if (!completer.isCompleted) {
+        completer.completeError(StateError('Review diff worker exited'));
+      }
+    }
+    _pending.clear();
+  }
+
+  static void _workerEntry(SendPort replyTo) {
+    final inbox = ReceivePort();
+    replyTo.send(inbox.sendPort);
+    Timer? idleTimer;
+
+    void armIdle() {
+      idleTimer?.cancel();
+      idleTimer = Timer(const Duration(seconds: 20), () {
+        inbox.close();
+        replyTo.send(null);
+      });
+    }
+
+    armIdle();
+    inbox.listen((message) {
+      if (message == null) {
+        idleTimer?.cancel();
+        inbox.close();
+        return;
+      }
+      if (message is! List || message.length != 3) return;
+      idleTimer?.cancel();
+      final id = message[0] as int;
+      final original = message[1] as String;
+      final modified = message[2] as String;
+      try {
+        final diff = computeUnifiedDiff(original, modified);
+        replyTo.send([id, diff, null]);
+      } catch (e) {
+        replyTo.send([id, null, e.toString()]);
+      } finally {
+        armIdle();
+      }
+    });
+  }
+}
+
+class _ReviewDiffWorkerPool {
+  static const int _maxWorkers = 2;
+  final List<_ReviewDiffWorker> _workers = [];
+  Future<_ReviewDiffWorker>? _spawning;
+  int _generation = 0;
+
+  Future<ComputedDiff> compute(String original, String modified) async {
+    final gen = _generation;
+    _workers.removeWhere((w) => w.isClosed);
+    _ReviewDiffWorker? chosen;
+    for (final w in _workers) {
+      if (w.inFlight == 0) {
+        chosen = w;
+        break;
+      }
+    }
+    if (chosen == null && _workers.length < _maxWorkers) {
+      _spawning ??= _ReviewDiffWorker.spawn().whenComplete(() {
+        _spawning = null;
+      });
+      final spawned = await _spawning!;
+      if (gen != _generation) {
+        spawned.dispose();
+        throw StateError('Review diff worker pool disposed');
+      }
+      if (!spawned.isClosed && !_workers.contains(spawned)) {
+        _workers.add(spawned);
+      }
+      chosen = spawned;
+    }
+    if (gen != _generation) {
+      throw StateError('Review diff worker pool disposed');
+    }
+    chosen ??= _workers.reduce((a, b) => a.inFlight <= b.inFlight ? a : b);
+    try {
+      return await chosen.compute(original, modified);
+    } catch (_) {
+      if (gen != _generation) rethrow;
+      // Fallback to a one-shot isolate if a worker shut down right as we sent.
+      return Isolate.run(() => computeUnifiedDiff(original, modified));
+    }
+  }
+
+  void disposeAll() {
+    _generation++;
+    final inFlight = _spawning;
+    _spawning = null;
+    if (inFlight != null) {
+      unawaited(inFlight.then((w) => w.dispose(), onError: (_) {}));
+    }
+    for (final w in _workers) {
+      w.dispose();
+    }
+    _workers.clear();
+  }
+}
+
+final _reviewDiffWorkerPool = _ReviewDiffWorkerPool();
+
+void disposeReviewDiffWorkers() => _reviewDiffWorkerPool.disposeAll();
+
+Future<ComputedDiff> computeInspectorDiff(String original, String modified) {
+  final cached = lookupSharedInspectorDiff(original, modified);
+  if (cached != null) return Future<ComputedDiff>.value(cached);
+  if (original.length + modified.length < asyncInspectorDiffThreshold) {
+    final diff = computeUnifiedDiff(original, modified);
+    storeSharedInspectorDiff(original, modified, diff);
+    return Future<ComputedDiff>.value(diff);
+  }
+  final result = Completer<ComputedDiff>();
+  Zone.root.run(() {
+    _reviewDiffWorkerPool
+        .compute(original, modified)
+        .then(
+          (diff) {
+            storeSharedInspectorDiff(original, modified, diff);
+            if (!result.isCompleted) result.complete(diff);
+          },
+          onError: (Object error, StackTrace stack) {
+            if (!result.isCompleted) result.completeError(error, stack);
+          },
+        );
+  });
+  return result.future;
+}
+
+final _diffBytesExpando = Expando<int>('estimatedDiffBytes');
+
+int estimatedDiffBytesForItem(FileDiffItem diff) {
+  final cached = _diffBytesExpando[diff];
+  if (cached != null) return cached;
+  final bytes = estimatedDiffBytes(diff.uri, snapshotOf(diff));
+  _diffBytesExpando[diff] = bytes;
+  return bytes;
 }
 
 class ReviewDiffCacheEntry {

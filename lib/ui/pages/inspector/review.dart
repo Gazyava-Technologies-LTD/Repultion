@@ -1,4 +1,3 @@
-import 'package:flutter/rendering.dart' show RenderSliverToBoxAdapter;
 import 'package:flutter/services.dart';
 import '../../../l10n/strings.dart';
 import '../../design/design.dart';
@@ -34,27 +33,10 @@ class InspectorReviewTab extends StatelessWidget {
           state.controller.isInTray) {
         return;
       }
-      final list =
-          state.diffs.reviewListKey.currentWidget as VirtualizedReviewDiffList?;
-      final viewport = state.reviewViewport();
-      if (list == null || viewport == null) return;
-
-      final wanted = <String>{};
-      var index = 0;
-      var sliver = viewport.firstChild;
-      if (sliver != null && list.padding.top > 0) {
-        sliver = viewport.childAfter(sliver);
-      }
-      while (sliver != null && index < list.files.length) {
-        if (sliver is RenderSliverToBoxAdapter) {
-          // The list ends each card with an unpadded gap sliver.
-          index++;
-        } else if (sliver.geometry?.visible ?? false) {
-          final file = list.files[index];
-          if (!file.collapsed) wanted.add(file.uri);
-        }
-        sliver = viewport.childAfter(sliver);
-      }
+      final listState = state.diffs.reviewListKey.currentState;
+      if (listState == null) return;
+      final list = listState.widget;
+      final wanted = listState.visibleExpandedFileUris();
       final selected = state.diffs.selectedDiffUri;
       if (selected != null &&
           list.files.any((file) => file.uri == selected && !file.collapsed)) {
@@ -132,7 +114,9 @@ class InspectorReviewTab extends StatelessWidget {
     );
 
     var reviewTotalsPartial = false;
-    final reviewFiles = diffs.map((d) {
+    final cachedDiffs = List<ComputedDiff?>.filled(diffs.length, null);
+    final reviewFiles = List<ReviewDiffFile>.generate(diffs.length, (i) {
+      final d = diffs[i];
       final fsPath = fileUriToPath(d.uri);
       final relDir = state.relativeDirFor(d.uri, ctrl);
       final isImg =
@@ -169,6 +153,7 @@ class InspectorReviewTab extends StatelessWidget {
       }
       final collapsed = state.diffs.collapsedDiffUris.contains(d.uri);
       final cachedDiff = state.diffs.cachedDiffOrScheduleAsync(d, schedule: false);
+      cachedDiffs[i] = cachedDiff;
       if (cachedDiff == null) {
         reviewTotalsPartial = true;
       }
@@ -185,6 +170,18 @@ class InspectorReviewTab extends StatelessWidget {
           : evicted
           ? context.tr('Collapse and expand this file to reload its diff.')
           : null;
+      final isLarge =
+          d.originalContent.length + d.modifiedContent.length >=
+          asyncInspectorDiffThreshold;
+      final willLoadAsync =
+          !collapsed &&
+          cachedDiff == null &&
+          !failed &&
+          !oversized &&
+          !evicted &&
+          !state.diffs.wasEvicted(d.uri) &&
+          isLarge &&
+          !ctrl.isInTray;
       return ReviewDiffFile(
         uri: d.uri,
         filePath: fsPath,
@@ -206,11 +203,11 @@ class InspectorReviewTab extends StatelessWidget {
               addedCount: 0,
               removedCount: 0,
             ),
-        loading: !collapsed && state.diffs.isPending(d.uri),
+        loading: !collapsed && (state.diffs.isPending(d.uri) || willLoadAsync),
         collapsed: collapsed,
         accepted: state.diffs.acceptedDiffsByUri.containsKey(d.uri),
       );
-    }).toList();
+    }, growable: false);
 
     var reviewTotalAdded = 0;
     var reviewTotalRemoved = 0;
@@ -226,10 +223,7 @@ class InspectorReviewTab extends StatelessWidget {
         continue;
       }
       hasTextDiff = true;
-      final cachedDiff = state.diffs.cachedDiffOrScheduleAsync(
-        d,
-        schedule: false,
-      );
+      final cachedDiff = cachedDiffs[i];
       if (cachedDiff != null) {
         reviewTotalAdded += cachedDiff.addedCount;
         reviewTotalRemoved += cachedDiff.removedCount;
@@ -271,7 +265,9 @@ class InspectorReviewTab extends StatelessWidget {
         hasOversizedDiff ||
         (!allStatsReady && hasTextDiff && !usedStableFallback);
 
-    _scheduleVisibleDiffs();
+    if (state.diffs.needsVisibilityScheduling()) {
+      _scheduleVisibleDiffs();
+    }
     final layout = LayoutBuilder(
       builder: (context, constraints) {
         final canShowSidebar = constraints.maxWidth >= 520;
@@ -736,6 +732,7 @@ class InspectorReviewTab extends StatelessWidget {
         onToggleFileCollapse: (uri) => state.updatePanel(() {
           if (state.diffs.collapsedDiffUris.contains(uri)) {
             state.diffs.collapsedDiffUris.remove(uri);
+            state.diffs.allowRetry(uri);
           } else {
             state.diffs.collapsedDiffUris.add(uri);
           }
@@ -946,40 +943,42 @@ class InspectorReviewTab extends StatelessWidget {
   }) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    return Container(
-      width: closeAfterSelect ? null : 212,
-      padding: const EdgeInsets.fromLTRB(8, 6, 8, 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
-            child: Text(
-              context.tr('Agent Edits'),
-              style: textTheme.labelMedium?.copyWith(
-                color: scheme.onSurfaceVariant,
-                fontWeight: FontWeight.w600,
+    return RepaintBoundary(
+      child: Container(
+        width: closeAfterSelect ? null : 212,
+        padding: const EdgeInsets.fromLTRB(8, 6, 8, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
+              child: Text(
+                context.tr('Agent Edits'),
+                style: textTheme.labelMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
-          ),
-          Expanded(
-            child: ListView.builder(
-              itemCount: diffs.length,
-              itemBuilder: (context, i) {
-                final d = diffs[i];
-                final isSelected = d.uri == activeUri;
-                final relDir = state.relativeDirFor(d.uri, ctrl);
-                final selectedColor = scheme.onSecondaryContainer;
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 2),
-                  child: Material(
-                    color: isSelected
-                        ? scheme.secondaryContainer
-                        : Colors.transparent,
-                    borderRadius: ExpressiveShape.radius(
-                      ExpressiveShape.medium,
-                    ),
-                    clipBehavior: Clip.antiAlias,
+            Expanded(
+              child: ListView.builder(
+                itemCount: diffs.length,
+                itemBuilder: (context, i) {
+                  final d = diffs[i];
+                  final isSelected = d.uri == activeUri;
+                  final relDir = state.relativeDirFor(d.uri, ctrl);
+                  final selectedColor = scheme.onSecondaryContainer;
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 2),
+                    child: Material(
+                      color: isSelected
+                          ? scheme.secondaryContainer
+                          : Colors.transparent,
+                      animationDuration: Duration.zero,
+                      borderRadius: ExpressiveShape.radius(
+                        ExpressiveShape.medium,
+                      ),
+                      clipBehavior: Clip.hardEdge,
                     child: InkWell(
                       onTap: () {
                         state.updatePanel(() {
@@ -1074,8 +1073,9 @@ class InspectorReviewTab extends StatelessWidget {
                 );
               },
             ),
-          ),
-        ],
+            ),
+          ],
+        ),
       ),
     );
   }

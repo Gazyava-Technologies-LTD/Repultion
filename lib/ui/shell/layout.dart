@@ -68,9 +68,9 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     final ratio = layoutWidth > 0
         ? (widget.width / layoutWidth).clamp(0.0, 1.0)
         : 1.0;
-    // Gently fade the panel only in the final 35% of its slide so text stays
-    // crisp while moving and avoids a harsh clip pop at the edge.
-    final edgeOpacity = MediaQuery.disableAnimationsOf(context)
+    // Gently fade only while closing in the final 35% of the slide; skip
+    // Opacity (saveLayer) on open so heavy panels like Review slide in cleanly.
+    final edgeOpacity = (!closing || MediaQuery.disableAnimationsOf(context))
         ? 1.0
         : (ratio / 0.35).clamp(0.0, 1.0);
     Widget? panelContent = child == null

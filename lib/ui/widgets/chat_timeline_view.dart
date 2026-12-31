@@ -257,11 +257,17 @@ class ChatTimelineViewState extends State<ChatTimelineView> {
   final _prefixOffsets = _PrefixOffsetsNotifier(const [0]);
   final _mountedBoxes = <String, _ExtentBox>{};
   List<String> _cachedIds = const [];
+  List<String>? _lastBuiltIds;
+  double? _lastSeparatorExtent;
+  Map<Key, int> _cachedIndexByKey = const {};
   Map<String, int> _cachedIndexById = const {};
   List<double> _cachedExtents = const [];
   (Object?, int, int)? _measurementScope;
   Object _measurementGeneration = Object();
   bool _measurementScheduled = false;
+  int _buildToken = 0;
+  (int, int, int)? _cachedLayoutKey;
+  Widget? _cachedLayoutChild;
 
   /// Returns the scroll offset from the bottom (newest-first) edge for [id],
   /// including bottom padding, separators, and measured heights where known.
@@ -375,135 +381,155 @@ class ChatTimelineViewState extends State<ChatTimelineView> {
   }
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final contentWidth = math.min(
-        constraints.maxWidth - widget.padding.horizontal,
-        widget.maxContentWidth,
-      );
-      final scope = (
-        widget.scopeId,
-        (contentWidth / 8).floor(),
-        (MediaQuery.textScalerOf(context).scale(14) * 4).round(),
-      );
-      if (scope != _measurementScope) {
-        _measurementScope = scope;
-        _measurementGeneration = Object();
-        _heights.clear();
-        _pendingHeights.clear();
-      }
+  Widget build(BuildContext context) {
+    final buildToken = ++_buildToken;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final contentWidth = math.min(
+          constraints.maxWidth - widget.padding.horizontal,
+          widget.maxContentWidth,
+        );
+        final widthBucket = (contentWidth / 8).floor();
+        final textScaleBucket =
+            (MediaQuery.textScalerOf(context).scale(14) * 4).round();
+        final layoutKey = (buildToken, widthBucket, textScaleBucket);
+        if (_cachedLayoutKey == layoutKey && _cachedLayoutChild != null) {
+          return _cachedLayoutChild!;
+        }
+        final scope = (widget.scopeId, widthBucket, textScaleBucket);
+        final scopeChanged = scope != _measurementScope;
+        if (scopeChanged) {
+          _measurementScope = scope;
+          _measurementGeneration = Object();
+          _heights.clear();
+          _pendingHeights.clear();
+        }
 
-      final ids = widget.entryIds;
-      final indexByKey = <Key, int>{};
-      final indexById = <String, int>{};
-      final extents = List<double>.filled(ids.length, 0.0);
-      final prefixOffsets = List<double>.filled(ids.length + 1, 0.0);
-      for (var index = 0; index < ids.length; index++) {
-        final id = ids[index];
-        indexByKey[ValueKey('entry_$id')] = index;
-        indexById[id] = index;
-        final extent = _heights[id] ?? widget.estimateExtent(index);
-        extents[index] = extent;
-        final separator = index == ids.length - 1
-            ? 0.0
-            : widget.separatorExtent;
-        prefixOffsets[index + 1] = prefixOffsets[index] + extent + separator;
-      }
-      _cachedIds = List<String>.of(ids, growable: false);
-      _cachedIndexById = indexById;
-      _cachedExtents = extents;
-      _prefixOffsets.replaceQuietly(prefixOffsets);
+        final ids = widget.entryIds;
+        final Map<Key, int> indexByKey;
+        if (!scopeChanged &&
+            identical(ids, _lastBuiltIds) &&
+            widget.separatorExtent == _lastSeparatorExtent) {
+          indexByKey = _cachedIndexByKey;
+        } else {
+          final nextIndexByKey = <Key, int>{};
+          final indexById = <String, int>{};
+          final extents = List<double>.filled(ids.length, 0.0);
+          final prefixOffsets = List<double>.filled(ids.length + 1, 0.0);
+          for (var index = 0; index < ids.length; index++) {
+            final id = ids[index];
+            nextIndexByKey[ValueKey('entry_$id')] = index;
+            indexById[id] = index;
+            final extent = _heights[id] ?? widget.estimateExtent(index);
+            extents[index] = extent;
+            final separator = index == ids.length - 1
+                ? 0.0
+                : widget.separatorExtent;
+            prefixOffsets[index + 1] = prefixOffsets[index] + extent + separator;
+          }
+          _lastBuiltIds = ids;
+          _lastSeparatorExtent = widget.separatorExtent;
+          _cachedIds = List<String>.of(ids, growable: false);
+          _cachedIndexByKey = nextIndexByKey;
+          _cachedIndexById = indexById;
+          _cachedExtents = extents;
+          _prefixOffsets.replaceQuietly(prefixOffsets);
+          indexByKey = nextIndexByKey;
+        }
 
-      final controller = widget.scrollController;
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          NotificationListener<ScrollMetricsNotification>(
-            onNotification: (notification) {
-              if (notification.depth == 0) _metricsChanges.value++;
-              return false;
-            },
-            child: NotificationListener<ScrollStartNotification>(
+        final controller = widget.scrollController;
+        final built = Stack(
+          fit: StackFit.expand,
+          children: [
+            NotificationListener<ScrollMetricsNotification>(
               onNotification: (notification) {
-                if (notification.depth == 0 &&
-                    notification.dragDetails != null) {
-                  widget.onUserScrollGesture?.call();
-                }
+                if (notification.depth == 0) _metricsChanges.value++;
                 return false;
               },
-              child: Listener(
-                onPointerSignal: (event) {
-                  final keys = HardwareKeyboard.instance.logicalKeysPressed;
-                  final isCtrl =
-                      keys.contains(LogicalKeyboardKey.controlLeft) ||
-                      keys.contains(LogicalKeyboardKey.controlRight);
-                  if (event is PointerScrollEvent &&
-                      event.scrollDelta.dy != 0 &&
-                      !isCtrl) {
+              child: NotificationListener<ScrollStartNotification>(
+                onNotification: (notification) {
+                  if (notification.depth == 0 &&
+                      notification.dragDetails != null) {
                     widget.onUserScrollGesture?.call();
                   }
+                  return false;
                 },
-                child: ScrollConfiguration(
-                  behavior: ScrollConfiguration.of(context)
-                      .copyWith(scrollbars: false),
-                  child: CustomScrollView(
-                    key: ValueKey((widget.scopeId, controller)),
-                    controller: controller,
-                    primary: false,
-                    reverse: true,
-                    scrollCacheExtent: const ScrollCacheExtent.pixels(600),
-                    slivers: [
-                      SliverPadding(
-                        padding: widget.padding,
-                        sliver: SliverList.builder(
-                          itemCount: ids.length,
-                          findChildIndexCallback: (key) => indexByKey[key],
-                          itemBuilder: (context, index) {
-                            final id = ids[index];
-                            return Padding(
-                              key: ValueKey('entry_$id'),
-                              padding: EdgeInsets.only(
-                                top: index == ids.length - 1
-                                    ? 0
-                                    : widget.separatorExtent,
-                              ),
-                              child: _MeasureExtent(
-                                id: id,
-                                generation: _measurementGeneration,
-                                onExtent: _reportExtent,
-                                onAttach: _attachBox,
-                                onDetach: _detachBox,
-                                child: widget.itemBuilder(context, index),
-                              ),
-                            );
-                          },
+                child: Listener(
+                  onPointerSignal: (event) {
+                    final keys = HardwareKeyboard.instance.logicalKeysPressed;
+                    final isCtrl =
+                        keys.contains(LogicalKeyboardKey.controlLeft) ||
+                        keys.contains(LogicalKeyboardKey.controlRight);
+                    if (event is PointerScrollEvent &&
+                        event.scrollDelta.dy != 0 &&
+                        !isCtrl) {
+                      widget.onUserScrollGesture?.call();
+                    }
+                  },
+                  child: ScrollConfiguration(
+                    behavior: ScrollConfiguration.of(context)
+                        .copyWith(scrollbars: false),
+                    child: CustomScrollView(
+                      key: ValueKey((widget.scopeId, controller)),
+                      controller: controller,
+                      primary: false,
+                      reverse: true,
+                      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
+                      slivers: [
+                        SliverPadding(
+                          padding: widget.padding,
+                          sliver: SliverList.builder(
+                            itemCount: ids.length,
+                            findChildIndexCallback: (key) => indexByKey[key],
+                            itemBuilder: (context, index) {
+                              final id = ids[index];
+                              return Padding(
+                                key: ValueKey('entry_$id'),
+                                padding: EdgeInsets.only(
+                                  top: index == ids.length - 1
+                                      ? 0
+                                      : widget.separatorExtent,
+                                ),
+                                child: _MeasureExtent(
+                                  id: id,
+                                  generation: _measurementGeneration,
+                                  onExtent: _reportExtent,
+                                  onAttach: _attachBox,
+                                  onDetach: _detachBox,
+                                  child: widget.itemBuilder(context, index),
+                                ),
+                              );
+                            },
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-          Positioned(
-            top: 0,
-            bottom: 0,
-            right: 0,
-            width: 14,
-            child: _TimelineScrollbar(
-              scopeId: widget.scopeId,
-              controller: controller,
-              metricsChanges: _metricsChanges,
-              prefixOffsets: _prefixOffsets,
-              verticalPadding: widget.padding.vertical,
-              onUserScrollGesture: widget.onUserScrollGesture,
-              onDragEnd: _scheduleMeasurements,
+            Positioned(
+              top: 0,
+              bottom: 0,
+              right: 0,
+              width: 14,
+              child: _TimelineScrollbar(
+                scopeId: widget.scopeId,
+                controller: controller,
+                metricsChanges: _metricsChanges,
+                prefixOffsets: _prefixOffsets,
+                verticalPadding: widget.padding.vertical,
+                onUserScrollGesture: widget.onUserScrollGesture,
+                onDragEnd: _scheduleMeasurements,
+              ),
             ),
-          ),
-        ],
-      );
-    },
-  );
+          ],
+        );
+        _cachedLayoutKey = layoutKey;
+        return _cachedLayoutChild = built;
+      },
+    );
+  }
 }
 
 /// Geometry in the scrollbar rail's local coordinate space.
