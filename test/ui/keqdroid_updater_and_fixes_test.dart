@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:agy_client/core/app_updater.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/l10n/strings.dart';
+import 'package:agy_client/ui/pages/chat_page.dart'
+    show buildAmbientDitherPixels;
 import 'package:agy_client/ui/pages/extensions/automations.dart';
 import 'package:agy_client/ui/pages/settings/general.dart';
 import 'package:agy_client/ui/pages/settings/memrova.dart';
@@ -346,4 +348,25 @@ void main() {
       expect(find.text('New version available'), findsOneWidget);
     },
   );
+
+  test('buildAmbientDitherPixels produces valid premultiplied RGBA8888 bounded to 1/255', () {
+    for (final isDark in [true, false]) {
+      final px = buildAmbientDitherPixels(isDark: isDark, dim: 32);
+      expect(px.length, 32 * 32 * 4);
+      var nonZero = 0;
+      for (var i = 0; i < px.length; i += 4) {
+        final r = px[i];
+        final g = px[i + 1];
+        final b = px[i + 2];
+        final a = px[i + 3];
+        expect(a, lessThanOrEqualTo(1));
+        expect(r, lessThanOrEqualTo(a));
+        expect(g, lessThanOrEqualTo(a));
+        expect(b, lessThanOrEqualTo(a));
+        if (a > 0) nonZero++;
+      }
+      expect(nonZero, greaterThan(0));
+      expect(nonZero, lessThan(32 * 32));
+    }
+  });
 }

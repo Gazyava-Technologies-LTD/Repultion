@@ -1598,52 +1598,72 @@ class _ChatPageState extends State<_ChatPageContent> {
   }
 }
 
-/// Lazily creates a cached 128×128 Interleaved Gradient Noise tile used to
-/// eliminate 8-bit gradient banding on desktop displays.
-class _AmbientDitherCache {
-  static ui.Image? _tile;
-  static Future<ui.Image>? _pending;
-
-  static ui.Image? get current => _tile;
-
-  static Future<ui.Image?> ensureLoaded() async {
-    if (_tile != null) return _tile;
-    if (Platform.environment.containsKey('FLUTTER_TEST')) return null;
-    final inFlight = _pending;
-    if (inFlight != null) return inFlight;
-
-    const dim = 128;
-    final pixels = Uint8List(dim * dim * 4);
-    for (var y = 0; y < dim; y++) {
-      for (var x = 0; x < dim; x++) {
-        // Interleaved Gradient Noise (Jimenez 2014) in [0, 1).
-        final inner = (0.06711056 * x + 0.00583715 * y) % 1.0;
-        final ign = (52.9829189 * inner) % 1.0;
-        final signed = (ign - 0.5) * 2.0; // [-1, 1)
+/// Builds a premultiplied-alpha RGBA8888 128×128 Interleaved Gradient Noise
+/// tile whose per-pixel delta is strictly bounded to 1/255 (`R,G,B <= A <= 1`).
+@visibleForTesting
+Uint8List buildAmbientDitherPixels({required bool isDark, int dim = 128}) {
+  final pixels = Uint8List(dim * dim * 4);
+  for (var y = 0; y < dim; y++) {
+    for (var x = 0; x < dim; x++) {
+      // Interleaved Gradient Noise (Jimenez 2014) in [0, 1).
+      final inner = (0.06711056 * x + 0.00583715 * y) % 1.0;
+      final ign = (52.9829189 * inner) % 1.0;
+      if (ign > 0.5) {
         final offset = (y * dim + x) * 4;
-        if (signed >= 0) {
-          pixels[offset] = 255;
-          pixels[offset + 1] = 255;
-          pixels[offset + 2] = 255;
-          pixels[offset + 3] = (signed * 3.0).round().clamp(0, 3);
+        if (isDark) {
+          // Premultiplied +1/255 lift on dark surfaces (R=G=B=A=1).
+          pixels[offset] = 1;
+          pixels[offset + 1] = 1;
+          pixels[offset + 2] = 1;
+          pixels[offset + 3] = 1;
         } else {
-          pixels[offset] = 0;
-          pixels[offset + 1] = 0;
-          pixels[offset + 2] = 0;
-          pixels[offset + 3] = (-signed * 3.0).round().clamp(0, 3);
+          // Premultiplied -1/255 shade on light surfaces (R=G=B=0, A=1).
+          pixels[offset + 3] = 1;
         }
       }
     }
+  }
+  return pixels;
+}
 
+/// Lazily creates cached 128×128 premultiplied dither tiles (one per brightness)
+/// used to eliminate 8-bit gradient banding on desktop displays.
+class _AmbientDitherCache {
+  static ui.Image? _darkTile;
+  static ui.Image? _lightTile;
+  static Future<ui.Image>? _pendingDark;
+  static Future<ui.Image>? _pendingLight;
+
+  static ui.Image? current(Brightness brightness) =>
+      brightness == Brightness.dark ? _darkTile : _lightTile;
+
+  static Future<ui.Image?> ensureLoaded(Brightness brightness) async {
+    final isDark = brightness == Brightness.dark;
+    final cached = current(brightness);
+    if (cached != null) return cached;
+    if (Platform.environment.containsKey('FLUTTER_TEST')) return null;
+    final inFlight = isDark ? _pendingDark : _pendingLight;
+    if (inFlight != null) return inFlight;
+
+    const dim = 128;
+    final pixels = buildAmbientDitherPixels(isDark: isDark, dim: dim);
     final completer = Completer<ui.Image>();
-    _pending = completer.future;
+    if (isDark) {
+      _pendingDark = completer.future;
+    } else {
+      _pendingLight = completer.future;
+    }
     ui.decodeImageFromPixels(
       pixels,
       dim,
       dim,
       ui.PixelFormat.rgba8888,
       (image) {
-        _tile = image;
+        if (isDark) {
+          _darkTile = image;
+        } else {
+          _lightTile = image;
+        }
         if (!completer.isCompleted) completer.complete(image);
       },
     );
@@ -1676,11 +1696,28 @@ class _ChatAmbientBackdropState extends State<_ChatAmbientBackdrop> {
   @override
   void initState() {
     super.initState();
-    _ditherTile = _AmbientDitherCache.current;
-    if (_ditherTile == null) {
+    _syncDitherTile();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ChatAmbientBackdrop oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.brightness != widget.brightness) {
+      _syncDitherTile();
+    }
+  }
+
+  void _syncDitherTile() {
+    final brightness = widget.brightness;
+    final cached = _AmbientDitherCache.current(brightness);
+    _ditherTile = cached;
+    if (cached == null) {
       unawaited(
-        _AmbientDitherCache.ensureLoaded().then((img) {
-          if (mounted && img != null && _ditherTile == null) {
+        _AmbientDitherCache.ensureLoaded(brightness).then((img) {
+          if (mounted &&
+              img != null &&
+              widget.brightness == brightness &&
+              _ditherTile != img) {
             setState(() => _ditherTile = img);
           }
         }),
