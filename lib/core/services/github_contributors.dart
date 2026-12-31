@@ -75,6 +75,15 @@ const RepultionContributor kRepultionOrganization = RepultionContributor(
   displayName: 'Gazyava Technologies LTD.',
 );
 
+/// Special thanks acknowledgements pinned by permanent numeric GitHub IDs.
+const List<RepultionContributor> kRepultionSpecialThanks = [
+  RepultionContributor(
+    id: 219522771,
+    login: 'Lemonochka',
+    displayName: 'Alice',
+  ),
+];
+
 const String kRepultionRepoUrl =
     'https://github.com/Gazyava-Technologies-LTD/Repultion';
 
@@ -105,11 +114,18 @@ class GitHubContributorsService {
   DateTime? _cachedOrgAt;
   Future<RepultionContributor>? _inflightOrg;
 
+  List<RepultionContributor>? _cachedSpecialThanks;
+  DateTime? _cachedSpecialThanksAt;
+  Future<List<RepultionContributor>>? _inflightSpecialThanks;
+
   List<RepultionContributor> get currentSnapshot =>
       List.unmodifiable(_cached ?? kRepultionCoreContributors);
 
   RepultionContributor get currentOrganizationSnapshot =>
       _cachedOrg ?? kRepultionOrganization;
+
+  List<RepultionContributor> get currentSpecialThanksSnapshot =>
+      List.unmodifiable(_cachedSpecialThanks ?? kRepultionSpecialThanks);
 
   @visibleForTesting
   void clearCache() {
@@ -119,6 +135,57 @@ class GitHubContributorsService {
     _cachedOrg = null;
     _cachedOrgAt = null;
     _inflightOrg = null;
+    _cachedSpecialThanks = null;
+    _cachedSpecialThanksAt = null;
+    _inflightSpecialThanks = null;
+  }
+
+  Future<List<RepultionContributor>> fetchSpecialThanks({
+    bool forceRefresh = false,
+  }) {
+    final now = _now();
+    if (!forceRefresh &&
+        _cachedSpecialThanks != null &&
+        _cachedSpecialThanksAt != null &&
+        now.difference(_cachedSpecialThanksAt!) < cacheTtl) {
+      return Future.value(List.unmodifiable(_cachedSpecialThanks!));
+    }
+    if (!forceRefresh && _inflightSpecialThanks != null) {
+      return _inflightSpecialThanks!;
+    }
+    final future = _refreshSpecialThanks();
+    _inflightSpecialThanks = future;
+    return future.whenComplete(() {
+      if (identical(_inflightSpecialThanks, future)) {
+        _inflightSpecialThanks = null;
+      }
+    });
+  }
+
+  Future<List<RepultionContributor>> _refreshSpecialThanks() async {
+    final baseline = _cachedSpecialThanks ?? kRepultionSpecialThanks;
+    final client = _httpClientFactory();
+    client.connectionTimeout = requestTimeout;
+    var anySucceeded = false;
+    try {
+      final results = await Future.wait<RepultionContributor>([
+        for (final seed in baseline)
+          _fetchOne(client, seed).then((updated) {
+            if (updated != null) {
+              anySucceeded = true;
+              return updated;
+            }
+            return seed;
+          }),
+      ]);
+      if (anySucceeded) {
+        _cachedSpecialThanks = results;
+        _cachedSpecialThanksAt = _now();
+      }
+      return List.unmodifiable(results);
+    } finally {
+      client.close(force: true);
+    }
   }
 
   Future<RepultionContributor> fetchOrganization({

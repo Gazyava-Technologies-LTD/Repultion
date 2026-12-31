@@ -16,5 +16,6 @@ export 'models/server.dart';
 export 'models/settings.dart';
 export 'models/terminal.dart';
 export 'models/usage.dart' hide parseInt64;
+export 'models/verification.dart';
 export 'models/voice.dart';
 export 'models/workspace.dart';

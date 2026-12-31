@@ -1,6 +1,83 @@
 import 'chat.dart';
 import 'parsing.dart';
 
+/// Represents a `/goal` entry exposed by `StreamAgentStateUpdates`
+/// (`accumulatedSectionsUpdate` with `key == "active_goal"` or `"all_goals"`)
+/// or recovered from conversation `/goal` turns.
+class ActiveGoalItem {
+  const ActiveGoalItem({
+    required this.id,
+    required this.title,
+    required this.isActive,
+    this.stepIndex = -1,
+  });
+
+  final String id;
+  final String title;
+  final bool isActive;
+  final int stepIndex;
+
+  factory ActiveGoalItem.fromAccumulatedItem(
+    Map<String, dynamic> raw, {
+    bool forceActive = false,
+  }) {
+    final renderInfo = raw['renderInfo'] is Map<String, dynamic>
+        ? raw['renderInfo'] as Map<String, dynamic>
+        : (raw['render_info'] is Map<String, dynamic>
+              ? raw['render_info'] as Map<String, dynamic>
+              : const <String, dynamic>{});
+    final id = (raw['id'] ?? raw['goalId'] ?? raw['goal_id'] ?? '')
+        .toString()
+        .trim();
+    final label = (renderInfo['label'] ??
+            raw['label'] ??
+            raw['title'] ??
+            raw['prompt'] ??
+            '')
+        .toString()
+        .trim();
+    final icon = (renderInfo['icon'] ?? '').toString().toLowerCase();
+    final status = (raw['status'] ??
+            raw['state'] ??
+            renderInfo['status'] ??
+            '')
+        .toString()
+        .toUpperCase();
+    final isActive =
+        forceActive ||
+        icon == 'progress_activity' ||
+        icon.contains('spinner') ||
+        icon.contains('loading') ||
+        status == 'ACTIVE' ||
+        status == 'GOAL_STATE_ACTIVE' ||
+        status == '1' ||
+        status.contains('RUNNING');
+    final stepIndex =
+        ((raw['stepIndex'] ?? raw['step_index']) as num?)?.toInt() ?? -1;
+    final effectiveTitle = label.isNotEmpty ? label : (id.isNotEmpty ? id : 'Goal');
+    final effectiveId = id.isNotEmpty
+        ? id
+        : (stepIndex >= 0 ? 'goal-$stepIndex' : effectiveTitle);
+    return ActiveGoalItem(
+      id: effectiveId,
+      title: effectiveTitle,
+      isActive: isActive,
+      stepIndex: stepIndex,
+    );
+  }
+
+  ActiveGoalItem copyWith({
+    String? title,
+    bool? isActive,
+    int? stepIndex,
+  }) => ActiveGoalItem(
+    id: id,
+    title: title ?? this.title,
+    isActive: isActive ?? this.isActive,
+    stepIndex: stepIndex ?? this.stepIndex,
+  );
+}
+
 /// Represents a background task (terminal command, timer, sub-task) exposed by
 /// `StreamAgentStateUpdates` (`backgroundTasksUpdate` /
 /// `accumulatedSectionsUpdate[key="background_tasks"]`) or recovered from

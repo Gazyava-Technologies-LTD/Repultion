@@ -21,6 +21,7 @@ import '../../widgets/image_lightbox.dart';
 import '../../widgets/model_picker_popover.dart';
 import '../../widgets/permission_picker_popover.dart';
 import '../../widgets/ssh_host_dialog.dart';
+import '../../widgets/verification_required_card.dart';
 import 'attachments.dart';
 import 'candidates.dart';
 import 'composer.dart';
@@ -1388,16 +1389,21 @@ class ChatComposerState extends State<ChatComposer> {
             ),
           ),
         McpSignInPrompts(controller: ctrl),
+        _buildComposerVerificationPrompt(context, ctrl),
         for (final message in ctrl.queuedMessages)
           buildQueuedMessage(context, ctrl, message),
-        if (ctrl.activeIsRunning &&
-            (ctrl.activeGenerating ||
-                ctrl.activeHasExecutionStatus ||
-                ctrl.activeIsCanceling ||
-                ctrl.activeIsCompacting ||
-                ctrl.activeHasRunningSubagents ||
-                (ctrl.activeBackgroundTaskCount > 0 &&
-                    !widget.hasInlineRunningTaskLink)))
+        if ((ctrl.activeIsRunning &&
+                (ctrl.activeGenerating ||
+                    ctrl.activeHasExecutionStatus ||
+                    ctrl.activeIsCanceling ||
+                    ctrl.activeIsCompacting ||
+                    ctrl.activeHasRunningSubagents ||
+                    ((ctrl.activeBackgroundTaskCount > 0 ||
+                            ctrl.activeGoalCount > 0) &&
+                        !widget.hasInlineRunningTaskLink))) ||
+            (!ctrl.activeIsRunning &&
+                ctrl.activeGoalCount > 0 &&
+                !widget.hasInlineRunningTaskLink))
           _buildComposerStatusStrip(context, ctrl),
         ComposerVoiceModeBar(controller: ctrl),
         ComposerVoiceStrip(
@@ -1440,26 +1446,94 @@ class ChatComposerState extends State<ChatComposer> {
     );
   }
 
+  String? _dismissedVerificationKey;
+
+  Widget _buildComposerVerificationPrompt(
+    BuildContext context,
+    AgyController ctrl,
+  ) {
+    // Check both RPC send/start errors (`lastError`, matching Antigravity `Led`/`JYd`)
+    // and the latest error step in the active conversation.
+    String? sourceKey;
+    AccountVerificationInfo? info;
+    final lastError = ctrl.lastError;
+    if (lastError != null && lastError.isNotEmpty) {
+      final parsed = parseAccountVerificationRequired(fallbackText: lastError);
+      if (parsed != null) {
+        info = parsed;
+        sourceKey = 'err:${ctrl.activeCascadeId ?? ''}:$lastError';
+      }
+    }
+    if (info == null) {
+      final steps = ctrl.activeSteps;
+      for (var i = steps.length - 1; i >= 0; i--) {
+        final s = steps[i];
+        if (s.kind == ChatStepKind.userInput) break;
+        if (s.kind == ChatStepKind.error) {
+          final parsed =
+              s.verificationRequired ??
+              parseAccountVerificationRequired(
+                rawMap: s.raw,
+                fallbackText: '${s.text}\n${s.codeOrOutput}',
+              );
+          if (parsed != null) {
+            info = parsed;
+            sourceKey =
+                'step:${ctrl.activeCascadeId ?? ''}:${s.index}:${parsed.validationUrl}';
+          }
+          break;
+        }
+      }
+    }
+    if (info == null || sourceKey == _dismissedVerificationKey) {
+      return const SizedBox.shrink();
+    }
+    final dismissKey = sourceKey;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: VerificationRequiredCard(
+        key: const ValueKey('composer_verification_required_card'),
+        info: info,
+        onDismiss: () {
+          setState(() => _dismissedVerificationKey = dismissKey);
+          if (lastError != null &&
+              parseAccountVerificationRequired(fallbackText: lastError) !=
+                  null) {
+            ctrl.clearError();
+          }
+        },
+      ),
+    );
+  }
+
   Widget _buildComposerStatusStrip(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
-    final onlyBgTasks =
+    final bgTasks = ctrl.activeBackgroundTaskCount;
+    final activeGoals = ctrl.activeGoalCount;
+    final onlyBgOrGoal =
         !ctrl.activeGenerating &&
         !ctrl.activeHasExecutionStatus &&
         !ctrl.activeIsCanceling &&
         !ctrl.activeIsCompacting &&
-        ctrl.activeBackgroundTaskCount > 0;
-    final fallbackText =
-        (!ctrl.activeGenerating && ctrl.activeBackgroundTaskCount > 0)
-        ? context.tr(
-            ctrl.activeBackgroundTaskCount == 1
-                ? '{0} task running'
-                : '{0} tasks running',
-            [ctrl.activeBackgroundTaskCount],
-          )
+        (bgTasks > 0 || activeGoals > 0);
+    final bgAndGoalParts = <String>[
+      if (bgTasks > 0)
+        context.tr(
+          bgTasks == 1 ? '{0} task running' : '{0} tasks running',
+          [bgTasks],
+        ),
+      if (activeGoals > 0)
+        context.tr(
+          activeGoals == 1 ? '{0} active goal' : '{0} active goals',
+          [activeGoals],
+        ),
+    ];
+    final fallbackText = (!ctrl.activeGenerating && bgAndGoalParts.isNotEmpty)
+        ? bgAndGoalParts.join(', ')
         : (!ctrl.activeGenerating && ctrl.activeHasRunningSubagents)
         ? context.tr('Subagent running…')
         : context.tr('Working…');
-    final runningModel = onlyBgTasks
+    final runningModel = onlyBgOrGoal
         ? null
         : ctrl.activeRunningModelLabel?.trim();
     final showRunningModel = runningModel != null && runningModel.isNotEmpty;
@@ -1470,10 +1544,17 @@ class ChatComposerState extends State<ChatComposer> {
         crossAxisAlignment: CrossAxisAlignment.center,
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (onlyBgTasks)
+          if (onlyBgOrGoal && bgTasks > 0)
             AgyFourDotSpinner(
               key: const ValueKey('composer_bg_task_spinner'),
               size: 18,
+              color: scheme.primary,
+            )
+          else if (onlyBgOrGoal)
+            Icon(
+              Symbols.flag_rounded,
+              key: const ValueKey('composer_active_goal_icon'),
+              size: 17,
               color: scheme.primary,
             )
           else
@@ -1513,7 +1594,7 @@ class ChatComposerState extends State<ChatComposer> {
       ),
     );
 
-    if (onlyBgTasks && widget.onOpenBackgroundTask != null) {
+    if (onlyBgOrGoal && bgTasks > 0 && widget.onOpenBackgroundTask != null) {
       return Align(
         alignment: Alignment.centerLeft,
         child: InkWell(

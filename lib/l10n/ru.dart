@@ -2181,5 +2181,15 @@ const russian = <String, String>{
       'Десктопный клиент Repultion для Antigravity.',
   'This project wouldn\'t be possible without these people':
       'Этот проект не был бы возможен без этих людей',
+  'Special thanks': 'Особая благодарность',
   'Organization': 'Организация',
+
+  // Active goals & account verification
+  '{0} active goal': '{0} активная цель',
+  '{0} active goals': '{0} активных целей',
+  'Verification required': 'Требуется проверка',
+  'Complete verification': 'Пройти проверку',
+  'Please verify your account to continue using Antigravity.':
+      'Чтобы продолжить работу в Antigravity, пройдите проверку аккаунта.',
+  'Learn more': 'Подробнее',
 };

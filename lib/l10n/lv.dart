@@ -1872,5 +1872,15 @@ const latvian = <String, String>{
       'Repultion darbvirsmas klients Antigravity.',
   'This project wouldn\'t be possible without these people':
       'Šis projekts nebūtu iespējams bez šiem cilvēkiem',
+  'Special thanks': 'Īpaša pateicība',
   'Organization': 'Organizācija',
+
+  // Active goals & account verification
+  '{0} active goal': '{0} aktīvs mērķis',
+  '{0} active goals': '{0} aktīvi mērķi',
+  'Verification required': 'Nepieciešama verifikācija',
+  'Complete verification': 'Pabeigt verifikāciju',
+  'Please verify your account to continue using Antigravity.':
+      'Lūdzu, verificējiet savu kontu, lai turpinātu lietot Antigravity.',
+  'Learn more': 'Uzzināt vairāk',
 };

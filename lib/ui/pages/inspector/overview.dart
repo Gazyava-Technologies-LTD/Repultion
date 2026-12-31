@@ -351,29 +351,16 @@ class InspectorOverviewTab extends StatelessWidget {
                 BackgroundTaskItem.fromStep(s),
           ];
 
-    // Collect /goal turns in this conversation.
-    final goals = <({int stepIndex, String title, bool active})>[];
-    for (var i = 0; i < steps.length; i++) {
-      final s = steps[i];
-      if (s.kind == ChatStepKind.userInput) {
-        final raw = s.text.trim();
-        if (RegExp(r'(?:^|\s)/goal(?:\s|$)', caseSensitive: false).hasMatch(raw)) {
-          final body = raw
-              .replaceFirst(RegExp(r'^.*?/goal\s*', caseSensitive: false), '')
-              .replaceAll(RegExp(r'\s+'), ' ')
-              .trim();
-          final hasLaterUser = steps
-              .skip(i + 1)
-              .any((later) => later.kind == ChatStepKind.userInput);
-          final isActiveGoal = !hasLaterUser && ctrl.activeIsRunning;
-          goals.add((
-            stepIndex: s.index,
-            title: body.isNotEmpty ? body : context.tr('Goal'),
-            active: isActiveGoal,
-          ));
-        }
-      }
-    }
+    // Collect /goal entries from live accumulatedSections (`active_goal` /
+    // `all_goals`) merged with conversation `/goal` turn fallback.
+    final goals = [
+      for (final g in ctrl.activeGoals)
+        (
+          stepIndex: g.stepIndex,
+          title: g.title.isNotEmpty ? g.title : context.tr('Goal'),
+          active: g.isActive,
+        ),
+    ];
 
     // Collect GitHub Pull Requests referenced in steps / tool outputs.
     final pullRequests = _extractPullRequests(steps);

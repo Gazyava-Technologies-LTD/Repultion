@@ -412,6 +412,9 @@ class ConversationState {
   List<BackgroundTaskItem?> activeBackgroundTaskSlots = const [];
   bool activeHasLiveBackgroundTasksUpdate = false;
   List<BackgroundTaskItem?> activeAccumulatedBackgroundTaskSlots = const [];
+  List<ActiveGoalItem?> activeGoalSlots = const [];
+  List<ActiveGoalItem?> allGoalSlots = const [];
+  bool activeHasLiveGoalsUpdate = false;
 
   List<BackgroundTaskItem> get activeBackgroundTasksRaw => [
     for (final item in activeBackgroundTaskSlots) ?item,
@@ -1508,7 +1511,94 @@ class ConversationState {
     activeBackgroundTaskSlots = const [];
     activeHasLiveBackgroundTasksUpdate = false;
     activeAccumulatedBackgroundTaskSlots = const [];
+    activeGoalSlots = const [];
+    allGoalSlots = const [];
+    activeHasLiveGoalsUpdate = false;
   }
+
+  static final RegExp _kGoalSlashRe = RegExp(
+    r'(?:^|\s)/goal(?:\s|$)',
+    caseSensitive: false,
+  );
+  static final RegExp _kGoalPrefixRe = RegExp(
+    r'^.*?/goal\s*',
+    caseSensitive: false,
+  );
+  static final RegExp _kGoalWhitespaceRe = RegExp(r'\s+');
+
+  /// Active and completed `/goal` entries for the active conversation, using
+  /// live `accumulatedSections` (`active_goal` / `all_goals`) when available
+  /// and falling back to scanning conversation `/goal` turns otherwise.
+  List<ActiveGoalItem> get activeGoals {
+    if (activeHasLiveGoalsUpdate) {
+      final byId = <String, ActiveGoalItem>{};
+      for (final g in activeGoalSlots) {
+        if (g == null) continue;
+        byId[g.id] = g.copyWith(isActive: true);
+      }
+      for (final g in allGoalSlots) {
+        if (g == null) continue;
+        final existing = byId[g.id];
+        if (existing == null) {
+          byId[g.id] = g;
+        } else {
+          byId[g.id] = existing.copyWith(
+            title: existing.title.trim().isNotEmpty ? existing.title : g.title,
+            isActive: existing.isActive || g.isActive,
+            stepIndex: existing.stepIndex >= 0 ? existing.stepIndex : g.stepIndex,
+          );
+        }
+      }
+      final merged = byId.values.toList();
+      merged.sort((a, b) {
+        if (a.isActive != b.isActive) return a.isActive ? -1 : 1;
+        return b.stepIndex.compareTo(a.stepIndex);
+      });
+      return List.unmodifiable(merged);
+    }
+
+    final steps = activeSteps;
+    final goals = <ActiveGoalItem>[];
+    for (var i = 0; i < steps.length; i++) {
+      final s = steps[i];
+      if (s.kind != ChatStepKind.userInput) continue;
+      final raw = s.text.trim();
+      if (!_kGoalSlashRe.hasMatch(raw)) continue;
+      final body = raw
+          .replaceFirst(_kGoalPrefixRe, '')
+          .replaceAll(_kGoalWhitespaceRe, ' ')
+          .trim();
+      var concluded = false;
+      for (var j = i + 1; j < steps.length; j++) {
+        final later = steps[j];
+        if (later.kind == ChatStepKind.userInput &&
+            _kGoalSlashRe.hasMatch(later.text.trim())) {
+          concluded = true;
+          break;
+        }
+        if (later.kind == ChatStepKind.plannerResponse) {
+          final txt = later.text;
+          if (txt.contains('<!-- GOAL_COMPLETE -->') ||
+              txt.contains('<!-- GOAL_CANCELLED -->')) {
+            concluded = true;
+            break;
+          }
+        }
+      }
+      goals.add(
+        ActiveGoalItem(
+          id: 'goal-${s.index}',
+          title: body.isNotEmpty ? body : 'Goal',
+          isActive: !concluded,
+          stepIndex: s.index,
+        ),
+      );
+    }
+    return List.unmodifiable(goals);
+  }
+
+  /// Number of currently active `/goal` runs in the active conversation.
+  int get activeGoalCount => activeGoals.where((g) => g.isActive).length;
 
   int get activeBackgroundTaskCount {
     if (activeHasLiveBackgroundTasksUpdate) {

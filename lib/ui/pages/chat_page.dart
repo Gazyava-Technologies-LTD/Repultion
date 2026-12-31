@@ -406,7 +406,7 @@ class _ChatPageState extends State<_ChatPageContent> {
         final contentWidth = ctrl.settings.conversationMaxWidth;
         final hasInlineRunningTaskLink =
             !ctrl.activeGenerating &&
-            ctrl.activeBackgroundTaskCount > 0 &&
+            (ctrl.activeBackgroundTaskCount > 0 || ctrl.activeGoalCount > 0) &&
             ctrl.activeVisibleSteps.any(
               (s) => s.kind == ChatStepKind.plannerResponse,
             );
@@ -938,9 +938,10 @@ class _ChatPageState extends State<_ChatPageContent> {
       }
     }
     final bgRunningCount = ctrl.activeBackgroundTaskCount;
+    final activeGoalCount = ctrl.activeGoalCount;
     final showInlineRunningTaskLink =
         !ctrl.activeGenerating &&
-        bgRunningCount > 0 &&
+        (bgRunningCount > 0 || activeGoalCount > 0) &&
         latestFinalResponseEntryIndex != null;
     return Stack(
       children: [
@@ -1016,6 +1017,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                                   showInlineRunningTaskLink &&
                                   entryIndex == latestFinalResponseEntryIndex,
                               runningTaskCount: bgRunningCount,
+                              activeGoalCount: activeGoalCount,
                             ),
                             onOpenFile: openFile,
                             onOpenCustomization: _page.onOpenCustomization,
@@ -1291,20 +1293,24 @@ class _ChatPageState extends State<_ChatPageContent> {
     required TurnChanges? turnChanges,
     required bool showRunningTasks,
     required int runningTaskCount,
+    int activeGoalCount = 0,
   }) {
     final hasFiles = turnChanges != null && turnChanges.files > 0;
-    if (!hasFiles && !showRunningTasks) return null;
+    final hasLiveStatus =
+        showRunningTasks && (runningTaskCount > 0 || activeGoalCount > 0);
+    if (!hasFiles && !hasLiveStatus) return null;
     final filesCard = hasFiles
         ? _buildTurnFilesChangedCard(
             stepIndex: stepIndex,
             turnChanges: turnChanges,
           )
         : null;
-    final runningLink = showRunningTasks
+    final runningLink = hasLiveStatus
         ? _buildInlineRunningTaskLink(
             context,
             ctrl,
             runningTaskCount: runningTaskCount,
+            activeGoalCount: activeGoalCount,
           )
         : null;
     if (filesCard != null && runningLink != null) {
@@ -1321,18 +1327,179 @@ class _ChatPageState extends State<_ChatPageContent> {
     return filesCard ?? runningLink;
   }
 
+  String _formatRunningTasksLabel(BuildContext context, int count) => context.tr(
+    count == 1 ? '{0} task running' : '{0} tasks running',
+    [count],
+  );
+
+  String _formatActiveGoalsLabel(BuildContext context, int count) => context.tr(
+    count == 1 ? '{0} active goal' : '{0} active goals',
+    [count],
+  );
+
   Widget _buildInlineRunningTaskLink(
     BuildContext context,
     AgyController ctrl, {
     required int runningTaskCount,
+    int activeGoalCount = 0,
   }) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final label = context.tr(
-      runningTaskCount == 1 ? '{0} task running' : '{0} tasks running',
-      [runningTaskCount],
-    );
-    final firstTask = ctrl.activeRunningBackgroundTasks.firstOrNull;
+    final hasTasks = runningTaskCount > 0;
+    final hasGoals = activeGoalCount > 0;
+    final firstTask = hasTasks
+        ? ctrl.activeRunningBackgroundTasks.firstOrNull
+        : null;
+
+    void openTasks() {
+      final taskId = firstTask?.id;
+      final openTask = _page.onOpenBackgroundTask;
+      if (openTask != null) {
+        openTask(taskId);
+      } else {
+        _page.onOpenInspectorTab(InspectorTab.backgroundTasks);
+      }
+    }
+
+    void openGoals() => _page.onOpenInspectorTab(InspectorTab.overview);
+
+    // Combined Antigravity 2.0 status line: `1 task running, 1 active goal`.
+    if (hasTasks && hasGoals) {
+      final taskLabel = _formatRunningTasksLabel(context, runningTaskCount);
+      final goalLabel = _formatActiveGoalsLabel(context, activeGoalCount);
+      return Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: Material(
+          color: scheme.secondaryContainer.withValues(alpha: 0.45),
+          shape: StadiumBorder(
+            side: BorderSide(color: scheme.primary.withValues(alpha: 0.25)),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AgyFourDotSpinner(
+                  key: const ValueKey('inline_running_tasks_spinner'),
+                  size: 14,
+                  color: scheme.primary,
+                ),
+                const SizedBox(width: 7),
+                InkWell(
+                  key: const ValueKey('inline_running_tasks_link'),
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: openTasks,
+                  child: Text(
+                    taskLabel,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: scheme.onSecondaryContainer,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                Text(
+                  ', ',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                InkWell(
+                  key: const ValueKey('inline_active_goals_link'),
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: openGoals,
+                  child: Text(
+                    goalLabel,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (hasGoals) {
+      final goalLabel = _formatActiveGoalsLabel(context, activeGoalCount);
+      final firstGoalTitle = ctrl.activeGoals
+          .where((g) => g.isActive)
+          .firstOrNull
+          ?.title
+          .trim() ??
+          '';
+      final showGoalPreview =
+          firstGoalTitle.isNotEmpty &&
+          firstGoalTitle.toLowerCase() != 'goal' &&
+          firstGoalTitle != goalLabel;
+      return Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: Material(
+          color: scheme.secondaryContainer.withValues(alpha: 0.45),
+          shape: StadiumBorder(
+            side: BorderSide(color: scheme.primary.withValues(alpha: 0.25)),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            key: const ValueKey('inline_active_goals_link'),
+            onTap: openGoals,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Symbols.flag_rounded,
+                    size: 14,
+                    color: scheme.primary,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    goalLabel,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: scheme.onSecondaryContainer,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  if (showGoalPreview) ...[
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      child: Text(
+                        '·',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    Flexible(
+                      child: Text(
+                        firstGoalTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(width: 4),
+                  Icon(
+                    Symbols.chevron_right_rounded,
+                    size: 15,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final label = _formatRunningTasksLabel(context, runningTaskCount);
     final taskPreview = firstTask?.displayTitle.trim() ?? '';
     final showPreview = taskPreview.isNotEmpty && taskPreview != label;
 
@@ -1346,15 +1513,7 @@ class _ChatPageState extends State<_ChatPageContent> {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           key: const ValueKey('inline_running_tasks_link'),
-          onTap: () {
-            final taskId = firstTask?.id;
-            final openTask = _page.onOpenBackgroundTask;
-            if (openTask != null) {
-              openTask(taskId);
-            } else {
-              _page.onOpenInspectorTab(InspectorTab.backgroundTasks);
-            }
-          },
+          onTap: openTasks,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
             child: Row(
