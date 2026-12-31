@@ -228,6 +228,7 @@ class RemoteController {
   Future<({bool ok, String? remoteId, String? error})> connectRemote(
     String hostOrMultiHop, {
     String? name,
+    String? identityFile,
     bool save = false,
   }) async {
     if (_session.disposed) {
@@ -244,6 +245,12 @@ class RemoteController {
     if (normalizedHop == null) {
       _connectError =
           'Invalid SSH host. Use an alias from ~/.ssh/config or user@host[:port].';
+      _notify({ChangeSlice.server, ChangeSlice.workspace});
+      return (ok: false, remoteId: null, error: _connectError);
+    }
+    final trimmedKey = (identityFile ?? '').trim();
+    if (trimmedKey.isNotEmpty && !isValidSshIdentityFilePath(trimmedKey)) {
+      _connectError = 'Invalid SSH key path.';
       _notify({ChangeSlice.server, ChangeSlice.workspace});
       return (ok: false, remoteId: null, error: _connectError);
     }
@@ -287,11 +294,20 @@ class RemoteController {
             ? name!.trim()
             : sshHostLabelFromMultiHop(normalizedHop),
         type: 'ssh',
+        identityFile: trimmedKey,
       );
       final context = _session.serverContext;
       _connectedRemotes = {..._connectedRemotes, remoteId: desc};
-      if (!_availableRemotes.any((r) => r.remoteMultiHop == normalizedHop)) {
+      final existingIdx = _availableRemotes.indexWhere(
+        (r) => r.remoteMultiHop == normalizedHop,
+      );
+      if (existingIdx < 0) {
         _availableRemotes = [..._availableRemotes, desc];
+      } else if (trimmedKey.isNotEmpty &&
+          _availableRemotes[existingIdx].identityFile != trimmedKey) {
+        final next = List<RemoteHostDescriptor>.of(_availableRemotes);
+        next[existingIdx] = desc;
+        _availableRemotes = next;
       }
       finish((ok: true, remoteId: remoteId, error: null));
       if (_session.disposed ||
@@ -310,7 +326,10 @@ class RemoteController {
       _readPrimaryProfileId(),
       kRemotingService,
       'ConnectRemote',
-      {'remoteMultiHop': normalizedHop},
+      {
+        'remoteMultiHop': normalizedHop,
+        if (trimmedKey.isNotEmpty) 'identityFile': trimmedKey,
+      },
       (payload) {
         if (_connectingStreamId != streamId || _session.disposed) return;
         final rid =
@@ -437,6 +456,42 @@ class RemoteController {
         error: 'SSH connection cancelled.',
       ));
     }
+  }
+
+  Future<bool> saveRemoteHost(
+    String hostOrMultiHop, {
+    String? name,
+    String? identityFile,
+  }) async {
+    final normalizedHop = normalizeSshMultiHop(hostOrMultiHop);
+    if (normalizedHop == null) return false;
+    final trimmedKey = (identityFile ?? '').trim();
+    if (trimmedKey.isNotEmpty && !isValidSshIdentityFilePath(trimmedKey)) {
+      return false;
+    }
+    final desc = RemoteHostDescriptor(
+      remoteMultiHop: normalizedHop,
+      name: (name ?? '').trim().isNotEmpty
+          ? name!.trim()
+          : sshHostLabelFromMultiHop(normalizedHop),
+      type: 'ssh',
+      identityFile: trimmedKey,
+    );
+    final saved = await saveRemote(desc);
+    if (saved && !_session.disposed) {
+      final idx = _availableRemotes.indexWhere(
+        (r) => r.remoteMultiHop == normalizedHop,
+      );
+      final next = List<RemoteHostDescriptor>.of(_availableRemotes);
+      if (idx >= 0) {
+        next[idx] = desc;
+      } else {
+        next.insert(0, desc);
+      }
+      _availableRemotes = next;
+      _notify({ChangeSlice.server, ChangeSlice.workspace});
+    }
+    return saved;
   }
 
   Future<bool> saveRemote(RemoteHostDescriptor descriptor) async {

@@ -7,6 +7,7 @@ const String kMissingLinuxTerminalMessage =
     r'No supported terminal emulator found. Set $TERMINAL or install gnome-terminal, konsole, or xterm.';
 
 final RegExp _kSshControlCharRe = RegExp(r'[\x00-\x1f\x7f]');
+final RegExp _kSshKeyUnsafeShellChars = RegExp(r'''[&|<>^%"'`;!]''');
 final RegExp _kSshHostLineRe = RegExp(
   r'^host(?:[ \t]+|=)(.+)$',
   caseSensitive: false,
@@ -14,6 +15,21 @@ final RegExp _kSshHostLineRe = RegExp(
 final RegExp _kWhitespaceRe = RegExp(r'\s');
 
 bool isValidSshDestination(String raw) => parseSshDestination(raw) != null;
+
+/// Validates an SSH identity file path for interactive shell terminal launch,
+/// rejecting control characters, flag-like leading `-`, and shell metacharacters.
+bool isValidSshIdentityFileForShell(String raw) {
+  if (_kSshControlCharRe.hasMatch(raw)) return false;
+  if (_kSshKeyUnsafeShellChars.hasMatch(raw)) return false;
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || trimmed.startsWith('-')) return false;
+  return true;
+}
+
+String _quotePosixShellArg(String value) {
+  if (!_kWhitespaceRe.hasMatch(value)) return value;
+  return "'${value.replaceAll("'", r"'\''")}'";
+}
 
 List<String> parseSshConfigHosts(String configContents) {
   final hosts = <String>[];
@@ -51,12 +67,17 @@ String escapeAppleScriptString(String value) {
 
 List<({String executable, List<String> arguments})> buildSshLaunchCandidates(
   String host, {
+  String? identityFile,
   bool? isWindows,
   bool? isMacOS,
   Map<String, String>? environment,
 }) {
   final parsed = parseSshDestination(host);
   if (parsed == null) return const [];
+  final rawKey = (identityFile ?? '').trim();
+  if (rawKey.isNotEmpty && !isValidSshIdentityFileForShell(rawKey)) {
+    return const [];
+  }
   final port = parsed.port;
   final destination = (port == null
           ? parsed.destination
@@ -66,7 +87,13 @@ List<({String executable, List<String> arguments})> buildSshLaunchCandidates(
             ))
       .replaceAll('[', '')
       .replaceAll(']', '');
-  final ssh = ['ssh', if (port != null) ...['-p', port], '--', destination];
+  final ssh = [
+    'ssh',
+    if (rawKey.isNotEmpty) ...['-i', rawKey, '-o', 'IdentitiesOnly=yes'],
+    if (port != null) ...['-p', port],
+    '--',
+    destination,
+  ];
   final win = isWindows ?? Platform.isWindows;
   final mac = isMacOS ?? Platform.isMacOS;
   if (win) {
@@ -78,8 +105,9 @@ List<({String executable, List<String> arguments})> buildSshLaunchCandidates(
     ];
   }
   if (mac) {
+    final cmdLine = ssh.map(_quotePosixShellArg).join(' ');
     final script =
-        'tell application "Terminal" to do script "${escapeAppleScriptString(ssh.join(' '))}"';
+        'tell application "Terminal" to do script "${escapeAppleScriptString(cmdLine)}"';
     return [(executable: 'osascript', arguments: ['-e', script])];
   }
 
@@ -117,6 +145,7 @@ List<({String executable, List<String> arguments})> buildSshLaunchCandidates(
 
 ({String executable, List<String> arguments})? buildSshLaunchCommand(
   String host, {
+  String? identityFile,
   bool? isWindows,
   bool? isMacOS,
   Map<String, String>? environment,
@@ -124,6 +153,7 @@ List<({String executable, List<String> arguments})> buildSshLaunchCandidates(
 }) {
   final candidates = buildSshLaunchCandidates(
     host,
+    identityFile: identityFile,
     isWindows: isWindows,
     isMacOS: isMacOS,
     environment: environment,

@@ -83,6 +83,26 @@ List<String> parseAutodetectedSshConfigHosts(String configContents) {
   return hosts;
 }
 
+/// Returns `true` when [raw] is a syntactically safe path for an SSH identity
+/// file (`-i`), rejecting control characters and leading `-` flags.
+bool isValidSshIdentityFilePath(String raw) {
+  if (_kSshControlChars.hasMatch(raw)) return false;
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || trimmed.startsWith('-')) return false;
+  return true;
+}
+
+/// Returns the filename portion of an SSH identity file path for compact UI labels.
+String sshIdentityFileLabel(String identityFile) {
+  final trimmed = identityFile.trim();
+  if (trimmed.isEmpty) return '';
+  final normalized = trimmed.replaceAll('\\', '/');
+  final idx = normalized.lastIndexOf('/');
+  return idx >= 0 && idx + 1 < normalized.length
+      ? normalized.substring(idx + 1)
+      : normalized;
+}
+
 /// Descriptor for a saved, autodetected, or connected remote host
 /// (`exa.remoting.RemoteDescriptor`).
 class RemoteHostDescriptor {
@@ -91,12 +111,14 @@ class RemoteHostDescriptor {
     this.name = '',
     this.description = '',
     this.type = 'ssh',
+    this.identityFile = '',
   });
 
   final String remoteMultiHop;
   final String name;
   final String description;
   final String type;
+  final String identityFile;
 
   String get displayName {
     final trimmed = name.trim();
@@ -105,6 +127,8 @@ class RemoteHostDescriptor {
   }
 
   String get hostTarget => sshHostLabelFromMultiHop(remoteMultiHop);
+
+  String get identityFileName => sshIdentityFileLabel(identityFile);
 
   factory RemoteHostDescriptor.fromJson(Map<String, dynamic> json) {
     return RemoteHostDescriptor(
@@ -115,6 +139,10 @@ class RemoteHostDescriptor {
       name: json['name']?.toString() ?? '',
       description: json['description']?.toString() ?? '',
       type: json['type']?.toString() ?? 'ssh',
+      identityFile:
+          json['identityFile']?.toString() ??
+          json['identity_file']?.toString() ??
+          '',
     );
   }
 
@@ -123,6 +151,7 @@ class RemoteHostDescriptor {
     if (name.isNotEmpty) 'name': name,
     if (description.isNotEmpty) 'description': description,
     if (type.isNotEmpty) 'type': type,
+    if (identityFile.isNotEmpty) 'identityFile': identityFile,
   };
 }
 

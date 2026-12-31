@@ -2206,4 +2206,15 @@ const russian = <String, String>{
   'Weekly': 'Еженедельно',
   'macOS App': 'Приложение macOS',
   'Linux AppImage': 'Linux AppImage',
+
+  // SSH key picker
+  'Select SSH private key': 'Выберите приватный SSH-ключ',
+  'SSH key (optional)': 'SSH-ключ (необязательно)',
+  'Choose key…': 'Выбрать ключ…',
+  'Clear SSH key': 'Убрать SSH-ключ',
+  'Save host': 'Сохранить хост',
+  'Could not save SSH host.': 'Не удалось сохранить SSH-хост.',
+  'Invalid SSH key path.': 'Некорректный путь к SSH-ключу.',
+  'Invalid SSH host or key path.': 'Некорректный SSH-хост или путь к ключу.',
+  'Key: {0}': 'Ключ: {0}',
 };

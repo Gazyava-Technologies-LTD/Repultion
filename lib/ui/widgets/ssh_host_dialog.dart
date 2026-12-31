@@ -1,13 +1,34 @@
 import 'dart:async';
+import 'dart:io';
 
-import '../../l10n/strings.dart';
-import '../design/design.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
+import '../../l10n/strings.dart';
+import '../design/design.dart';
 import '../theme.dart' show agyFieldDecoration;
 import 'dialog_lifecycle.dart';
+
+Future<String?> _pickSshIdentityFile(BuildContext context) async {
+  final home =
+      Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'] ?? '';
+  String? initialDir;
+  if (home.isNotEmpty) {
+    final sshDir = '$home${Platform.pathSeparator}.ssh';
+    if (await Directory(sshDir).exists()) {
+      initialDir = sshDir;
+    }
+  }
+  if (!context.mounted) return null;
+  final files = await FilePicker.pickFiles(
+    dialogTitle: context.tr('Select SSH private key'),
+    initialDirectory: initialDir,
+  );
+  final path = files.isNotEmpty ? files.first.path?.trim() : null;
+  return (path != null && path.isNotEmpty) ? path : null;
+}
 
 /// Opens the Antigravity 2.0 `Connect to SSH Host` dialog.
 /// Returns the connected `remoteId` if a host was connected or selected.
@@ -16,6 +37,7 @@ Future<String?> showSshHostConnectDialog(
   AgyController controller, {
   String? initialHost,
   bool autoConnect = false,
+  Future<String?> Function()? onPickKeyFile,
 }) {
   return showManagedDialog<String?>(
     context: context,
@@ -24,6 +46,7 @@ Future<String?> showSshHostConnectDialog(
       controller: controller,
       initialHost: initialHost,
       autoConnect: autoConnect,
+      onPickKeyFile: onPickKeyFile,
     ),
   );
 }
@@ -33,11 +56,13 @@ class _SshHostConnectDialog extends StatefulWidget {
     required this.controller,
     this.initialHost,
     this.autoConnect = false,
+    this.onPickKeyFile,
   });
 
   final AgyController controller;
   final String? initialHost;
   final bool autoConnect;
+  final Future<String?> Function()? onPickKeyFile;
 
   @override
   State<_SshHostConnectDialog> createState() => _SshHostConnectDialogState();
@@ -50,6 +75,8 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
   final TextEditingController _promptCtrl = TextEditingController();
   final FocusNode _hostFocus = FocusNode();
   final FocusNode _promptFocus = FocusNode();
+  String? _identityFile;
+  bool _savingHost = false;
   String? _localError;
   bool _showConnectError = true;
   bool _submittingPrompt = false;
@@ -78,7 +105,56 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
     super.dispose();
   }
 
-  Future<void> _connectTarget(String rawHost, {String? name}) async {
+  Future<void> _pickKeyFile() async {
+    final picked = widget.onPickKeyFile != null
+        ? await widget.onPickKeyFile!()
+        : await _pickSshIdentityFile(context);
+    if (!mounted || picked == null || picked.trim().isEmpty) return;
+    final trimmed = picked.trim();
+    if (!isValidSshIdentityFilePath(trimmed)) {
+      setState(() => _localError = context.tr('Invalid SSH key path.'));
+      return;
+    }
+    setState(() {
+      _identityFile = trimmed;
+      _localError = null;
+      _showConnectError = false;
+    });
+  }
+
+  Future<void> _saveHostOnly() async {
+    final trimmed = _hostCtrl.text.trim();
+    if (trimmed.isEmpty || _savingHost) return;
+    if (normalizeSshMultiHop(trimmed) == null) {
+      setState(() {
+        _localError = context.tr(
+          'Enter a valid SSH host (e.g. user@host, host:2222, or an alias from ~/.ssh/config).',
+        );
+      });
+      return;
+    }
+    setState(() {
+      _savingHost = true;
+      _localError = null;
+    });
+    final ok = await widget.controller.saveRemoteHost(
+      trimmed,
+      identityFile: _identityFile,
+    );
+    if (!mounted) return;
+    setState(() {
+      _savingHost = false;
+      if (!ok) {
+        _localError = context.tr('Could not save SSH host.');
+      }
+    });
+  }
+
+  Future<void> _connectTarget(
+    String rawHost, {
+    String? name,
+    String? identityFile,
+  }) async {
     final trimmed = rawHost.trim();
     if (trimmed.isEmpty) return;
     if (normalizeSshMultiHop(trimmed) == null) {
@@ -92,9 +168,13 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
       _localError = null;
       _showConnectError = true;
     });
+    final effectiveKey = (identityFile ?? '').trim().isNotEmpty
+        ? identityFile!.trim()
+        : _identityFile;
     final res = await widget.controller.connectRemote(
       trimmed,
       name: name,
+      identityFile: effectiveKey,
       save: true,
     );
     if (!mounted) return;
@@ -221,6 +301,89 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                       child: Text(context.tr('Connect')),
                     ),
                   ],
+                ),
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainer,
+                    borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+                    border: Border.all(
+                      color: scheme.outlineVariant.withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Symbols.key_rounded,
+                        size: 16,
+                        color: _identityFile != null
+                            ? scheme.primary
+                            : scheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Tooltip(
+                          message: _identityFile ?? '',
+                          child: Text(
+                            _identityFile != null
+                                ? sshIdentityFileLabel(_identityFile!)
+                                : context.tr('SSH key (optional)'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.bodySmall?.copyWith(
+                              color: _identityFile != null
+                                  ? scheme.onSurface
+                                  : scheme.onSurfaceVariant,
+                              fontWeight: _identityFile != null
+                                  ? FontWeight.w600
+                                  : FontWeight.w400,
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (_identityFile != null)
+                        IconButton(
+                          key: const ValueKey('ssh_clear_key_button'),
+                          tooltip: context.tr('Clear SSH key'),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: connecting
+                              ? null
+                              : () => setState(() => _identityFile = null),
+                          icon: const Icon(Symbols.close_rounded, size: 15),
+                        ),
+                      TextButton.icon(
+                        key: const ValueKey('ssh_pick_key_button'),
+                        onPressed: connecting ? null : () => unawaited(_pickKeyFile()),
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                        icon: const Icon(Symbols.folder_open_rounded, size: 15),
+                        label: Text(
+                          _identityFile != null
+                              ? context.tr('Change')
+                              : context.tr('Choose key…'),
+                        ),
+                      ),
+                      if (_hostCtrl.text.trim().isNotEmpty)
+                        IconButton(
+                          key: const ValueKey('ssh_save_host_button'),
+                          tooltip: context.tr('Save host'),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: (connecting || _savingHost)
+                              ? null
+                              : () => unawaited(_saveHostOnly()),
+                          icon: const Icon(
+                            Symbols.bookmark_add_rounded,
+                            size: 16,
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
                 if (connecting) ...[
                   const SizedBox(height: 12),
@@ -400,12 +563,16 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                         final rid = ctrl.connectedRemoteIdForHop(
                           desc.remoteMultiHop,
                         );
+                        final subtitleParts = <String>[
+                          desc.hostTarget,
+                          if (desc.identityFileName.isNotEmpty)
+                            context.tr('Key: {0}', [desc.identityFileName]),
+                          if (desc.description.isNotEmpty) desc.description,
+                        ];
                         return _hostTile(
                           context,
                           title: desc.displayName,
-                          subtitle: desc.description.isNotEmpty
-                              ? '${desc.hostTarget} · ${desc.description}'
-                              : desc.hostTarget,
+                          subtitle: subtitleParts.join(' · '),
                           connected: rid != null,
                           active: rid != null && ctrl.activeRemoteId == rid,
                           disabled: connecting,
@@ -413,6 +580,7 @@ class _SshHostConnectDialogState extends State<_SshHostConnectDialog> {
                             _connectTarget(
                               desc.remoteMultiHop,
                               name: desc.displayName,
+                              identityFile: desc.identityFile,
                             ),
                           ),
                           onDisconnect: rid == null

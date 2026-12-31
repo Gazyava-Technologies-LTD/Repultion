@@ -666,6 +666,7 @@ class _R33SshController extends HermeticTestController {
   Future<({bool ok, String? remoteId, String? error})> connectRemote(
     String host, {
     String? name,
+    String? identityFile,
     bool save = true,
   }) => _result;
 }

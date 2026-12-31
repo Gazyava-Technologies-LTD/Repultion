@@ -222,7 +222,11 @@ impl AgyService {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string();
-                res = match ssh_remotes.connect_remote(&hop).await {
+                let identity_file = body
+                    .get("identityFile")
+                    .or_else(|| body.get("identity_file"))
+                    .and_then(Value::as_str);
+                res = match ssh_remotes.connect_remote(&hop, identity_file).await {
                     Ok(remote_id) => {
                         let msg = json!({
                             "remoteId": remote_id,

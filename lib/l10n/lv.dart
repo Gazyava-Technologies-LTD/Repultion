@@ -1897,4 +1897,15 @@ const latvian = <String, String>{
   'Weekly': 'Reizi nedēļā',
   'macOS App': 'macOS lietotne',
   'Linux AppImage': 'Linux AppImage',
+
+  // SSH key picker
+  'Select SSH private key': 'Izvēlieties SSH privāto atslēgu',
+  'SSH key (optional)': 'SSH atslēga (neobligāti)',
+  'Choose key…': 'Izvēlēties atslēgu…',
+  'Clear SSH key': 'Notīrīt SSH atslēgu',
+  'Save host': 'Saglabāt resursdatoru',
+  'Could not save SSH host.': 'Neizdevās saglabāt SSH resursdatoru.',
+  'Invalid SSH key path.': 'Nederīgs SSH atslēgas ceļš.',
+  'Invalid SSH host or key path.': 'Nederīgs SSH resursdators vai atslēgas ceļš.',
+  'Key: {0}': 'Atslēga: {0}',
 };
