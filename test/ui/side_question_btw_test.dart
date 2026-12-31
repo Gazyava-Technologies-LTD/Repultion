@@ -1182,5 +1182,71 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'SplitChatPane keeps markdown content clear of the 14px right scrollbar rail without overflow',
+      (tester) async {
+        final backend = FakeNativeBackend(
+          nativeLoaded: false,
+          serverState: 'running',
+          supportsEventWakeup: true,
+          initialSettings: const ClientSettings(autoStartServer: false),
+        );
+        final ctrl = _BtwTestController(
+          backend: backend,
+          rpcHandler: (method, body, _, _) async {
+            if (method == 'GetCascadeTrajectorySteps') {
+              return {
+                'steps': [
+                  {
+                    'type': 'CORTEX_STEP_TYPE_USER_INPUT',
+                    'status': 'CORTEX_STEP_STATUS_DONE',
+                    'userInput': {'userResponse': 'что осталось?'},
+                  },
+                  {
+                    'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+                    'status': 'CORTEX_STEP_STATUS_DONE',
+                    'plannerResponse': {
+                      'response':
+                          '- **Документация:** [README.ru.md](file:///d:/repo/README.ru.md) и '
+                          '[docs/ARCHITECTURE.md](file:///d:/repo/docs/ARCHITECTURE.md) не обновлялись с `e845d60` — '
+                          '(новая система обновлений, семейный режим `Usage`, `About`, `SSH`-ключ через файловый пикер).\n\n'
+                          '<sub>Не проверялось: точечное поэкранное сравнение всех виджетов с `ref_ui/` '
+                          'и живой запуск на Linux/macOS — отвечал по результатам локального аудита и `git log`.</sub>',
+                    },
+                  },
+                ],
+              };
+            }
+            return const {};
+          },
+        );
+        addTearDown(ctrl.dispose);
+
+        await ctrl.initialize();
+        await ctrl.openSplitConversation('sq-layout', isSideQuestion: true);
+
+        await tester.pumpWidget(
+          _wrap(
+            SizedBox(
+              width: 480,
+              height: 520,
+              child: SplitChatPane(controller: ctrl, onOpenFile: (_) {}),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final paneRect = tester.getRect(find.byType(SplitChatPane));
+        final mdRect = tester.getRect(find.byType(ChatStepCard).last);
+        expect(mdRect.right, lessThanOrEqualTo(paneRect.right - 14));
+        expect(find.textContaining('<sub>', findRichText: true), findsNothing);
+        expect(
+          find.textContaining('Не проверялось:', findRichText: true),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

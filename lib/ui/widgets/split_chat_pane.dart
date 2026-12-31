@@ -711,12 +711,12 @@ class _SplitHistoryState extends State<_SplitHistory> {
       builder: (context, constraints) => ChatTimelineView(
         scopeId: (ctrl, cascadeId, _showInheritedContext),
         scrollController: _scrollController,
-        padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
+        padding: const EdgeInsets.fromLTRB(12, 12, 18, 16),
         entryIds: _entryIds,
         estimateExtent: (index) {
           final entry = entries[index];
           return entry.estimateExtent(
-            width: constraints.maxWidth - 24,
+            width: constraints.maxWidth - 30,
             textScale: textScale,
             isActiveTurn: isActive(index, entry),
             showActionBar: isReply(entry),
