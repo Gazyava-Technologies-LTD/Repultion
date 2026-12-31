@@ -4,6 +4,7 @@ import 'package:agy_client/l10n/strings.dart';
 import 'package:agy_client/ui/pages/settings/about.dart';
 import 'package:agy_client/ui/pages/settings_page.dart';
 import 'package:agy_client/ui/theme.dart';
+import 'package:agy_client/ui/widgets/app_update_dialog.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -88,6 +89,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(AboutSettings), findsOneWidget);
+      expect(find.byType(AppVersionUpdateCard), findsOneWidget);
       expect(
         find.text('Этот проект не был бы возможен без этих людей'),
         findsOneWidget,

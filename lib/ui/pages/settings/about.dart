@@ -194,11 +194,6 @@ class _AboutSettingsState extends State<AboutSettings> {
           ],
         ),
 
-        const SizedBox(height: 12),
-
-        // KeqDroid-style version & update card
-        AppVersionUpdateCard(ctrl.appUpdater),
-
         ExpressiveSectionHeader(context.tr('Special thanks')),
 
         // Special thanks card (e.g. Lemonochka / keqdroid inspiration)
@@ -215,11 +210,6 @@ class _AboutSettingsState extends State<AboutSettings> {
               ),
           ],
         ),
-
-        const SizedBox(height: 12),
-
-        // KeqDroid-style version & update card
-        AppVersionUpdateCard(ctrl.appUpdater),
 
         ExpressiveSectionHeader(context.tr('Organization')),
 
