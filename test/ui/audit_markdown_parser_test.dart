@@ -174,6 +174,20 @@ void main() {
     await tester.pump();
     expect(copied, '## Title\n- item with `code`');
 
+    // 6k. HTML <sub> and <sup> render cleanly with inner inline code while
+    // literal tags inside backticks stay untouched.
+    await pumpMd(
+      '<sub>Не проверялось: с `ref_ui/` и `git log`.</sub>\n\n'
+      'Formula H<sub>2</sub>O and x<sup>2</sup>, literal `<sub>tag</sub>`.',
+    );
+    expect(find.textContaining('<sub>Не', findRichText: true), findsNothing);
+    expect(find.textContaining('</sub>', findRichText: true), findsOneWidget);
+    expect(find.textContaining('Не проверялось:', findRichText: true), findsOneWidget);
+    expect(find.textContaining('ref_ui/', findRichText: true), findsOneWidget);
+    expect(find.textContaining('git log', findRichText: true), findsOneWidget);
+    expect(find.textContaining('<sub>tag</sub>', findRichText: true), findsOneWidget);
+    expect(find.textContaining('<sup>', findRichText: true), findsNothing);
+
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });

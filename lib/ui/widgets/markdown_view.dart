@@ -1141,6 +1141,10 @@ final _inlineWhitespace = RegExp(r'\s');
 final _inlineFormatting = RegExp(
   r'`([^`\n]+)`|\*\*((?:(?!\*\*).)+)\*\*|~~((?:(?!~~).)+)~~|\*([^*\n]+)\*',
 );
+final _inlineHtmlSubSup = RegExp(
+  r'<(sub|sup)>([\s\S]*?)</\1>',
+  caseSensitive: false,
+);
 
 @visibleForTesting
 List<InlineSpan> parseInlineForTest(String text) =>
@@ -1385,6 +1389,7 @@ List<InlineSpan> _parseInline(
               formattingText,
               offset,
             ),
+            0x3c => _inlineHtmlSubSup.matchAsPrefix(formattingText, offset),
             _ => null,
           }
         : null;
@@ -1450,41 +1455,66 @@ List<InlineSpan> _parseInline(
       offset = link.targetEnd + 1;
     } else {
       final match = formatting!;
-      final code = match.group(1);
-      if (code != null) {
-        final style = codeStyle.copyWith(
-          fontWeight: base?.fontWeight ?? FontWeight.w500,
-        );
-        spans.add(TextSpan(text: code, style: base?.merge(style) ?? style));
-      } else {
+      if (identical(match.pattern, _inlineHtmlSubSup)) {
+        final tag = match.group(1)!.toLowerCase();
+        final openLen = tag.length + 2; // <sub> / <sup>
+        final closeLen = tag.length + 3; // </sub> / </sup>
+        final inner = text.substring(offset + openLen, match.end - closeLen);
         final style = base ?? const TextStyle();
-        if (match.group(2) != null) {
-          spans.addAll(
-            _parseInline(
-              text.substring(offset + 2, match.end - 2),
-              style.copyWith(fontWeight: FontWeight.w700),
-              codeStyle,
-              linkOccurrences: occurrences,
-            ),
+        final baseSize = style.fontSize ?? 14.0;
+        final isSub = tag == 'sub';
+        final scaledSize = (baseSize * (isSub ? 0.84 : 0.78)).clamp(10.0, 14.0);
+        final subStyle = style.copyWith(
+          fontSize: scaledSize,
+          color: isSub ? style.color?.withValues(alpha: 0.78) : style.color,
+        );
+        final subCodeSize =
+            ((codeStyle.fontSize ?? 12.0) * 0.86).clamp(10.0, 14.0);
+        spans.addAll(
+          _parseInline(
+            inner,
+            subStyle,
+            codeStyle.copyWith(fontSize: subCodeSize),
+            linkOccurrences: occurrences,
+          ),
+        );
+      } else {
+        final code = match.group(1);
+        if (code != null) {
+          final style = codeStyle.copyWith(
+            fontWeight: base?.fontWeight ?? FontWeight.w500,
           );
-        } else if (match.group(3) != null) {
-          spans.addAll(
-            _parseInline(
-              text.substring(offset + 2, match.end - 2),
-              style.copyWith(decoration: TextDecoration.lineThrough),
-              codeStyle,
-              linkOccurrences: occurrences,
-            ),
-          );
+          spans.add(TextSpan(text: code, style: base?.merge(style) ?? style));
         } else {
-          spans.addAll(
-            _parseInline(
-              text.substring(offset + 1, match.end - 1),
-              style.copyWith(fontStyle: FontStyle.italic),
-              codeStyle,
-              linkOccurrences: occurrences,
-            ),
-          );
+          final style = base ?? const TextStyle();
+          if (match.group(2) != null) {
+            spans.addAll(
+              _parseInline(
+                text.substring(offset + 2, match.end - 2),
+                style.copyWith(fontWeight: FontWeight.w700),
+                codeStyle,
+                linkOccurrences: occurrences,
+              ),
+            );
+          } else if (match.group(3) != null) {
+            spans.addAll(
+              _parseInline(
+                text.substring(offset + 2, match.end - 2),
+                style.copyWith(decoration: TextDecoration.lineThrough),
+                codeStyle,
+                linkOccurrences: occurrences,
+              ),
+            );
+          } else {
+            spans.addAll(
+              _parseInline(
+                text.substring(offset + 1, match.end - 1),
+                style.copyWith(fontStyle: FontStyle.italic),
+                codeStyle,
+                linkOccurrences: occurrences,
+              ),
+            );
+          }
         }
       }
       offset = match.end;

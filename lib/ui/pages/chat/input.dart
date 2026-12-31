@@ -99,8 +99,11 @@ class ChatComposerState extends State<ChatComposer> {
   late int _lastNewDraftRevision;
   bool _syncingDraft = false;
   bool _pasteInFlight = false;
+  DateTime? _lastKeyPasteAt;
+  DateTime? _lastNativePasteAt;
   bool _isDraggingFiles = false;
   VoidCallback? _unregisterVoiceHandler;
+  VoidCallback? _unregisterNativePaste;
   static final List<ChatComposerState> _dropHandlerOwners = [];
   static const MethodChannel _dropChannel = MethodChannel('agy_client/drop');
   static const MethodChannel _linuxFilePickerChannel = MethodChannel(
@@ -126,6 +129,7 @@ class ChatComposerState extends State<ChatComposer> {
       'main',
       _insertVoiceTranscript,
     );
+    _unregisterNativePaste = NativePasteBridge.register(_handleNativePaste);
     _dropHandlerOwners
       ..remove(this)
       ..add(this);
@@ -136,6 +140,8 @@ class ChatComposerState extends State<ChatComposer> {
   void didUpdateWidget(covariant ChatComposer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller == widget.controller) return;
+    _unregisterNativePaste?.call();
+    _unregisterNativePaste = null;
     _unregisterVoiceHandler?.call();
     oldWidget.controller.mainConversationChanges.removeListener(_syncDraft);
     oldWidget.controller.draftChanges.removeListener(_syncDraft);
@@ -497,6 +503,30 @@ class ChatComposerState extends State<ChatComposer> {
     }
   }
 
+  bool _handleNativePaste() {
+    if (!mounted || !_inputFocusNode.hasFocus) return false;
+    _triggerPaste(fromNativeBridge: true);
+    return true;
+  }
+
+  void _triggerPaste({bool fromNativeBridge = false}) {
+    final now = DateTime.now();
+    const dedupeWindow = Duration(milliseconds: 120);
+    if (fromNativeBridge) {
+      if (_pasteInFlight) return;
+      final lastKey = _lastKeyPasteAt;
+      if (lastKey != null && now.difference(lastKey) < dedupeWindow) return;
+      _lastNativePasteAt = now;
+    } else {
+      final lastNative = _lastNativePasteAt;
+      if (lastNative != null && now.difference(lastNative) < dedupeWindow) {
+        return;
+      }
+      _lastKeyPasteAt = now;
+    }
+    unawaited(_handlePasteShortcut());
+  }
+
   KeyEventResult _handleInputKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
@@ -527,7 +557,7 @@ class ChatComposerState extends State<ChatComposer> {
         keyboard.isShiftPressed &&
         event.logicalKey == LogicalKeyboardKey.insert;
     if (isCtrlV || isShiftInsert) {
-      unawaited(_handlePasteShortcut());
+      _triggerPaste();
       return KeyEventResult.handled;
     }
 
@@ -962,6 +992,8 @@ class ChatComposerState extends State<ChatComposer> {
     _lastMentionWorkspaceFiles = const [];
     _lastMentionWorkspaceFilesLen = 0;
     _lastMentionMatches = const [];
+    _unregisterNativePaste?.call();
+    _unregisterNativePaste = null;
     _unregisterVoiceHandler?.call();
     _unregisterVoiceHandler = null;
     final wasTop =
@@ -1728,10 +1760,20 @@ class ChatComposerState extends State<ChatComposer> {
               ),
               const SizedBox(height: 10),
             ],
-            ComposerInput(
-              controller: _inputCtrl,
-              focusNode: _inputFocusNode,
-              enabled: true,
+            Actions(
+              actions: <Type, Action<Intent>>{
+                PasteTextIntent: CallbackAction<PasteTextIntent>(
+                  onInvoke: (intent) {
+                    _triggerPaste();
+                    return null;
+                  },
+                ),
+              },
+              child: ComposerInput(
+                controller: _inputCtrl,
+                focusNode: _inputFocusNode,
+                enabled: true,
+              ),
             ),
             const SizedBox(height: 8),
             LayoutBuilder(

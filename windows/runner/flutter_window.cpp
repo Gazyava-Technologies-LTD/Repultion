@@ -231,6 +231,10 @@ bool FlutterWindow::OnCreate() {
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
           flutter_controller_->engine()->messenger(), "agy_client/drop",
           &flutter::StandardMethodCodec::GetInstance());
+  paste_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "agy_client/paste",
+          &flutter::StandardMethodCodec::GetInstance());
   RegisterNativeDropTarget();
 
   // Native Windows System Tray integration (minimize to tray on close).
@@ -454,6 +458,12 @@ void FlutterWindow::NotifyFilesDropped(const std::vector<std::string>& paths) {
       std::make_unique<flutter::EncodableValue>(std::move(list)));
 }
 
+void FlutterWindow::NotifyNativePaste() {
+  if (paste_channel_) {
+    paste_channel_->InvokeMethod("onNativePaste", nullptr);
+  }
+}
+
 void FlutterWindow::OnDestroy() {
   if (GetHandle()) {
     KillTimer(GetHandle(), kQuitFallbackTimerId);
@@ -464,6 +474,7 @@ void FlutterWindow::OnDestroy() {
   UnregisterNativeDropTarget();
   RemoveTrayIcon();
   tray_channel_.reset();
+  paste_channel_.reset();
   drop_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -702,6 +713,10 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       }
       break;
     }
+
+    case WM_PASTE:
+      NotifyNativePaste();
+      return 0;
 
     case WM_DROPFILES: {
       HDROP hdrop = reinterpret_cast<HDROP>(wparam);

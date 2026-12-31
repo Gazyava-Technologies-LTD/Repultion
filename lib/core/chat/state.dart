@@ -792,19 +792,22 @@ class ConversationState {
     return maxUser;
   }
 
+  int currentUserStepWatermarkFor(String cascadeId) =>
+      _currentUserStepWatermarkFor(cascadeId);
+
   void pickModelForConversation(
     String cascadeId,
     ModelOption model, {
     int? atStep,
+    int? atUserStep,
   }) {
     if (cascadeId.isEmpty) return;
     conversationModels[cascadeId] = model;
     conversationModelHints.remove(cascadeId);
     conversationModelPickSteps[cascadeId] =
         atStep ?? _currentStepWatermarkFor(cascadeId);
-    conversationModelPickUserSteps[cascadeId] = _currentUserStepWatermarkFor(
-      cascadeId,
-    );
+    conversationModelPickUserSteps[cascadeId] =
+        atUserStep ?? _currentUserStepWatermarkFor(cascadeId);
   }
 
   void seedConversationModel(
@@ -860,14 +863,17 @@ class ConversationState {
     final effectiveLabel = (resolved?.label ?? label ?? modelName ?? '').trim();
     var changed = false;
 
-    if (updateRunningLabel && effectiveLabel.isNotEmpty) {
+    final pickAt = conversationModelPickSteps[cascadeId];
+    final staleForPick =
+        pickAt != null && stepWatermark != null && stepWatermark <= pickAt;
+
+    if (updateRunningLabel && !staleForPick && effectiveLabel.isNotEmpty) {
       if (runningModelLabels[cascadeId] != effectiveLabel) {
         runningModelLabels[cascadeId] = effectiveLabel;
         changed = true;
       }
     }
 
-    final pickAt = conversationModelPickSteps[cascadeId];
     if (pickAt != null) {
       final pickUserAt = conversationModelPickUserSteps[cascadeId];
       final hasNewUserTurn =
@@ -905,12 +911,47 @@ class ConversationState {
     return changed;
   }
 
+  bool Function(ChatStep) _inheritedStepPredicateFor(
+    String cascadeId,
+    Iterable<ChatStep> steps,
+  ) {
+    final forkStepCount = sideQuestionForkStepCounts[cascadeId];
+    final isSideQuestion =
+        sideQuestionParentIds.containsKey(cascadeId) ||
+        forkStepCount != null ||
+        (cascadeId == splitCascadeId && splitIsSideQuestion);
+    if (!isSideQuestion) return (_) => false;
+    final trajectoryId = knownTrajectoryIdFor(cascadeId);
+    var explicitBoundaryIdx = -1;
+    for (final step in steps) {
+      if (step.index >= 0 &&
+          step.isExplicitSideQuestionBoundary &&
+          (explicitBoundaryIdx < 0 || step.index < explicitBoundaryIdx)) {
+        explicitBoundaryIdx = step.index;
+      }
+    }
+    return (ChatStep step) {
+      if (explicitBoundaryIdx >= 0 && step.index <= explicitBoundaryIdx) {
+        return true;
+      }
+      if (forkStepCount != null && step.index < forkStepCount) {
+        return true;
+      }
+      return step.isInheritedFromForkFor(
+        cascadeId: cascadeId,
+        trajectoryId: trajectoryId,
+      );
+    };
+  }
+
   bool observeStepsModel(String cascadeId, Iterable<ChatStep> steps) {
     if (cascadeId.isEmpty) return false;
+    final isInheritedStep = _inheritedStepPredicateFor(cascadeId, steps);
+
     var lastUserIndex = -1;
     ChatStep? latestModelStep;
     for (final step in steps) {
-      if (step.index < 0) continue;
+      if (step.index < 0 || isInheritedStep(step)) continue;
       if (step.kind == ChatStepKind.userInput) {
         if (step.index > lastUserIndex) lastUserIndex = step.index;
         continue;
@@ -974,7 +1015,10 @@ class ConversationState {
     bool isRunning = false,
   }) {
     if (cascadeId.isEmpty || list.isEmpty) return false;
+    final forkStepCount = sideQuestionForkStepCounts[cascadeId];
+    final pickAt = conversationModelPickSteps[cascadeId];
     Map<String, dynamic>? latestItem;
+    int? latestStepWatermark;
     Object? modelEnum;
     Object? alias;
     String? modelName;
@@ -983,6 +1027,31 @@ class ConversationState {
     for (var i = list.length - 1; i >= 0; i--) {
       final item = list[i];
       if (item is! Map<String, dynamic>) continue;
+      int? itemStepWatermark;
+      final rawSteps = item['stepIndices'] ?? item['step_indices'];
+      if (rawSteps is List) {
+        for (final rawIdx in rawSteps) {
+          final idx = switch (rawIdx) {
+            final num n when n.isFinite => n.toInt(),
+            final Object o => int.tryParse(o.toString()),
+            null => null,
+          };
+          if (idx != null &&
+              (itemStepWatermark == null || idx > itemStepWatermark)) {
+            itemStepWatermark = idx;
+          }
+        }
+      }
+      if (forkStepCount != null &&
+          itemStepWatermark != null &&
+          itemStepWatermark < forkStepCount) {
+        continue;
+      }
+      if (pickAt != null &&
+          itemStepWatermark != null &&
+          itemStepWatermark <= pickAt) {
+        continue;
+      }
       final pc = switch (item['plannerConfig'] ?? item['planner_config']) {
         final Map<String, dynamic> m => m,
         _ => null,
@@ -1040,6 +1109,7 @@ class ConversationState {
         continue;
       }
       latestItem = item;
+      latestStepWatermark = itemStepWatermark;
       modelEnum = hasPlanModel
           ? rawPlanModel
           : (hasChatModel ? rawChatModel : (hasReqModel ? reqModel : null));
@@ -1055,21 +1125,6 @@ class ConversationState {
 
     if (latestItem == null) return false;
 
-    int? stepWatermark;
-    final rawSteps = latestItem['stepIndices'] ?? latestItem['step_indices'];
-    if (rawSteps is List) {
-      for (final rawIdx in rawSteps) {
-        final idx = switch (rawIdx) {
-          final num n when n.isFinite => n.toInt(),
-          final Object o => int.tryParse(o.toString()),
-          null => null,
-        };
-        if (idx != null && (stepWatermark == null || idx > stepWatermark)) {
-          stepWatermark = idx;
-        }
-      }
-    }
-
     return observeTrajectoryModel(
       cascadeId,
       modelEnum: modelEnum,
@@ -1077,7 +1132,7 @@ class ConversationState {
       modelName: modelName,
       label: customLabel,
       preferCustom: customLabel != null && customLabel.isNotEmpty,
-      stepWatermark: stepWatermark,
+      stepWatermark: latestStepWatermark,
       updateRunningLabel: isRunning,
     );
   }
@@ -1091,14 +1146,17 @@ class ConversationState {
     final recorded = runningModelLabels[cascadeId]?.trim() ?? '';
     if (recorded.isNotEmpty) return recorded;
     if (steps != null) {
+      final isInheritedStep = _inheritedStepPredicateFor(cascadeId, steps);
+      final pickAt = conversationModelPickSteps[cascadeId];
       var lastUserIndex = -1;
       ChatStep? currentTurnStep;
       for (final s in steps) {
-        if (s.index < 0) continue;
+        if (s.index < 0 || isInheritedStep(s)) continue;
         if (s.kind == ChatStepKind.userInput) {
           if (s.index > lastUserIndex) lastUserIndex = s.index;
           continue;
         }
+        if (pickAt != null && s.index <= pickAt) continue;
         if (s.modelLabel.trim().isNotEmpty &&
             s.index > lastUserIndex &&
             (currentTurnStep == null || s.index >= currentTurnStep.index)) {

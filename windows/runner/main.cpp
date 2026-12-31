@@ -335,6 +335,45 @@ class SingleInstanceGuard {
   RepultionSingleInstanceState* shared_state_ = nullptr;
 };
 
+// Patches missing OEM scan codes on synthetic SendInput key messages (such as
+// Windows Clipboard History / Win+V injecting Ctrl+V with wScan == 0) so
+// Flutter's KeyboardKeyEmbedderHandler resolves PhysicalKeyboardKey across all
+// keyboard layouts (including Russian/Cyrillic and other non-Latin layouts).
+void NormalizeSyntheticKeyboardMessage(MSG* msg) {
+  if (msg == nullptr) {
+    return;
+  }
+  if (msg->message != WM_KEYDOWN && msg->message != WM_KEYUP &&
+      msg->message != WM_SYSKEYDOWN && msg->message != WM_SYSKEYUP) {
+    return;
+  }
+  const UINT existing_scancode =
+      static_cast<UINT>((msg->lParam >> 16) & 0xFF);
+  if (existing_scancode != 0) {
+    return;
+  }
+  UINT vk = static_cast<UINT>(msg->wParam);
+  if (vk == VK_PACKET || vk == VK_PROCESSKEY) {
+    return;
+  }
+  if (vk == VK_CONTROL) {
+    vk = VK_LCONTROL;
+  } else if (vk == VK_SHIFT) {
+    vk = VK_LSHIFT;
+  } else if (vk == VK_MENU) {
+    vk = VK_LMENU;
+  }
+  const UINT mapped = ::MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX);
+  const UINT scancode = mapped & 0xFF;
+  if (scancode == 0) {
+    return;
+  }
+  msg->lParam |= (static_cast<LPARAM>(scancode) << 16);
+  if ((mapped & 0xFF00) == 0xE000) {
+    msg->lParam |= (static_cast<LPARAM>(1) << 24);
+  }
+}
+
 }  // namespace
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
@@ -363,6 +402,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // Keep Dart UI frames on a dedicated thread so animations never stall
   // behind Win32/DWM presentation on high-refresh displays.
   project.set_ui_thread_policy(flutter::UIThreadPolicy::RunOnSeparateThread);
+  // Explicitly request the Impeller rendering backend on Windows.
+  project.set_impeller_switch(flutter::ImpellerSwitch::Enabled);
 
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
@@ -380,6 +421,23 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   ::MSG msg;
   while (::GetMessage(&msg, nullptr, 0, 0)) {
+    const HWND root_hwnd = window.GetHandle();
+    const bool is_app_hwnd =
+        root_hwnd != nullptr &&
+        (msg.hwnd == root_hwnd || ::IsChild(root_hwnd, msg.hwnd) != FALSE);
+    if (is_app_hwnd) {
+      NormalizeSyntheticKeyboardMessage(&msg);
+      if (msg.message == WM_PASTE) {
+        window.NotifyNativePaste();
+        continue;
+      }
+      if (msg.message == WM_KEYDOWN && msg.wParam == 'V' &&
+          (msg.lParam & (static_cast<LPARAM>(1) << 30)) == 0 &&
+          ((::GetKeyState(VK_CONTROL) & 0x8000) != 0) &&
+          ((::GetKeyState(VK_MENU) & 0x8000) == 0)) {
+        window.NotifyNativePaste();
+      }
+    }
     ::TranslateMessage(&msg);
     ::DispatchMessage(&msg);
   }
