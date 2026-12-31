@@ -140,6 +140,7 @@ class _QuotaUsageSettingsState extends State<QuotaUsageSettings> {
       listenable: Listenable.merge([
         _ctrl.serverChanges,
         _ctrl.settingsChanges,
+        _ctrl.mainConversationChanges,
       ]),
       builder: (context, _) => _buildPage(context),
     );
@@ -496,6 +497,16 @@ class _QuotaUsageSettingsState extends State<QuotaUsageSettings> {
                     labelColor: scheme.primary,
                     valueColor: scheme.primary,
                   ),
+                  if (_ctrl.settings.sharedQuotaSubscription &&
+                      chart.currentExternalPct >= 0.5)
+                    _kpiColumn(
+                      context,
+                      valueKey: const ValueKey('usage_external_pct'),
+                      label: context.tr('External'),
+                      numericValue: chart.currentExternalPct,
+                      labelColor: scheme.tertiary,
+                      valueColor: scheme.tertiary,
+                    ),
                   AnimatedSwitcher(
                     duration: MediaQuery.disableAnimationsOf(context)
                         ? Duration.zero
@@ -590,6 +601,75 @@ class _QuotaUsageSettingsState extends State<QuotaUsageSettings> {
             ],
           ),
         ],
+
+        SettingsHeading(
+          context.tr('Tracking accuracy'),
+          subtitle: context.tr(
+            'Filter out quota spent on other devices or by family group members.',
+          ),
+        ),
+        SettingsGroup(
+          children: [
+            switchTile(
+              context,
+              title: context.tr('Shared / family subscription'),
+              subtitle: context.tr(
+                'Count limit burn only during local activity and skip initial cold-start seeding.',
+              ),
+              value: _ctrl.settings.sharedQuotaSubscription,
+              onChanged: (v) => _ctrl.updateClientSettings(
+                _ctrl.settings.copyWith(sharedQuotaSubscription: v),
+              ),
+            ),
+            if (_ctrl.conversationTokenUsage case final localTokens?
+                when localTokens.hasData)
+              SettingsTile(
+                child: Row(
+                  children: [
+                    Icon(
+                      Symbols.token_rounded,
+                      size: 18,
+                      color: scheme.primary,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            context.tr('Active conversation tokens'),
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              fontWeight: FontWeight.w500,
+                              color: scheme.onSurface,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            context.tr(
+                              'Exact local token count (unaffected by shared quota).',
+                            ),
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Text(
+                      localTokens.compactLabelFor(lang),
+                      key: const ValueKey('usage_local_tokens'),
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: scheme.primary,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
       ],
     );
   }
@@ -694,6 +774,7 @@ class _QuotaUsageSettingsState extends State<QuotaUsageSettings> {
 
   Widget _kpiColumn(
     BuildContext context, {
+    Key? valueKey,
     required String label,
     required double numericValue,
     required Color labelColor,
@@ -726,6 +807,7 @@ class _QuotaUsageSettingsState extends State<QuotaUsageSettings> {
               curve: ExpressiveMotion.emphasizedDecelerate,
               builder: (context, val, _) => Text(
                 '${val.round()}',
+                key: valueKey,
                 style: theme.textTheme.headlineMedium?.copyWith(
                   color: valueColor,
                   fontWeight: FontWeight.w600,

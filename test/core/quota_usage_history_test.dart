@@ -454,5 +454,95 @@ void main() {
         expect(chart.currentPct, 0.0);
       },
     );
+
+    test(
+      'sharedSubscription skips cold-start seeding and separates idle external burn from local burn',
+      () {
+        final history = QuotaUsageHistory();
+        final t0 = DateTime(2026, 5, 10, 10, 0);
+        final reset1 = DateTime(2026, 5, 10, 15, 0);
+
+        // Cold start at 60% remaining on a family plan must NOT seed 40% local burn.
+        final s0 = _snap(fetchedAt: t0, gemini5h: 0.60, gemini5hReset: reset1);
+        expect(
+          history.recordTransition(
+            accountId: 'default',
+            accountEmail: 'fam@example.com',
+            previous: null,
+            current: s0,
+            sharedSubscription: true,
+            hadLocalActivity: false,
+          ),
+          isFalse,
+        );
+        expect(history.samples, isEmpty);
+
+        // Family member burns 20% (60% -> 40%) while this client is idle.
+        final s1 = _snap(
+          fetchedAt: DateTime(2026, 5, 10, 10, 20),
+          gemini5h: 0.40,
+          gemini5hReset: reset1,
+        );
+        expect(
+          history.recordTransition(
+            accountId: 'default',
+            accountEmail: 'fam@example.com',
+            previous: s0,
+            current: s1,
+            sharedSubscription: true,
+            hadLocalActivity: false,
+          ),
+          isTrue,
+        );
+
+        // Local user sends a request and burns 12% (40% -> 28%).
+        final s2 = _snap(
+          fetchedAt: DateTime(2026, 5, 10, 10, 35),
+          gemini5h: 0.28,
+          gemini5hReset: reset1,
+        );
+        expect(
+          history.recordTransition(
+            accountId: 'default',
+            accountEmail: 'fam@example.com',
+            previous: s1,
+            current: s2,
+            sharedSubscription: true,
+            hadLocalActivity: true,
+          ),
+          isTrue,
+        );
+
+        final sample = history.samples.singleWhere(
+          (s) => s.groupKey == 'gemini' && s.window == '5h',
+        );
+        expect(sample.burnedPct, closeTo(12.0, 0.01));
+        expect(sample.externalBurnedPct, closeTo(20.0, 0.01));
+
+        // Chart shows only local 12% on bars and exposes 20% as currentExternalPct.
+        final chart = history.buildChart(
+          range: QuotaUsageRange.days,
+          now: DateTime(2026, 5, 10, 10, 40),
+          window: '5h',
+          accountId: 'default',
+          accountEmail: 'fam@example.com',
+          groupKey: 'gemini',
+        );
+        expect(chart.currentPct, closeTo(12.0, 0.01));
+        expect(chart.currentExternalPct, closeTo(20.0, 0.01));
+
+        // JSON round-trip preserves both local and external burn.
+        final reloaded = QuotaUsageHistory();
+        reloaded.loadFromJsonList(
+          history.toJsonList(),
+          DateTime(2026, 5, 10, 10, 40),
+        );
+        final roundTripped = reloaded.samples.singleWhere(
+          (s) => s.groupKey == 'gemini' && s.window == '5h',
+        );
+        expect(roundTripped.burnedPct, closeTo(12.0, 0.01));
+        expect(roundTripped.externalBurnedPct, closeTo(20.0, 0.01));
+      },
+    );
   });
 }

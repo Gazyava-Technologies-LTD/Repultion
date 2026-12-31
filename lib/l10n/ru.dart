@@ -2217,4 +2217,16 @@ const russian = <String, String>{
   'Invalid SSH key path.': 'Некорректный путь к SSH-ключу.',
   'Invalid SSH host or key path.': 'Некорректный SSH-хост или путь к ключу.',
   'Key: {0}': 'Ключ: {0}',
+
+  // Family / shared quota tracking
+  'Tracking accuracy': 'Точность учёта',
+  'Filter out quota spent on other devices or by family group members.':
+      'Отфильтровывать расход лимита на других устройствах или участниками семейной группы.',
+  'Shared / family subscription': 'Семейная / общая подписка',
+  'Count limit burn only during local activity and skip initial cold-start seeding.':
+      'Учитывать расход лимита только во время локальной активности и не записывать остаток при запуске.',
+  'External': 'Внешний',
+  'Active conversation tokens': 'Токены активного диалога',
+  'Exact local token count (unaffected by shared quota).':
+      'Точный локальный подсчёт токенов (не зависит от общего лимита).',
 };

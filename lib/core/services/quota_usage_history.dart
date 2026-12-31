@@ -19,6 +19,7 @@ class QuotaBurnSample {
     required this.groupKey,
     required this.window,
     required this.burnedPct,
+    this.externalBurnedPct = 0.0,
   });
 
   final int hourEpochMs;
@@ -27,17 +28,20 @@ class QuotaBurnSample {
   final String groupKey; // 'gemini' | 'claude' | other normalized key
   final String window; // '5h' | 'weekly'
   final double burnedPct;
+  final double externalBurnedPct;
 
   DateTime get hourLocal => DateTime.fromMillisecondsSinceEpoch(hourEpochMs);
 
-  QuotaBurnSample copyWith({double? burnedPct}) => QuotaBurnSample(
-    hourEpochMs: hourEpochMs,
-    accountId: accountId,
-    accountEmail: accountEmail,
-    groupKey: groupKey,
-    window: window,
-    burnedPct: burnedPct ?? this.burnedPct,
-  );
+  QuotaBurnSample copyWith({double? burnedPct, double? externalBurnedPct}) =>
+      QuotaBurnSample(
+        hourEpochMs: hourEpochMs,
+        accountId: accountId,
+        accountEmail: accountEmail,
+        groupKey: groupKey,
+        window: window,
+        burnedPct: burnedPct ?? this.burnedPct,
+        externalBurnedPct: externalBurnedPct ?? this.externalBurnedPct,
+      );
 
   Map<String, dynamic> toJson() => {
     'h': hourEpochMs,
@@ -46,6 +50,8 @@ class QuotaBurnSample {
     'g': groupKey,
     'w': window,
     'p': double.parse(burnedPct.toStringAsFixed(2)),
+    if (externalBurnedPct > 0)
+      'x': double.parse(externalBurnedPct.toStringAsFixed(2)),
   };
 
   static QuotaBurnSample? tryFromJson(Object? raw) {
@@ -56,8 +62,10 @@ class QuotaBurnSample {
     final g = raw['g']?.toString() ?? '';
     final w = raw['w']?.toString() ?? '';
     final p = (raw['p'] as num?)?.toDouble();
+    final x = (raw['x'] as num?)?.toDouble() ?? 0.0;
     if (h == null || a.isEmpty || g.isEmpty || w.isEmpty) return null;
     if (p == null || !p.isFinite || p < 0 || p > 10000) return null;
+    if (!x.isFinite || x < 0 || x > 10000) return null;
     return QuotaBurnSample(
       hourEpochMs: h,
       accountId: a,
@@ -65,6 +73,7 @@ class QuotaBurnSample {
       groupKey: g,
       window: w,
       burnedPct: p,
+      externalBurnedPct: x,
     );
   }
 }
@@ -96,6 +105,7 @@ class QuotaUsageChartSummary {
     required this.peakPct,
     required this.trend,
     required this.hasHistoricalBaseline,
+    this.currentExternalPct = 0.0,
   });
 
   final QuotaUsageRange range;
@@ -105,6 +115,7 @@ class QuotaUsageChartSummary {
   final double peakPct;
   final QuotaComparisonTrend trend;
   final bool hasHistoricalBaseline;
+  final double currentExternalPct;
 }
 
 /// Normalizes a quota group display name into a stable short key.
@@ -143,11 +154,20 @@ class QuotaUsageHistory {
 
   /// Records percentage burn between [previous] and [current] snapshots for
   /// [accountId] + [accountEmail]. Returns `true` if any burn was added.
+  ///
+  /// When [sharedSubscription] is `true` (e.g. a family plan sharing one quota
+  /// pool across members/devices):
+  /// - Cold-start seeding (`previous == null`) is skipped so pre-existing
+  ///   spend by other members is never attributed to the current hour.
+  /// - Deltas observed while [hadLocalActivity] is `false` are tracked in
+  ///   [QuotaBurnSample.externalBurnedPct] rather than local [QuotaBurnSample.burnedPct].
   bool recordTransition({
     required String accountId,
     String accountEmail = '',
     required AccountQuotaSnapshot? previous,
     required AccountQuotaSnapshot current,
+    bool sharedSubscription = false,
+    bool hadLocalActivity = true,
   }) {
     var changed = false;
     final normalizedEmail = normalizeQuotaAccountEmail(accountEmail);
@@ -174,11 +194,14 @@ class QuotaUsageHistory {
 
         double deltaPct = 0;
         if (prevBucket == null) {
-          // Cold start: seed current hour only if no bucket exists yet so the
-          // dashboard reflects live spent quota immediately.
-          final key = (hourMs, accountId, normalizedEmail, groupKey, window);
-          if (!_buckets.containsKey(key) && currFrac < 0.999) {
-            deltaPct = (1.0 - currFrac) * 100.0;
+          // Cold start: seed current hour only for solo subscriptions so a
+          // shared/family plan never dumps other members' prior spend into the
+          // local hour on app startup.
+          if (!sharedSubscription) {
+            final key = (hourMs, accountId, normalizedEmail, groupKey, window);
+            if (!_buckets.containsKey(key) && currFrac < 0.999) {
+              deltaPct = (1.0 - currFrac) * 100.0;
+            }
           }
         } else {
           final prevFrac = prevBucket.remainingFraction.clamp(0.0, 1.0);
@@ -200,14 +223,25 @@ class QuotaUsageHistory {
         }
 
         if (deltaPct >= 0.05) {
-          addBurn(
-            hourEpochMs: hourMs,
-            accountId: accountId,
-            accountEmail: normalizedEmail,
-            groupKey: groupKey,
-            window: window,
-            burnedPct: deltaPct,
-          );
+          if (sharedSubscription && !hadLocalActivity) {
+            addExternalBurn(
+              hourEpochMs: hourMs,
+              accountId: accountId,
+              accountEmail: normalizedEmail,
+              groupKey: groupKey,
+              window: window,
+              externalBurnedPct: deltaPct,
+            );
+          } else {
+            addBurn(
+              hourEpochMs: hourMs,
+              accountId: accountId,
+              accountEmail: normalizedEmail,
+              groupKey: groupKey,
+              window: window,
+              burnedPct: deltaPct,
+            );
+          }
           changed = true;
         }
       }
@@ -239,6 +273,32 @@ class QuotaUsageHistory {
       groupKey: groupKey,
       window: window,
       burnedPct: nextPct,
+      externalBurnedPct: existing?.externalBurnedPct ?? 0.0,
+    );
+  }
+
+  void addExternalBurn({
+    required int hourEpochMs,
+    required String accountId,
+    String accountEmail = '',
+    required String groupKey,
+    required String window,
+    required double externalBurnedPct,
+  }) {
+    if (!externalBurnedPct.isFinite || externalBurnedPct <= 0) return;
+    final normalizedEmail = normalizeQuotaAccountEmail(accountEmail);
+    final key = (hourEpochMs, accountId, normalizedEmail, groupKey, window);
+    final existing = _buckets[key];
+    final nextExt = ((existing?.externalBurnedPct ?? 0.0) + externalBurnedPct)
+        .clamp(0.0, 10000.0);
+    _buckets[key] = QuotaBurnSample(
+      hourEpochMs: hourEpochMs,
+      accountId: accountId,
+      accountEmail: normalizedEmail,
+      groupKey: groupKey,
+      window: window,
+      burnedPct: existing?.burnedPct ?? 0.0,
+      externalBurnedPct: nextExt,
     );
   }
 
@@ -288,8 +348,16 @@ class QuotaUsageHistory {
         sample.window,
       );
       final existing = _buckets[key];
-      if (existing == null || sample.burnedPct > existing.burnedPct) {
+      if (existing == null) {
         _buckets[key] = sample;
+      } else {
+        _buckets[key] = existing.copyWith(
+          burnedPct: math.max(existing.burnedPct, sample.burnedPct),
+          externalBurnedPct: math.max(
+            existing.externalBurnedPct,
+            sample.externalBurnedPct,
+          ),
+        );
       }
     }
     prune(now);
@@ -332,13 +400,19 @@ class QuotaUsageHistory {
     }).toList();
 
     final byHour = <int, double>{};
+    final externalByHour = <int, double>{};
     for (final s in filtered) {
       byHour[s.hourEpochMs] = (byHour[s.hourEpochMs] ?? 0.0) + s.burnedPct;
+      if (s.externalBurnedPct > 0) {
+        externalByHour[s.hourEpochMs] =
+            (externalByHour[s.hourEpochMs] ?? 0.0) + s.externalBurnedPct;
+      }
     }
 
     final bars = <QuotaChartBar>[];
     double baselineSum = 0.0;
     int baselineCount = 0;
+    double currentExternalPct = 0.0;
 
     switch (range) {
       case QuotaUsageRange.hours:
@@ -348,6 +422,8 @@ class QuotaUsageHistory {
           localNow.day,
           localNow.hour,
         );
+        currentExternalPct =
+            externalByHour[currentHourStart.millisecondsSinceEpoch] ?? 0.0;
         for (var i = 23; i >= 0; i--) {
           final slot = currentHourStart.subtract(Duration(hours: i));
           final val = byHour[slot.millisecondsSinceEpoch] ?? 0.0;
@@ -388,6 +464,17 @@ class QuotaUsageHistory {
             if (h <= cutoffHour) toCutoff += v;
           }
           final isCurrent = d == 0;
+          if (isCurrent) {
+            for (var h = 0; h <= cutoffHour; h++) {
+              final ms = DateTime(
+                dayStart.year,
+                dayStart.month,
+                dayStart.day,
+                h,
+              ).millisecondsSinceEpoch;
+              currentExternalPct += externalByHour[ms] ?? 0.0;
+            }
+          }
           final wd = weekdayLabels[(dayStart.weekday - 1).clamp(0, 6)];
           final dateLabel =
               '$wd ${dayStart.day.toString().padLeft(2, '0')}.${dayStart.month.toString().padLeft(2, '0')}';
@@ -434,6 +521,21 @@ class QuotaUsageHistory {
             }
           }
           final isCurrent = w == 0;
+          if (isCurrent) {
+            for (var dayOff = 0; dayOff <= cutoffDayOffset; dayOff++) {
+              final day = weekStart.add(Duration(days: dayOff));
+              final maxH = dayOff < cutoffDayOffset ? 23 : cutoffHour;
+              for (var h = 0; h <= maxH; h++) {
+                final ms = DateTime(
+                  day.year,
+                  day.month,
+                  day.day,
+                  h,
+                ).millisecondsSinceEpoch;
+                currentExternalPct += externalByHour[ms] ?? 0.0;
+              }
+            }
+          }
           final weekLabel = isCurrent
               ? '${weekPrefix}4'
               : '$weekPrefix${4 - w}';
@@ -482,6 +584,7 @@ class QuotaUsageHistory {
       peakPct: peakPct,
       trend: trend,
       hasHistoricalBaseline: hasBaseline,
+      currentExternalPct: currentExternalPct,
     );
   }
 }

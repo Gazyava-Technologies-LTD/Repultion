@@ -36,6 +36,8 @@ class QuotaService {
     required this._scheduleNextPoll,
     required this._callQuotaForAccount,
     this._resolveCacheFile,
+    this._readSharedQuotaSubscription,
+    this._readHasActiveLocalRun,
   });
 
   final ServerSession _session;
@@ -64,6 +66,10 @@ class QuotaService {
   final void Function({bool onlyIfFaster}) _scheduleNextPoll;
   final AccountQuotaSnapshot? Function(AccountProfile) _callQuotaForAccount;
   final File? Function()? _resolveCacheFile;
+  final bool Function()? _readSharedQuotaSubscription;
+  final bool Function(String profileId)? _readHasActiveLocalRun;
+
+  static const Duration _localActivityGraceWindow = Duration(seconds: 90);
 
   static const int _quotaProbeConcurrency = 2;
   static int _atomicWriteSeq = 0;
@@ -90,6 +96,7 @@ class QuotaService {
   _accountQuotas = {};
 
   final Set<QuotaKey> _dirtyAccounts = {};
+  final Map<QuotaKey, DateTime> _lastLocalActivityAt = {};
   final Map<QuotaKey, DateTime> _failedAutoProbeAt = {};
 
   final Map<QuotaKey, ({Object token, bool forced})> _quotaRequests = {};
@@ -115,6 +122,7 @@ class QuotaService {
   void markAccountQuotaDirty(AccountProfile account) {
     final key = (id: account.id, email: account.email);
     _failedAutoProbeAt.remove(key);
+    _lastLocalActivityAt[key] = _quotaNow();
     if (_dirtyAccounts.add(key)) {
       _schedulePersistQuotas();
     }
@@ -262,12 +270,28 @@ class QuotaService {
       return null;
     }
     final previousSnapshot = _accountQuotas[key]?.snapshot;
+    final sharedSub = _readSharedQuotaSubscription?.call() ?? false;
+    final activeNow = _readHasActiveLocalRun?.call(key.id) ?? false;
+    if (activeNow) {
+      _lastLocalActivityAt[key] = snapshot.fetchedAt;
+    }
+    final lastAct = _lastLocalActivityAt[key];
+    final hadLocalActivity =
+        _dirtyAccounts.contains(key) ||
+        activeNow ||
+        (lastAct != null &&
+            previousSnapshot != null &&
+            !lastAct.isBefore(
+              previousSnapshot.fetchedAt.subtract(_localActivityGraceWindow),
+            ));
     _accountQuotas[key] = (snapshot: snapshot, retry: false);
     _usageHistory.recordTransition(
       accountId: key.id,
       accountEmail: key.email,
       previous: previousSnapshot,
       current: snapshot,
+      sharedSubscription: sharedSub,
+      hadLocalActivity: hadLocalActivity,
     );
     _dirtyAccounts.remove(key);
     _failedAutoProbeAt.remove(key);

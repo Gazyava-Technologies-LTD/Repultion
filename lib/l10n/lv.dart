@@ -1908,4 +1908,16 @@ const latvian = <String, String>{
   'Invalid SSH key path.': 'Nederīgs SSH atslēgas ceļš.',
   'Invalid SSH host or key path.': 'Nederīgs SSH resursdators vai atslēgas ceļš.',
   'Key: {0}': 'Atslēga: {0}',
+
+  // Family / shared quota tracking
+  'Tracking accuracy': 'Uzskaites precizitāte',
+  'Filter out quota spent on other devices or by family group members.':
+      'Filtrēt kvotas patēriņu citās ierīcēs vai ģimenes grupas dalībniekiem.',
+  'Shared / family subscription': 'Koplietots / ģimenes abonements',
+  'Count limit burn only during local activity and skip initial cold-start seeding.':
+      'Skaitīt limita patēriņu tikai lokālās aktivitātes laikā un izlaist sākotnējo atlikumu palaišanā.',
+  'External': 'Ārējais',
+  'Active conversation tokens': 'Aktīvās sarunas tokeni',
+  'Exact local token count (unaffected by shared quota).':
+      'Precīzs lokālais tokenu skaits (neietekmē koplietotā kvota).',
 };

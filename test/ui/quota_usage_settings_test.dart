@@ -384,6 +384,61 @@ void main() {
       expect(find.textContaining('15%'), findsWidgets);
     },
   );
+
+  testWidgets(
+    'Shared / family subscription toggle persists setting and surfaces External burn KPI',
+    (tester) async {
+      final now = DateTime(2026, 5, 15, 14, 30);
+      final ctrl = _seededUsageController(now: now);
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+      await tester.pump(const Duration(milliseconds: 450));
+
+      ctrl.quotaUsageHistory.addExternalBurn(
+        hourEpochMs: QuotaUsageHistory.floorHourMs(now),
+        accountId: 'default',
+        accountEmail: 'user@example.com',
+        groupKey: 'gemini',
+        window: '5h',
+        externalBurnedPct: 24.0,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAgyTheme(
+            brightness: Brightness.dark,
+            seedColor: const Color(0xFF1A73E8),
+          ),
+          supportedLocales: supportedUiLocales,
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          home: Scaffold(body: QuotaUsageSettings(ctrl)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Hidden while sharedQuotaSubscription is off.
+      expect(ctrl.settings.sharedQuotaSubscription, isFalse);
+      expect(find.byKey(const ValueKey('usage_external_pct')), findsNothing);
+
+      final toggleLabel = find.text('Shared / family subscription');
+      await Scrollable.ensureVisible(
+        tester.element(toggleLabel),
+        alignment: 0.5,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(toggleLabel);
+      await tester.pumpAndSettle();
+
+      expect(ctrl.settings.sharedQuotaSubscription, isTrue);
+      expect(find.byKey(const ValueKey('usage_external_pct')), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('usage_external_pct')))
+            .data,
+        '24',
+      );
+    },
+  );
 }
 
 class _MixedWindowQuotaBackend extends FakeNativeBackend {
