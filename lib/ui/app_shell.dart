@@ -823,8 +823,8 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
           )
         : null;
 
-    // Interpolate the widths together on a single M3E spatial spring (with
-    // keqdroid-style 2-frame pre-warm when opening the inspector from closed).
+    // Interpolate the widths together on a single M3E spatial spring (with a
+    // 2-frame pre-warm when opening the inspector from closed).
     return WorkspaceSplitAnimator(
       widths: widths,
       animate: animatePanels,

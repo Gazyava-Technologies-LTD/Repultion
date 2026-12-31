@@ -1400,14 +1400,13 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   }
 }
 
-/// Spring-driven inspector tab switcher modeled on keqdroid's
-/// `KequiDesktopTabSwitcher`:
+/// Spring-driven inspector tab switcher:
 /// - Keeps [InspectorTab.diffs] alive in [Offstage] + muted [TickerMode] once
 ///   visited (evicted on conversation/server scope change or cache clear) so
 ///   switching Review -> Files -> Review is instantaneous with zero sliver
 ///   re-inflation.
-/// - Uses an overlap fade + subtle spring slide during tab switches, with zero
-///   `Opacity` (`saveLayer`) at rest or on initial panel open.
+/// - Uses a subtle spring slide during tab switches, with zero `Opacity`
+///   (`saveLayer`) at rest or on initial panel open.
 class _InspectorTabSwitcher extends StatefulWidget {
   const _InspectorTabSwitcher({
     required this.activeTab,

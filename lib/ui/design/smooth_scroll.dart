@@ -14,7 +14,7 @@ const _desktopPlatforms = {
 bool get _isDesktopPlatform =>
     !kIsWeb && _desktopPlatforms.contains(defaultTargetPlatform);
 
-// Smooth exponential glide matching keqdroid's desktop feel (silky at 144/180Hz).
+// Smooth exponential glide tuned for desktop 144/180Hz displays.
 const double _kSmoothTau = 0.08;
 
 class SmoothScrollController extends ScrollController {
@@ -215,7 +215,7 @@ class _SmoothWheelActivity extends ScrollActivity {
 }
 
 /// Convenience wrapper providing an owned [SmoothScrollController] on desktop
-/// platforms (matching keqdroid's `SmoothScroll` widget).
+/// platforms.
 class SmoothScroll extends StatefulWidget {
   const SmoothScroll({super.key, required this.builder});
 

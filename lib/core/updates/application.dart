@@ -111,7 +111,7 @@ class AppUpdateController extends ChangeNotifier {
   bool get shouldShowBanner => _state.showBanner;
 
   /// Returns `true` when the update dialog should be prompted automatically
-  /// according to the KeqDroid cadence (at most once per session and once per
+  /// (at most once per session and once per
   /// [AppUpdateState.promptIntervalDays] days, respecting [skippedVersion]).
   bool get shouldAutoPrompt {
     if (!_state.hasUpdate || _state.isSkipped || _state.isBusy) return false;

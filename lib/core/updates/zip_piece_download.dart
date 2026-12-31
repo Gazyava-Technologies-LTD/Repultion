@@ -15,7 +15,7 @@ const Duration _kRangeDeadline = Duration(minutes: 20);
 
 /// Assembles an updated ZIP archive by reusing unchanged entries from a local
 /// cached ZIP ([base]) and downloading only the changed byte ranges via HTTP
-/// `Range` requests (ported from KeqDroid's `ZipPieceDownload`).
+/// `Range` requests.
 class ZipPieceDownload {
   ZipPieceDownload._();
 

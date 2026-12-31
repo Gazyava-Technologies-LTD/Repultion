@@ -261,7 +261,7 @@ void main() {
   );
 
   testWidgets(
-    'AppVersionUpdateCard shows KeqDroid-style status and opens AppUpdateDialog on available release',
+    'AppVersionUpdateCard shows status and opens AppUpdateDialog on available release',
     (tester) async {
       final tmp = Directory.systemTemp.createTempSync(
         'repultion_about_upd_test_',
@@ -274,7 +274,7 @@ void main() {
         {
           'tag_name': 'v0.9.0',
           'name': 'v0.9.0',
-          'body': 'KeqDroid style release notes',
+          'body': 'Release notes preview',
           'html_url':
               'https://github.com/Gazyava-Technologies-LTD/Repultion/releases/tag/v0.9.0',
           'published_at': '2026-06-01T10:00:00Z',

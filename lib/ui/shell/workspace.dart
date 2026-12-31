@@ -193,10 +193,10 @@ class MainWorkspace extends StatelessWidget {
   }
 }
 
-/// Keep-alive section deck modeled on keqdroid's `_HomeTabPage`: keeps
-/// `ChatPage` mounted offstage with tickers disabled while browsing
-/// `Extensions` (and vice versa once visited) so switching sections incurs
-/// zero widget re-inflation and uses a single GPU-composited incoming fade.
+/// Keep-alive section deck: keeps `ChatPage` mounted offstage with tickers
+/// disabled while browsing `Extensions` (and vice versa once visited) so
+/// switching sections incurs zero widget re-inflation and avoids saveLayer
+/// crossfades.
 class _KeepAliveSectionDeck extends StatefulWidget {
   const _KeepAliveSectionDeck({
     required this.section,

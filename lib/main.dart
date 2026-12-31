@@ -349,7 +349,7 @@ class _AgyClientAppState extends State<AgyClientApp>
           debugShowCheckedModeBanner: false,
           themeMode: mode,
           // AnimatedTheme rebuilds the entire widget tree on every frame during
-          // theme/accent switches; snap cleanly as in keqdroid.
+          // theme/accent switches; snap cleanly instead.
           themeAnimationDuration: Duration.zero,
           theme: _getCachedTheme(Brightness.light, lightDynamic),
           darkTheme: _getCachedTheme(Brightness.dark, darkDynamic),

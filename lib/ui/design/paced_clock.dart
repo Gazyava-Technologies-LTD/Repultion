@@ -5,7 +5,7 @@ import 'dart:ui' show FramePhase, FrameTiming;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 
-/// VSync-aligned clock for continuous activity indicators, modeled on keqdroid.
+/// VSync-aligned clock for continuous activity indicators.
 ///
 /// Caps continuous background animations at ~60 FPS (stride-aligned to the
 /// display refresh rate, e.g. every 3rd vsync on 180Hz, every 2nd on 120Hz/144Hz)

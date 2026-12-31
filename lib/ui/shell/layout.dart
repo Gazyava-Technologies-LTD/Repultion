@@ -32,8 +32,7 @@ class WorkspaceWidthsTween extends Tween<WorkspaceWidths> {
   );
 }
 
-/// Spring-driven split workspace host modeled on keqdroid's panel and
-/// pre-warm architecture:
+/// Spring-driven split workspace host with behind-workspace pre-warming:
 ///
 /// 1. Drives sidebar, split-chat, and inspector widths together on a single
 ///    interruptible M3E spatial spring ([ExpressiveMotion.panelSpring]) with

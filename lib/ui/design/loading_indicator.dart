@@ -9,7 +9,7 @@ import 'paced_clock.dart';
 /// Shared vsync-aligned clock for continuous background activity spinners
 /// ([AgyLoadingIndicator], [AgyExpressiveLoadingIndicator], [AgyFourDotSpinner]).
 ///
-/// Backed by [PacedClock] (modeled on keqdroid): runs at ~60/72 FPS aligned
+/// Backed by [PacedClock]: runs at ~60/72 FPS aligned
 /// to real display vsyncs (e.g. every 3rd vsync on 180Hz, every 2nd on
 /// 120/144Hz), automatically backs off to 30 FPS under frame pressure via
 /// [FramePaceGovernor], and completely stops when no spinner is visible.

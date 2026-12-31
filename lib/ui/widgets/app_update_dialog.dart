@@ -94,8 +94,8 @@ Future<void> showAppUpdateDialog(
   }
 }
 
-/// KeqDroid-style version & update card with live status badge, circular
-/// tonal refresh button, snackbar feedback, and inline update callout.
+/// Version & update card with live status badge, circular tonal refresh
+/// button, snackbar feedback, and inline update callout.
 class AppVersionUpdateCard extends StatefulWidget {
   const AppVersionUpdateCard(this.updater, {super.key});
 

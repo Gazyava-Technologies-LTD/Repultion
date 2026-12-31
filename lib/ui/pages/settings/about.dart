@@ -10,7 +10,7 @@ import '../../design/design.dart';
 import '../../widgets/app_update_dialog.dart';
 import 'controls.dart';
 
-/// KeqDroid-inspired About page placed directly under Settings → Usage.
+/// About page placed directly under Settings → Usage.
 /// Displays Repultion app identity and the three core contributors resolved
 /// live by their permanent numeric GitHub IDs.
 class AboutSettings extends StatefulWidget {
@@ -78,7 +78,7 @@ class _AboutSettingsState extends State<AboutSettings> {
       title: context.tr('About'),
       subtitle: context.tr('Repultion desktop client for Antigravity.'),
       children: [
-        // Top app card + GitHub repository link (KeqDroid ExpressiveGroup style)
+        // Top app card + GitHub repository link
         ExpressiveGroup(
           children: [
             ExpressiveGroupTile(
@@ -173,14 +173,14 @@ class _AboutSettingsState extends State<AboutSettings> {
 
         const SizedBox(height: 12),
 
-        // KeqDroid-style version & update card
+        // Version & update card
         AppVersionUpdateCard(ctrl.appUpdater),
 
         ExpressiveSectionHeader(
           context.tr('This project wouldn\'t be possible without these people'),
         ),
 
-        // Core contributors list (3 pinned GitHub IDs, KeqDroid _AuthorGroup style)
+        // Core contributors list (3 pinned GitHub IDs)
         ExpressiveGroup(
           children: [
             for (var i = 0; i < _contributors.length; i++)
@@ -196,7 +196,7 @@ class _AboutSettingsState extends State<AboutSettings> {
 
         ExpressiveSectionHeader(context.tr('Special thanks')),
 
-        // Special thanks card (e.g. Lemonochka / keqdroid inspiration)
+        // Special thanks card
         ExpressiveGroup(
           children: [
             for (var i = 0; i < _specialThanks.length; i++)
@@ -213,7 +213,7 @@ class _AboutSettingsState extends State<AboutSettings> {
 
         ExpressiveSectionHeader(context.tr('Organization')),
 
-        // Organization card in the same KeqDroid style
+        // Organization card
         ExpressiveGroup(
           children: [
             _ContributorTile(

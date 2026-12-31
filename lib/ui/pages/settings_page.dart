@@ -323,9 +323,8 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 }
 
-/// Keep-alive page deck for Settings categories modeled on keqdroid's
-/// `_HomeTabPage`: visited pages stay mounted offstage with tickers disabled
-/// inside [RepaintBoundary], eliminating re-inflation spikes and double
+/// Keep-alive page deck for Settings categories: visited pages stay mounted
+/// offstage with tickers disabled, eliminating re-inflation spikes and double
 /// saveLayer crossfades on 180Hz+ displays.
 class _SettingsPageDeck extends StatefulWidget {
   const _SettingsPageDeck({

@@ -71,7 +71,7 @@ abstract final class ExpressiveMotion {
   static const emphasizedDecelerate = Cubic(0.05, 0.7, 0.1, 1.0);
   static const emphasizedAccelerate = Cubic(0.3, 0.0, 0.8, 0.15);
 
-  /// M3 Expressive spatial springs (matching keqdroid).
+  /// M3 Expressive spatial springs.
   static const spatialFast = SpringDescription(
     mass: 1.0,
     stiffness: 800.0,

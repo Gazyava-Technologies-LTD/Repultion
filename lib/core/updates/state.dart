@@ -5,7 +5,7 @@ import 'releases.dart';
 /// Allowed values for automatic update prompt interval in days (`0` = never).
 const List<int> kAppUpdatePromptIntervals = [1, 3, 7, 0];
 
-/// Default automatic update prompt interval in days (matches KeqDroid).
+/// Default automatic update prompt interval in days.
 const int kDefaultAppUpdatePromptIntervalDays = 1;
 
 /// Lifecycle phase of the in-app OTA update state machine.

@@ -1884,7 +1884,7 @@ const latvian = <String, String>{
       'Lūdzu, verificējiet savu kontu, lai turpinātu lietot Antigravity.',
   'Learn more': 'Uzzināt vairāk',
 
-  // KeqDroid-style updater UI & intervals
+  // Updater UI & prompt intervals
   'App version': 'Lietotnes versija',
   'New version available': 'Pieejama jauna versija',
   'Check failed': 'Pārbaude neizdevās',

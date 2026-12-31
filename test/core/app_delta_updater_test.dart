@@ -128,7 +128,7 @@ Uint8List _buildTestZip(Map<String, Uint8List> files) {
 }
 
 void main() {
-  group('ZipLayout & ZipPieceDownload (KeqDroid delta ZIP)', () {
+  group('ZipLayout & ZipPieceDownload (delta ZIP)', () {
     test(
       'assembles updated ZIP reusing unchanged entries via HTTP Range requests',
       () async {

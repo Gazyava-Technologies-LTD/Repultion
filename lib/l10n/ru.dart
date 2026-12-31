@@ -2193,7 +2193,7 @@ const russian = <String, String>{
       'Чтобы продолжить работу в Antigravity, пройдите проверку аккаунта.',
   'Learn more': 'Подробнее',
 
-  // KeqDroid-style updater UI & intervals
+  // Updater UI & prompt intervals
   'App version': 'Версия приложения',
   'New version available': 'Доступна новая версия',
   'Check failed': 'Ошибка проверки',
