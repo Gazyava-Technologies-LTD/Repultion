@@ -193,4 +193,25 @@ void main() {
       await tester.pump();
     },
   );
+
+  test(
+    'in-flight computeInspectorDiff does not repopulate shared cache after clear',
+    () async {
+      clearReviewDiffSharedCache();
+      addTearDown(clearReviewDiffSharedCache);
+      addTearDown(disposeReviewDiffWorkers);
+
+      final orig = _makeLargeDartFile(99, 900, modified: false);
+      final mod = _makeLargeDartFile(99, 900, modified: true);
+
+      final future = computeInspectorDiff(orig, mod);
+      // Simulate memory-pressure eviction while the worker isolate is running.
+      clearReviewDiffSharedCache();
+
+      final diff = await future;
+      expect(diff.addedCount, 4);
+      expect(diff.removedCount, 4);
+      expect(lookupSharedInspectorDiff(orig, mod), isNull);
+    },
+  );
 }

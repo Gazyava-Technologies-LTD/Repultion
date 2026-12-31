@@ -25,6 +25,7 @@ final _sharedDiffCache =
       ({String original, String modified, ComputedDiff diff, int bytes})
     >{};
 var _sharedDiffCacheBytes = 0;
+var _sharedDiffCacheGeneration = 0;
 
 (int, int, int, int) _sharedDiffKey(String original, String modified) => (
   original.length,
@@ -77,6 +78,7 @@ void storeSharedInspectorDiff(
 }
 
 void clearReviewDiffSharedCache() {
+  _sharedDiffCacheGeneration++;
   _sharedDiffCache.clear();
   _sharedDiffCacheBytes = 0;
 }
@@ -274,13 +276,16 @@ Future<ComputedDiff> computeInspectorDiff(String original, String modified) {
     storeSharedInspectorDiff(original, modified, diff);
     return Future<ComputedDiff>.value(diff);
   }
+  final cacheGen = _sharedDiffCacheGeneration;
   final result = Completer<ComputedDiff>();
   Zone.root.run(() {
     _reviewDiffWorkerPool
         .compute(original, modified)
         .then(
           (diff) {
-            storeSharedInspectorDiff(original, modified, diff);
+            if (cacheGen == _sharedDiffCacheGeneration) {
+              storeSharedInspectorDiff(original, modified, diff);
+            }
             if (!result.isCompleted) result.complete(diff);
           },
           onError: (Object error, StackTrace stack) {

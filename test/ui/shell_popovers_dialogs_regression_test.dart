@@ -376,4 +376,94 @@ void main() {
     expect(tester.binding.transientCallbackCount, 0);
     expect(tester.binding.hasScheduledFrame, isFalse);
   });
+
+  testWidgets(
+    'SHELL-13b muted spinner stays unsubscribed while sibling spinner animates',
+    (tester) async {
+      final mutedTicker = ValueNotifier<bool>(false);
+      addTearDown(mutedTicker.dispose);
+      const activeKey = ValueKey('active-spinners');
+      const mutedKey = ValueKey('muted-spinners');
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Row(
+              children: [
+                const TickerMode(
+                  enabled: true,
+                  child: Column(
+                    key: activeKey,
+                    children: [
+                      AgyLoadingIndicator(color: Colors.blue),
+                      AgyExpressiveLoadingIndicator(),
+                      AgyFourDotSpinner(),
+                    ],
+                  ),
+                ),
+                ValueListenableBuilder<bool>(
+                  valueListenable: mutedTicker,
+                  builder: (_, enabled, _) => TickerMode(
+                    enabled: enabled,
+                    child: const Column(
+                      key: mutedKey,
+                      children: [
+                        AgyLoadingIndicator(color: Colors.red),
+                        AgyExpressiveLoadingIndicator(),
+                        AgyFourDotSpinner(),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      expect(AgyLoadingIndicator.debugIsClockActive, isTrue);
+      for (final paint in tester.widgetList<CustomPaint>(
+        find.descendant(
+          of: find.byKey(activeKey),
+          matching: find.byType(CustomPaint),
+        ),
+      )) {
+        expect(AgyLoadingIndicator.debugIsPainterSubscribed(paint), isTrue);
+      }
+      for (final paint in tester.widgetList<CustomPaint>(
+        find.descendant(
+          of: find.byKey(mutedKey),
+          matching: find.byType(CustomPaint),
+        ),
+      )) {
+        expect(AgyLoadingIndicator.debugIsPainterSubscribed(paint), isFalse);
+      }
+
+      // Re-enabling TickerMode dynamically subscribes the muted spinners.
+      mutedTicker.value = true;
+      await tester.pump();
+      for (final paint in tester.widgetList<CustomPaint>(
+        find.descendant(
+          of: find.byKey(mutedKey),
+          matching: find.byType(CustomPaint),
+        ),
+      )) {
+        expect(AgyLoadingIndicator.debugIsPainterSubscribed(paint), isTrue);
+      }
+
+      // Disabling TickerMode again immediately unsubscribes them even while
+      // the sibling spinners keep the shared clock running.
+      mutedTicker.value = false;
+      await tester.pump();
+      expect(AgyLoadingIndicator.debugIsClockActive, isTrue);
+      for (final paint in tester.widgetList<CustomPaint>(
+        find.descendant(
+          of: find.byKey(mutedKey),
+          matching: find.byType(CustomPaint),
+        ),
+      )) {
+        expect(AgyLoadingIndicator.debugIsPainterSubscribed(paint), isFalse);
+      }
+    },
+  );
 }

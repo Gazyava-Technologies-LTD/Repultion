@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/l10n/strings.dart';
 import 'package:agy_client/ui/pages/settings/conversations.dart';
@@ -40,7 +42,9 @@ void main() {
       expect(item.description, 'Global agent instructions');
       expect(
         item.path.replaceAll('\\', '/'),
-        'C:/Users/Matveu/.gemini/config/plugins/agent-instructions/rules/AGENTS.md',
+        Platform.isWindows
+            ? 'C:/Users/Matveu/.gemini/config/plugins/agent-instructions/rules/AGENTS.md'
+            : '/C:/Users/Matveu/.gemini/config/plugins/agent-instructions/rules/AGENTS.md',
       );
     });
 
@@ -70,7 +74,12 @@ void main() {
       });
       expect(skill.name, 'gdrive');
       expect(skill.scope, 'Global');
-      expect(skill.path.replaceAll('\\', '/'), 'C:/skills/gdrive/SKILL.md');
+      expect(
+        skill.path.replaceAll('\\', '/'),
+        Platform.isWindows
+            ? 'C:/skills/gdrive/SKILL.md'
+            : '/C:/skills/gdrive/SKILL.md',
+      );
 
       final rawLeak = CustomizationItem.fromRule({
         'title': 'Legacy',

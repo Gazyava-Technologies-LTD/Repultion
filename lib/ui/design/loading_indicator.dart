@@ -68,6 +68,17 @@ class AgyLoadingIndicator extends StatefulWidget {
   @visibleForTesting
   static bool get debugIsClockActive => _sharedSpinnerClock.isActive;
 
+  @visibleForTesting
+  static bool debugIsPainterSubscribed(CustomPaint paint) {
+    final painter = paint.painter;
+    return switch (painter) {
+      _ArcSpinnerPainter(:final clock) => clock != null,
+      _ExpressiveMorphPainter(:final clock) => clock != null,
+      _FourDotPainter(:final clock) => clock != null,
+      _ => false,
+    };
+  }
+
   @override
   State<AgyLoadingIndicator> createState() => _AgyLoadingIndicatorState();
 }
@@ -83,14 +94,16 @@ class _AgyLoadingIndicatorState extends State<AgyLoadingIndicator> {
   @override
   void initState() {
     super.initState();
-    _lifecycle = AppLifecycleListener(onStateChange: (_) => _sync());
+    _lifecycle = AppLifecycleListener(onStateChange: (_) => _onSyncChanged());
   }
+
+  void _onSyncChanged() => _sync(notify: true);
 
   void _followTickerMode() {
     final next = TickerMode.getValuesNotifier(context);
     if (next != _ticking) {
-      _ticking?.removeListener(_sync);
-      _ticking = next..addListener(_sync);
+      _ticking?.removeListener(_onSyncChanged);
+      _ticking = next..addListener(_onSyncChanged);
     }
     _sync();
   }
@@ -108,19 +121,25 @@ class _AgyLoadingIndicatorState extends State<AgyLoadingIndicator> {
     _followTickerMode();
   }
 
-  void _sync() {
+  void _sync({bool notify = false}) {
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     final visible =
         lifecycle == null ||
         lifecycle == AppLifecycleState.resumed ||
         lifecycle == AppLifecycleState.inactive;
     final active = !_reduceMotion && (_ticking?.value.enabled ?? true) && visible;
+    var changed = false;
     if (active && !_attached) {
       _attached = true;
       _sharedSpinnerClock.attach();
+      changed = true;
     } else if (!active && _attached) {
       _attached = false;
       _sharedSpinnerClock.detach();
+      changed = true;
+    }
+    if (changed && notify && mounted) {
+      setState(() {});
     }
   }
 
@@ -130,7 +149,7 @@ class _AgyLoadingIndicatorState extends State<AgyLoadingIndicator> {
       _attached = false;
       _sharedSpinnerClock.detach();
     }
-    _ticking?.removeListener(_sync);
+    _ticking?.removeListener(_onSyncChanged);
     _lifecycle.dispose();
     super.dispose();
   }
@@ -147,7 +166,7 @@ class _AgyLoadingIndicatorState extends State<AgyLoadingIndicator> {
         child: RepaintBoundary(
           child: CustomPaint(
             painter: _ArcSpinnerPainter(
-              clock: _reduceMotion ? null : _sharedSpinnerClock,
+              clock: _attached ? _sharedSpinnerClock : null,
               periodMs: _periodMs,
               color: color,
               strokeWidth: strokeWidth,
@@ -251,14 +270,16 @@ class _AgyExpressiveLoadingIndicatorState
   @override
   void initState() {
     super.initState();
-    _lifecycle = AppLifecycleListener(onStateChange: (_) => _sync());
+    _lifecycle = AppLifecycleListener(onStateChange: (_) => _onSyncChanged());
   }
+
+  void _onSyncChanged() => _sync(notify: true);
 
   void _followTickerMode() {
     final next = TickerMode.getValuesNotifier(context);
     if (next != _ticking) {
-      _ticking?.removeListener(_sync);
-      _ticking = next..addListener(_sync);
+      _ticking?.removeListener(_onSyncChanged);
+      _ticking = next..addListener(_onSyncChanged);
     }
     _sync();
   }
@@ -276,19 +297,25 @@ class _AgyExpressiveLoadingIndicatorState
     _followTickerMode();
   }
 
-  void _sync() {
+  void _sync({bool notify = false}) {
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     final visible =
         lifecycle == null ||
         lifecycle == AppLifecycleState.resumed ||
         lifecycle == AppLifecycleState.inactive;
     final active = !_reduceMotion && (_ticking?.value.enabled ?? true) && visible;
+    var changed = false;
     if (active && !_attached) {
       _attached = true;
       _sharedSpinnerClock.attach();
+      changed = true;
     } else if (!active && _attached) {
       _attached = false;
       _sharedSpinnerClock.detach();
+      changed = true;
+    }
+    if (changed && notify && mounted) {
+      setState(() {});
     }
   }
 
@@ -298,7 +325,7 @@ class _AgyExpressiveLoadingIndicatorState
       _attached = false;
       _sharedSpinnerClock.detach();
     }
-    _ticking?.removeListener(_sync);
+    _ticking?.removeListener(_onSyncChanged);
     _lifecycle.dispose();
     super.dispose();
   }
@@ -319,7 +346,7 @@ class _AgyExpressiveLoadingIndicatorState
         child: RepaintBoundary(
           child: CustomPaint(
             painter: _ExpressiveMorphPainter(
-              clock: _reduceMotion ? null : _sharedSpinnerClock,
+              clock: _attached ? _sharedSpinnerClock : null,
               periodMs: _periodMs,
               shapeColor: shapeColor,
               containerColor: bgColor,
@@ -475,14 +502,16 @@ class _AgyFourDotSpinnerState extends State<AgyFourDotSpinner> {
   @override
   void initState() {
     super.initState();
-    _lifecycle = AppLifecycleListener(onStateChange: (_) => _sync());
+    _lifecycle = AppLifecycleListener(onStateChange: (_) => _onSyncChanged());
   }
+
+  void _onSyncChanged() => _sync(notify: true);
 
   void _followTickerMode() {
     final next = TickerMode.getValuesNotifier(context);
     if (next != _ticking) {
-      _ticking?.removeListener(_sync);
-      _ticking = next..addListener(_sync);
+      _ticking?.removeListener(_onSyncChanged);
+      _ticking = next..addListener(_onSyncChanged);
     }
     _sync();
   }
@@ -500,19 +529,25 @@ class _AgyFourDotSpinnerState extends State<AgyFourDotSpinner> {
     _followTickerMode();
   }
 
-  void _sync() {
+  void _sync({bool notify = false}) {
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     final visible =
         lifecycle == null ||
         lifecycle == AppLifecycleState.resumed ||
         lifecycle == AppLifecycleState.inactive;
     final active = !_reduceMotion && (_ticking?.value.enabled ?? true) && visible;
+    var changed = false;
     if (active && !_attached) {
       _attached = true;
       _sharedSpinnerClock.attach();
+      changed = true;
     } else if (!active && _attached) {
       _attached = false;
       _sharedSpinnerClock.detach();
+      changed = true;
+    }
+    if (changed && notify && mounted) {
+      setState(() {});
     }
   }
 
@@ -522,7 +557,7 @@ class _AgyFourDotSpinnerState extends State<AgyFourDotSpinner> {
       _attached = false;
       _sharedSpinnerClock.detach();
     }
-    _ticking?.removeListener(_sync);
+    _ticking?.removeListener(_onSyncChanged);
     _lifecycle.dispose();
     super.dispose();
   }
@@ -537,7 +572,7 @@ class _AgyFourDotSpinnerState extends State<AgyFourDotSpinner> {
         child: RepaintBoundary(
           child: CustomPaint(
             painter: _FourDotPainter(
-              clock: _reduceMotion ? null : _sharedSpinnerClock,
+              clock: _attached ? _sharedSpinnerClock : null,
               periodMs: _periodMs,
               color: color,
             ),
