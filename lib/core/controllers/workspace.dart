@@ -602,6 +602,23 @@ class WorkspaceController {
     await _openFile(fileUri, recordHistory: recordHistory);
   }
 
+  void closeOpenedFile() {
+    if (openedFileUri == null &&
+        openedFileContent.isEmpty &&
+        openedFileBase == null &&
+        openedFileTarget == null) {
+      return;
+    }
+    openRequest++;
+    openedFileUri = null;
+    openedFileContent = '';
+    openedFileBase = null;
+    openedFileTarget = null;
+    openedFileRemote = false;
+    openedFileReadOnlyEncoding = false;
+    _notify({ChangeSlice.workspace});
+  }
+
   Future<bool> _openFile(
     String fileUri, {
     required bool recordHistory,

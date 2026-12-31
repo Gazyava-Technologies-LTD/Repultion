@@ -1016,33 +1016,32 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
         child: InkWell(
           mouseCursor: SystemMouseCursors.click,
           onTap: () => _handleLinkTap(target),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 2),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (isFile) ...[
-                  AgyFileIcon(target, size: 13.5),
-                  const SizedBox(width: 3.5),
-                ],
-                Flexible(
-                  child: Text(
-                    label,
-                    textScaler: TextScaler.noScaling,
-                    style: (base ?? const TextStyle()).copyWith(
-                      color: scheme.primary,
-                      fontWeight: isFile
-                          ? FontWeight.w500
-                          : (base?.fontWeight ?? FontWeight.w500),
-                      decoration: isFile
-                          ? TextDecoration.none
-                          : TextDecoration.underline,
-                      decorationColor: scheme.primary.withValues(alpha: 0.5),
-                    ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              if (isFile) ...[
+                AgyFileIcon(target, size: 13.5),
+                const SizedBox(width: 3.5),
+              ],
+              Flexible(
+                child: Text(
+                  label,
+                  textScaler: TextScaler.noScaling,
+                  style: (base ?? const TextStyle()).copyWith(
+                    height: 1.15,
+                    color: scheme.primary,
+                    fontWeight: isFile
+                        ? FontWeight.w500
+                        : (base?.fontWeight ?? FontWeight.w500),
+                    decoration: isFile
+                        ? TextDecoration.none
+                        : TextDecoration.underline,
+                    decorationColor: scheme.primary.withValues(alpha: 0.5),
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
@@ -1129,7 +1128,10 @@ class _MarkdownLink extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scope = context
-        .dependOnInheritedWidgetOfExactType<_MarkdownLinkScope>()!;
+        .dependOnInheritedWidgetOfExactType<_MarkdownLinkScope>();
+    if (scope == null) {
+      return Text(label, textScaler: TextScaler.noScaling, style: style);
+    }
     return scope.state._buildLink(context, label, target, style);
   }
 }
@@ -1427,9 +1429,16 @@ List<InlineSpan> _parseInline(
       final occKey = (target, label);
       final occurrence = occurrences[occKey] ?? 0;
       occurrences[occKey] = occurrence + 1;
+      final isPillTarget =
+          target.startsWith('customization://') ||
+          target.startsWith('sidecar://') ||
+          target.startsWith('conversation://');
       spans.add(
         WidgetSpan(
-          alignment: PlaceholderAlignment.middle,
+          alignment: isPillTarget
+              ? PlaceholderAlignment.middle
+              : PlaceholderAlignment.baseline,
+          baseline: isPillTarget ? null : TextBaseline.alphabetic,
           child: _MarkdownLink(
             label,
             target,
@@ -3332,6 +3341,10 @@ class _MarkdownTableCardState extends State<_MarkdownTableCard> {
 
   void _openMaximized(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final linkScope =
+        context.getInheritedWidgetOfExactType<_MarkdownLinkScope>();
+    final scrollCtrl = ScrollController();
+    Timer? dialogCopiedTimer;
     showDialog<void>(
       context: context,
       animationStyle: MediaQuery.disableAnimationsOf(context)
@@ -3339,70 +3352,105 @@ class _MarkdownTableCardState extends State<_MarkdownTableCard> {
           : null,
       builder: (dialogCtx) {
         final mq = MediaQuery.sizeOf(dialogCtx);
-        return Dialog(
-          backgroundColor: scheme.surfaceContainerLow,
-          insetPadding: const EdgeInsets.all(24),
-          clipBehavior: Clip.antiAlias,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: (mq.width * 0.92).clamp(320.0, 1440.0),
-              maxHeight: (mq.height * 0.85).clamp(240.0, 960.0),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 10, 6),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Symbols.table_chart_rounded,
-                        size: 18,
-                        color: scheme.primary,
+        var dialogCopied = _copied;
+        return StatefulBuilder(
+          builder: (dialogCtx, setDialogState) {
+            Widget tableBody = SelectionArea(
+              child: _buildTableBody(dialogCtx, allowToolbar: false),
+            );
+            if (linkScope != null) {
+              tableBody = _MarkdownLinkScope(
+                view: linkScope.view,
+                state: linkScope.state,
+                sidecarItems: linkScope.sidecarItems,
+                child: tableBody,
+              );
+            }
+            return Dialog(
+              backgroundColor: scheme.surfaceContainerLow,
+              insetPadding: const EdgeInsets.all(24),
+              clipBehavior: Clip.antiAlias,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: (mq.width * 0.92).clamp(320.0, 1440.0),
+                  maxHeight: (mq.height * 0.85).clamp(240.0, 960.0),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 10, 10, 6),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Symbols.table_chart_rounded,
+                            size: 18,
+                            color: scheme.primary,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              dialogCtx.tr('Maximize Width'),
+                              style: Theme.of(dialogCtx).textTheme.titleSmall
+                                  ?.copyWith(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: dialogCtx.tr('Copy as Markdown'),
+                            onPressed: () {
+                              unawaited(_copyMarkdown());
+                              dialogCopiedTimer?.cancel();
+                              setDialogState(() => dialogCopied = true);
+                              dialogCopiedTimer = Timer(
+                                const Duration(seconds: 2),
+                                () {
+                                  if (dialogCtx.mounted) {
+                                    setDialogState(() => dialogCopied = false);
+                                  }
+                                },
+                              );
+                            },
+                            icon: Icon(
+                              dialogCopied
+                                  ? Symbols.check_rounded
+                                  : Symbols.content_copy_rounded,
+                              size: 18,
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: dialogCtx.tr('Close'),
+                            onPressed: () => Navigator.of(dialogCtx).pop(),
+                            icon: const Icon(Symbols.close_rounded, size: 18),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          dialogCtx.tr('Maximize Width'),
-                          style: Theme.of(dialogCtx).textTheme.titleSmall
-                              ?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    Divider(
+                      height: 1,
+                      color: scheme.outlineVariant.withValues(alpha: 0.35),
+                    ),
+                    Flexible(
+                      child: Scrollbar(
+                        controller: scrollCtrl,
+                        child: SingleChildScrollView(
+                          controller: scrollCtrl,
+                          padding: const EdgeInsets.all(16),
+                          child: tableBody,
                         ),
                       ),
-                      IconButton(
-                        tooltip: dialogCtx.tr('Copy as Markdown'),
-                        onPressed: () => unawaited(_copyMarkdown()),
-                        icon: Icon(
-                          _copied
-                              ? Symbols.check_rounded
-                              : Symbols.content_copy_rounded,
-                          size: 18,
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: dialogCtx.tr('Close'),
-                        onPressed: () => Navigator.of(dialogCtx).pop(),
-                        icon: const Icon(Symbols.close_rounded, size: 18),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-                Divider(
-                  height: 1,
-                  color: scheme.outlineVariant.withValues(alpha: 0.35),
-                ),
-                Flexible(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(16),
-                    child: _buildTableBody(dialogCtx, allowToolbar: false),
-                  ),
-                ),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         );
       },
-    );
+    ).whenComplete(() {
+      dialogCopiedTimer?.cancel();
+      scrollCtrl.dispose();
+    });
   }
 
   ({List<double> minPx, List<double> prefPx}) _computeColumnMetrics(

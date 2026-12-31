@@ -30,6 +30,7 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
+    - assets/icons/repultion.png
     - assets/fonts/googlesans-OFL.txt
     - assets/fonts/robotomono-OFL.txt
     - assets/fonts/notosansmath-OFL.txt

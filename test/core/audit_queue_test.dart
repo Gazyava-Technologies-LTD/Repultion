@@ -1118,6 +1118,115 @@ void main() {
       }
     },
   );
+
+  test(
+    'queues messages while a background task is running and dispatches once task finishes',
+    () async {
+      final backend = _QueueAuditBackend();
+      final controller = _QueueTestController(backend: backend);
+      try {
+        await controller.initialize();
+        await controller.selectConversation('bg-run');
+        backend.emitRunUpdate('bg-run', {
+          'status': 'CASCADE_RUN_STATUS_IDLE',
+          'fullyIdle': true,
+          'backgroundTasksUpdate': {
+            'backgroundTasks': [
+              {
+                'taskSnapshot': {
+                  'taskId': 't-1',
+                  'stepIndex': 3,
+                  'toolSummary': 'Run full tests',
+                  'status': 'RUNNING',
+                },
+                'status': 'RUNNING',
+              },
+            ],
+            'totalLength': 1,
+          },
+        });
+        await pumpUntil(() => controller.activeBackgroundTaskCount == 1);
+
+        await controller.sendMessage('follow-up after tests');
+        expect(backend.calls('SendUserCascadeMessage'), isEmpty);
+        expect(controller.queuedMessages.map((m) => m.text), [
+          'follow-up after tests',
+        ]);
+
+        // Re-entering the conversation preserves the queued message.
+        await controller.selectConversation('other');
+        await controller.selectConversation('bg-run');
+        expect(controller.queuedMessages.map((m) => m.text), [
+          'follow-up after tests',
+        ]);
+
+        // Background task completes -> queued message dispatches automatically.
+        backend.emitRunUpdate('bg-run', {
+          'status': 'CASCADE_RUN_STATUS_IDLE',
+          'fullyIdle': true,
+          'backgroundTasksUpdate': {
+            'backgroundTasks': const <dynamic>[],
+            'totalLength': 0,
+          },
+        });
+        await pumpUntil(
+          () =>
+              backend.calls('SendUserCascadeMessage').length == 1 &&
+              controller.queuedMessages.isEmpty,
+        );
+        expect(
+          backend.calls('SendUserCascadeMessage').single['items'],
+          [
+            {'text': 'follow-up after tests'},
+          ],
+        );
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  test(
+    're-entering a conversation restores unconfirmed optimistic user bubble',
+    () async {
+      final backend = _QueueAuditBackend();
+      final controller = _QueueTestController(backend: backend);
+      try {
+        await controller.initialize();
+        await controller.selectConversation('a');
+        backend.emitRunUpdate('a', {
+          'status': 'CASCADE_RUN_STATUS_IDLE',
+          'fullyIdle': true,
+        });
+        await pumpUntil(
+          () => controller.activeRunStatus == 'CASCADE_RUN_STATUS_IDLE',
+        );
+
+        await controller.sendMessage(
+          'please use repultion icon',
+          attachments: const [_attA],
+        );
+        expect(
+          controller.state.optimisticUserStep?.text,
+          'please use repultion icon',
+        );
+        expect(controller.state.optimisticUserStep?.mediaBase64, hasLength(1));
+
+        // Switch away and back before the server echoes the USER_INPUT step.
+        await controller.selectConversation('b');
+        expect(controller.state.optimisticUserStep, isNull);
+
+        await controller.selectConversation('a');
+        expect(
+          controller.state.optimisticUserStep?.text,
+          'please use repultion icon',
+        );
+        expect(controller.state.optimisticUserStep?.mediaBase64, hasLength(1));
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
 }
 
 class _HeldRpc {

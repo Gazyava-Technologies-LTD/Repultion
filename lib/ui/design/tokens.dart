@@ -61,13 +61,30 @@ enum ExpressiveAccent {
 }
 
 abstract final class ExpressiveMotion {
-  static const durationFast = Duration(milliseconds: 200);
-  static const durationDefault = Duration(milliseconds: 350);
-  static const durationSlow = Duration(milliseconds: 500);
+  static const durationSnappy = Duration(milliseconds: 110);
+  static const durationFast = Duration(milliseconds: 150);
+  static const durationDefault = Duration(milliseconds: 220);
+  static const durationSlow = Duration(milliseconds: 320);
 
   static const emphasized = Cubic(0.2, 0.0, 0.0, 1.0);
   static const emphasizedDecelerate = Cubic(0.05, 0.7, 0.1, 1.0);
   static const emphasizedAccelerate = Cubic(0.3, 0.0, 0.8, 0.15);
+
+  /// M3 Expressive spatial spring for sliding indicators and toggles.
+  /// Driven by vsync ticks so it stays silky at 120Hz/180Hz/240Hz+ and
+  /// preserves momentum across rapid clicks while settling crisply.
+  static const springSpatialFast = SpringDescription(
+    mass: 1.0,
+    stiffness: 680.0,
+    damping: 44.0,
+  );
+
+  /// Critically-damped spring for smooth non-bouncy transitions (charts/panels).
+  static const springEffects = SpringDescription(
+    mass: 1.0,
+    stiffness: 720.0,
+    damping: 54.0,
+  );
 }
 
 abstract final class AgyStatusColors {

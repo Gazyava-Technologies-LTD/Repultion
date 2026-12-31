@@ -1,11 +1,19 @@
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart'
+    show
+        RenderObject,
+        RenderSliverMultiBoxAdaptor,
+        RenderViewport,
+        SliverMultiBoxAdaptorParentData;
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../l10n/strings.dart';
+import '../../design/loading_indicator.dart';
 import '../../theme.dart' show kCodeFontFamily;
 import '../file_icon.dart';
 
@@ -95,6 +103,13 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
   double get _hunkHeaderHeight =>
       math.max(24, MediaQuery.textScalerOf(context).scale(11) + 12);
   static const double _kFileGap = 10.0;
+  static const double _kLoadingCardHeight = 44.0;
+  static const double _kBottomCapHeight = 8.0;
+
+  final Map<int, GlobalKey> _runSliverKeys = {};
+  final Map<String, GlobalKey> _customCardKeys = {};
+  List<({int startFile, int endFile, List<int> itemStarts, bool dynamicList, List<double> yStarts, List<double> yEnds})>
+  _codeRuns = const [];
 
   late final ScrollController scrollCtrl;
   bool _ownsScrollCtrl = false;
@@ -338,34 +353,167 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
     return maxScroll;
   }
 
-  /// Smoothly scrolls to [uri] in O(N_files) using exact row/header heights
-  /// even when the target file is offscreen and not yet mounted.
-  void scrollToFile(String uri) {
-    if (!scrollCtrl.hasClients) return;
-    double offset = widget.padding.top;
-    final rowH = _rowHeight;
-    final hunkH = _hunkHeaderHeight;
-    final collapsedH = _collapsedBarHeight;
-    for (final f in widget.files) {
-      if (f.uri == uri) break;
-      offset += _headerHeight;
-      if (!f.collapsed) {
-        final (:visible, :hunkStarts, lang: _) = _fileLayoutFor(f);
-        for (var i = 0; i < visible.length; i++) {
-          final r = visible[i];
-          if (r.kind == DiffRowKind.collapsed) {
-            offset += collapsedH;
-          } else {
-            offset += rowH;
-            if (hunkStarts.containsKey(i)) offset += hunkH;
+  static String _normPath(String path) =>
+      Platform.isWindows ? path.replaceAll('\\', '/').toLowerCase() : path;
+
+  static int _runFileIndexForFlatIndex(List<int> itemStarts, int flatIndex) {
+    final fileCount = itemStarts.length - 1;
+    if (fileCount <= 1) return 0;
+    var lo = 0;
+    var hi = fileCount - 1;
+    while (lo < hi) {
+      final mid = (lo + hi + 1) >> 1;
+      if (itemStarts[mid] <= flatIndex) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return lo;
+  }
+
+  RenderViewport? _findViewport() {
+    RenderViewport? viewport;
+    void walk(RenderObject object) {
+      if (object is RenderViewport) {
+        viewport = object;
+      } else if (viewport == null) {
+        object.visitChildren(walk);
+      }
+    }
+
+    final root = context.findRenderObject();
+    if (root != null) walk(root);
+    return viewport;
+  }
+
+  /// Returns the URIs of expanded files currently intersecting the visible
+  /// viewport (excluding cache-extent-only offscreen items).
+  Set<String> visibleExpandedFileUris() {
+    final wanted = <String>{};
+    if (widget.files.isEmpty || !scrollCtrl.hasClients) return wanted;
+    final position = scrollCtrl.position;
+    if (!position.hasContentDimensions || !position.hasViewportDimension) {
+      return wanted;
+    }
+    final top = position.pixels;
+    final bottom = top + position.viewportDimension;
+    // Fast path: single fixed-extent code run covering all files.
+    if (_codeRuns.length == 1 &&
+        !_codeRuns.first.dynamicList &&
+        _codeRuns.first.startFile == 0 &&
+        _codeRuns.first.endFile == widget.files.length) {
+      final run = _codeRuns.first;
+      var lo = 0;
+      var hi = widget.files.length;
+      while (lo < hi) {
+        final mid = (lo + hi) >> 1;
+        if (run.yEnds[mid] <= top) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      for (var i = lo; i < widget.files.length; i++) {
+        if (run.yStarts[i] >= bottom) break;
+        final file = widget.files[i];
+        if (!file.collapsed) wanted.add(file.uri);
+      }
+      return wanted;
+    }
+    for (var runIdx = 0; runIdx < _codeRuns.length; runIdx++) {
+      final run = _codeRuns[runIdx];
+      final ro = _runSliverKeys[runIdx]?.currentContext?.findRenderObject();
+      if (ro is! RenderSliverMultiBoxAdaptor) continue;
+      final paintExtent = ro.geometry?.paintExtent ?? 0.0;
+      if (paintExtent <= 0) continue;
+      var child = ro.firstChild;
+      while (child != null) {
+        final pos = ro.childMainAxisPosition(child);
+        final extent = child.size.height;
+        if (pos + extent > 0 && pos < paintExtent) {
+          final pd = child.parentData;
+          if (pd is SliverMultiBoxAdaptorParentData && pd.index != null) {
+            final localFi = _runFileIndexForFlatIndex(
+              run.itemStarts,
+              pd.index!,
+            );
+            final fi = run.startFile + localFi;
+            if (fi >= run.startFile && fi < run.endFile) {
+              final file = widget.files[fi];
+              if (!file.collapsed) wanted.add(file.uri);
+            }
           }
         }
-        offset += 8.0; // bottom card padding
+        child = ro.childAfter(child);
       }
-      offset += _kFileGap;
     }
-    final maxExtent = scrollCtrl.position.maxScrollExtent;
-    final target = offset.clamp(0.0, maxExtent);
+    return wanted;
+  }
+
+  /// Smoothly scrolls to [uri] using exact geometry when available, falling
+  /// back to precomputed row/header heights when the target file is offscreen.
+  void scrollToFile(String uri, {String? filePath}) {
+    if (!scrollCtrl.hasClients || widget.files.isEmpty) return;
+    final position = scrollCtrl.position;
+    if (!position.hasContentDimensions) return;
+    final normTarget = filePath == null ? null : _normPath(filePath);
+    final idx = widget.files.indexWhere(
+      (f) =>
+          f.uri == uri ||
+          (normTarget != null && _normPath(f.filePath) == normTarget),
+    );
+    if (idx < 0) return;
+
+    final file = widget.files[idx];
+    double? exactOffset;
+    if (file.customCardBuilder != null) {
+      final sliver = _customCardKeys[file.uri]?.currentContext
+          ?.findRenderObject();
+      final viewport = _findViewport();
+      if (sliver != null && viewport != null) {
+        exactOffset = viewport.getOffsetToReveal(sliver, 0.0).offset;
+      }
+    } else if (_codeRuns.length == 1 &&
+        !_codeRuns.first.dynamicList &&
+        _codeRuns.first.startFile == 0 &&
+        _codeRuns.first.endFile == widget.files.length) {
+      exactOffset = _codeRuns.first.yStarts[idx];
+    }
+
+    double offset;
+    if (exactOffset != null) {
+      offset = exactOffset;
+    } else {
+      offset = widget.padding.top;
+      final rowH = _rowHeight;
+      final hunkH = _hunkHeaderHeight;
+      final collapsedH = _collapsedBarHeight;
+      for (var fi = 0; fi < idx; fi++) {
+        final f = widget.files[fi];
+        offset += _headerHeight;
+        if (!f.collapsed && f.loading) {
+          offset += _kLoadingCardHeight;
+        } else if (!f.collapsed) {
+          final (:visible, :hunkStarts, lang: _) = _fileLayoutFor(f);
+          for (var i = 0; i < visible.length; i++) {
+            final r = visible[i];
+            if (r.kind == DiffRowKind.collapsed) {
+              offset += collapsedH;
+            } else {
+              offset += rowH;
+              if (hunkStarts.containsKey(i)) offset += hunkH;
+            }
+          }
+          if (visible.isNotEmpty) offset += _kBottomCapHeight;
+        }
+        offset += _kFileGap;
+      }
+    }
+    final target = offset.clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
     if (MediaQuery.disableAnimationsOf(context)) {
       scrollCtrl.jumpTo(target);
       return;
@@ -419,8 +567,9 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
 
     return Material(
       color: scheme.surfaceContainer,
+      animationDuration: Duration.zero,
       borderRadius: radius,
-      clipBehavior: Clip.antiAlias,
+      clipBehavior: Clip.hardEdge,
       child: InkWell(
         onTap: () => widget.onToggleFileCollapse(f.uri),
         child: SizedBox(
@@ -620,158 +769,44 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
     );
   }
 
-  void _appendReviewFile(
-    BuildContext context,
-    ReviewDiffFile f,
-    List<Widget> slivers, {
-    required EdgeInsets hPad,
-    required ({
-      ColorScheme scheme,
-      Brightness brightness,
-      Color added,
-      Color removed,
-      Color addedFg,
-      Color removedFg,
-      Color addedWordHi,
-      Color removedWordHi,
-    })
-    colors,
-    required double gutterWidth,
-    required double signWidth,
-    required TextStyle gutterStyle,
-    required TextStyle codeStyle,
-    required double rowH,
-    required double collapsedBarH,
-    required double hunkHeaderH,
-  }) {
-    final scheme = colors.scheme;
-    if (f.customCardBuilder != null) {
-      slivers.add(
-        SliverPadding(
-          padding: hPad,
-          sliver: SliverToBoxAdapter(child: f.customCardBuilder!(context)),
+  Widget _buildLoadingCard(BuildContext context, ColorScheme scheme) {
+    return Container(
+      height: _kLoadingCardHeight,
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        borderRadius: const BorderRadius.vertical(
+          bottom: Radius.circular(12),
         ),
-      );
-      slivers.add(const SliverToBoxAdapter(child: SizedBox(height: _kFileGap)));
-      return;
-    }
-    final (:lang, :visible, hunkStarts: hunkStartRowToIdx) = _fileLayoutFor(f);
-    final acceptedHunkIndices = _acceptedHunksByUri[f.uri]?.indices;
-    final hasActiveCommentInFile = commentTarget?.uri == f.uri;
-    slivers.add(
-      SliverPadding(
-        padding: hPad,
-        sliver: SliverToBoxAdapter(child: _buildFileHeader(context, f)),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      child: Row(
+        children: [
+          AgyLoadingIndicator(
+            size: 15,
+            strokeWidth: 1.8,
+            color: scheme.primary,
+          ),
+          const SizedBox(width: 10),
+          Text(
+            context.tr('Computing diff…'),
+            style: Theme.of(context).textTheme.labelSmall
+                ?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+        ],
       ),
     );
-    if (!f.collapsed && f.loading) {
-      slivers.add(
-        SliverPadding(
-          padding: hPad,
-          sliver: SliverToBoxAdapter(
-            child: Container(
-              height: 44,
-              decoration: BoxDecoration(
-                color: scheme.surface,
-                borderRadius: const BorderRadius.vertical(
-                  bottom: Radius.circular(12),
-                ),
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: 15,
-                    height: 15,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 1.8,
-                      padding: EdgeInsets.zero,
-                      color: scheme.primary,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Text(
-                    context.tr('Computing diff…'),
-                    style: Theme.of(context).textTheme.labelSmall
-                        ?.copyWith(color: scheme.onSurfaceVariant),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-    } else if (!f.collapsed && visible.isNotEmpty) {
-      Widget buildItem(BuildContext context, int idx) {
-        final row = visible[idx];
-        if (row.kind == DiffRowKind.collapsed) {
-          return buildCollapsedBar(context, f.uri, row);
-        }
-        final hunk = hunkStartRowToIdx[idx];
-        return _reviewRow(
-          f,
-          row,
-          hunk: hunk,
-          hunkAccepted:
-              hunk != null && (acceptedHunkIndices?.contains(hunk) ?? false),
-          lang: lang,
-          colors: colors,
-          gutterWidth: gutterWidth,
-          signWidth: signWidth,
-          gutterStyle: gutterStyle,
-          codeStyle: codeStyle,
-          rowH: rowH,
-          hunkHeaderH: hunkHeaderH,
-        );
-      }
+  }
 
-      slivers.add(
-        SliverPadding(
-          padding: hPad,
-          sliver: hasActiveCommentInFile || widget.wrapLines
-              ? SliverList.builder(
-                  itemCount: visible.length,
-                  addAutomaticKeepAlives: false,
-                  addRepaintBoundaries: false,
-                  itemBuilder: buildItem,
-                )
-              : SliverVariedExtentList.builder(
-                  itemCount: visible.length,
-                  addAutomaticKeepAlives: false,
-                  addRepaintBoundaries: false,
-                  itemExtentBuilder: (idx, _) {
-                    if (idx < 0 || idx >= visible.length) return null;
-                    final row = visible[idx];
-                    if (row.kind == DiffRowKind.collapsed) {
-                      return collapsedBarH;
-                    }
-                    final hasHunkHeader =
-                        widget.onRevertHunk != null &&
-                        hunkStartRowToIdx.containsKey(idx);
-                    return hasHunkHeader ? rowH + hunkHeaderH : rowH;
-                  },
-                  itemBuilder: buildItem,
-                ),
+  Widget _buildBottomCap(ColorScheme scheme) {
+    return Container(
+      height: _kBottomCapHeight,
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        borderRadius: const BorderRadius.vertical(
+          bottom: Radius.circular(12),
         ),
-      );
-      slivers.add(
-        SliverPadding(
-          padding: hPad,
-          sliver: SliverToBoxAdapter(
-            child: Container(
-              height: 8,
-              decoration: BoxDecoration(
-                color: scheme.surface,
-                borderRadius: const BorderRadius.vertical(
-                  bottom: Radius.circular(12),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-    slivers.add(const SliverToBoxAdapter(child: SizedBox(height: _kFileGap)));
+      ),
+    );
   }
 
   Widget _reviewRow(
@@ -924,6 +959,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       fontSize: widget.fontSize,
       height: codeHeight,
     );
+    final headerH = _headerHeight;
     final rowH = _rowHeight;
     final collapsedBarH = _collapsedBarHeight;
     final hunkHeaderH = _hunkHeaderHeight;
@@ -933,11 +969,6 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       left: widget.padding.left,
       right: widget.padding.right,
     );
-
-    final slivers = <Widget>[
-      if (widget.padding.top > 0)
-        SliverToBoxAdapter(child: SizedBox(height: widget.padding.top)),
-    ];
 
     final colors = (
       scheme: scheme,
@@ -949,22 +980,221 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       addedWordHi: diffAddedWordHighlight(brightness),
       removedWordHi: diffRemovedWordHighlight(brightness),
     );
-    for (final file in widget.files) {
-      _appendReviewFile(
-        context,
-        file,
-        slivers,
-        hPad: hPad,
-        colors: colors,
-        gutterWidth: gutterWidth,
-        signWidth: signWidth,
-        gutterStyle: gutterStyle,
-        codeStyle: codeStyle,
-        rowH: rowH,
-        collapsedBarH: collapsedBarH,
-        hunkHeaderH: hunkHeaderH,
+
+    final files = widget.files;
+    final fileLayouts = List<
+      ({String lang, List<DiffRow> visible, Map<int, int> hunkStarts})?
+    >.filled(files.length, null);
+    final slivers = <Widget>[
+      if (widget.padding.top > 0)
+        SliverToBoxAdapter(child: SizedBox(height: widget.padding.top)),
+    ];
+    final activeCustomUris = <String>{};
+    final runs = <
+      ({
+        int startFile,
+        int endFile,
+        List<int> itemStarts,
+        bool dynamicList,
+        List<double> yStarts,
+        List<double> yEnds,
+      })
+    >[];
+
+    var cursor = 0;
+    while (cursor < files.length) {
+      final f = files[cursor];
+      if (f.customCardBuilder != null) {
+        activeCustomUris.add(f.uri);
+        final cardKey = _customCardKeys.putIfAbsent(f.uri, () => GlobalKey());
+        slivers.add(
+          SliverPadding(
+            padding: hPad,
+            sliver: SliverToBoxAdapter(
+              key: cardKey,
+              child: f.customCardBuilder!(context),
+            ),
+          ),
+        );
+        slivers.add(
+          const SliverToBoxAdapter(child: SizedBox(height: _kFileGap)),
+        );
+        cursor++;
+        continue;
+      }
+
+      final startFile = cursor;
+      while (cursor < files.length && files[cursor].customCardBuilder == null) {
+        cursor++;
+      }
+      final endFile = cursor;
+      final runLen = endFile - startFile;
+      final itemStarts = List<int>.filled(runLen + 1, 0);
+      var dynamicList = widget.wrapLines;
+      for (var li = 0; li < runLen; li++) {
+        final fi = startFile + li;
+        final file = files[fi];
+        if (commentTarget?.uri == file.uri) dynamicList = true;
+        int count;
+        if (file.collapsed) {
+          count = 2; // header + trailing gap
+        } else if (file.loading) {
+          count = 3; // header + loading card + trailing gap
+        } else {
+          final layout = _fileLayoutFor(file);
+          fileLayouts[fi] = layout;
+          count = layout.visible.isEmpty
+              ? 2 // header + trailing gap
+              : layout.visible.length + 3; // header + rows + bottom cap + gap
+        }
+        itemStarts[li + 1] = itemStarts[li] + count;
+      }
+
+      List<double> yStarts = const [];
+      List<double> yEnds = const [];
+      if (!dynamicList && startFile == 0 && endFile == files.length) {
+        yStarts = List<double>.filled(runLen, 0.0);
+        yEnds = List<double>.filled(runLen, 0.0);
+        var y = widget.padding.top;
+        final hasRevertHunk = widget.onRevertHunk != null;
+        for (var li = 0; li < runLen; li++) {
+          final fi = startFile + li;
+          final file = files[fi];
+          yStarts[li] = y;
+          var h = headerH;
+          if (!file.collapsed && file.loading) {
+            h += _kLoadingCardHeight;
+          } else if (!file.collapsed) {
+            final layout = fileLayouts[fi];
+            if (layout != null && layout.visible.isNotEmpty) {
+              for (var ri = 0; ri < layout.visible.length; ri++) {
+                if (layout.visible[ri].kind == DiffRowKind.collapsed) {
+                  h += collapsedBarH;
+                } else {
+                  h += rowH;
+                  if (hasRevertHunk && layout.hunkStarts.containsKey(ri)) {
+                    h += hunkHeaderH;
+                  }
+                }
+              }
+              h += _kBottomCapHeight;
+            }
+          }
+          yEnds[li] = y + h;
+          y += h + _kFileGap;
+        }
+      }
+
+      final runIdx = runs.length;
+      runs.add((
+        startFile: startFile,
+        endFile: endFile,
+        itemStarts: itemStarts,
+        dynamicList: dynamicList,
+        yStarts: yStarts,
+        yEnds: yEnds,
+      ));
+      final sliverKey = _runSliverKeys.putIfAbsent(runIdx, () => GlobalKey());
+      final totalItems = itemStarts.last;
+
+      Widget buildRunItem(BuildContext context, int flatIdx) {
+        final li = _runFileIndexForFlatIndex(itemStarts, flatIdx);
+        final fi = startFile + li;
+        final file = files[fi];
+        final local = flatIdx - itemStarts[li];
+        final count = itemStarts[li + 1] - itemStarts[li];
+        if (local == count - 1) {
+          return const SizedBox(height: _kFileGap);
+        }
+        if (local == 0) {
+          return Padding(padding: hPad, child: _buildFileHeader(context, file));
+        }
+        if (!file.collapsed && file.loading) {
+          return Padding(
+            padding: hPad,
+            child: _buildLoadingCard(context, scheme),
+          );
+        }
+        final layout = fileLayouts[fi] ?? _fileLayoutFor(file);
+        final rowIdx = local - 1;
+        if (rowIdx >= layout.visible.length) {
+          return Padding(padding: hPad, child: _buildBottomCap(scheme));
+        }
+        final row = layout.visible[rowIdx];
+        if (row.kind == DiffRowKind.collapsed) {
+          return Padding(
+            padding: hPad,
+            child: buildCollapsedBar(context, file.uri, row),
+          );
+        }
+        final hunk = layout.hunkStarts[rowIdx];
+        final acceptedHunkIndices = _acceptedHunksByUri[file.uri]?.indices;
+        return Padding(
+          padding: hPad,
+          child: _reviewRow(
+            file,
+            row,
+            hunk: hunk,
+            hunkAccepted:
+                hunk != null && (acceptedHunkIndices?.contains(hunk) ?? false),
+            lang: layout.lang,
+            colors: colors,
+            gutterWidth: gutterWidth,
+            signWidth: signWidth,
+            gutterStyle: gutterStyle,
+            codeStyle: codeStyle,
+            rowH: rowH,
+            hunkHeaderH: hunkHeaderH,
+          ),
+        );
+      }
+
+      slivers.add(
+        dynamicList
+            ? SliverList.builder(
+                key: sliverKey,
+                itemCount: totalItems,
+                addAutomaticKeepAlives: false,
+                addRepaintBoundaries: false,
+                itemBuilder: buildRunItem,
+              )
+            : SliverVariedExtentList.builder(
+                key: sliverKey,
+                itemCount: totalItems,
+                addAutomaticKeepAlives: false,
+                addRepaintBoundaries: false,
+                itemExtentBuilder: (flatIdx, _) {
+                  if (flatIdx < 0 || flatIdx >= totalItems) return null;
+                  final li = _runFileIndexForFlatIndex(itemStarts, flatIdx);
+                  final fi = startFile + li;
+                  final file = files[fi];
+                  final local = flatIdx - itemStarts[li];
+                  final count = itemStarts[li + 1] - itemStarts[li];
+                  if (local == count - 1) return _kFileGap;
+                  if (local == 0) return headerH;
+                  if (!file.collapsed && file.loading) {
+                    return _kLoadingCardHeight;
+                  }
+                  final layout = fileLayouts[fi] ?? _fileLayoutFor(file);
+                  final rowIdx = local - 1;
+                  if (rowIdx >= layout.visible.length) {
+                    return _kBottomCapHeight;
+                  }
+                  final row = layout.visible[rowIdx];
+                  if (row.kind == DiffRowKind.collapsed) return collapsedBarH;
+                  final hasHunkHeader =
+                      widget.onRevertHunk != null &&
+                      layout.hunkStarts.containsKey(rowIdx);
+                  return hasHunkHeader ? rowH + hunkHeaderH : rowH;
+                },
+                itemBuilder: buildRunItem,
+              ),
       );
     }
+
+    _codeRuns = runs;
+    _runSliverKeys.removeWhere((k, _) => k >= runs.length);
+    _customCardKeys.removeWhere((uri, _) => !activeCustomUris.contains(uri));
 
     if (widget.padding.bottom > 0) {
       slivers.add(

@@ -173,6 +173,7 @@ class PendingTurn {
   bool confirmedByClientId = false;
   int? confirmedStepIndex;
   int? _matchedStepIndex;
+  ChatStep? optimisticStep;
 
   bool matchesStep(ChatStep step) =>
       _matchesStep(step, text, attachments, clientMessageId: clientMessageId);
@@ -572,6 +573,51 @@ class MessageQueue {
     return false;
   }
 
+  bool _hasRunningBackgroundWork(String cascadeId) {
+    if (cascadeId == _state.activeCascadeId) {
+      if (_readActiveBackgroundTaskCount() > 0 ||
+          _readActiveHasRunningSubagents()) {
+        return true;
+      }
+    }
+    final summary = _state.summaryFor(cascadeId);
+    return (summary?.backgroundTaskCount ?? 0) > 0 ||
+        summary?.hasRunningSubagents == true;
+  }
+
+  /// Restores the optimistic user message bubble for [cascadeId] when switching
+  /// back into a conversation that still has an unconfirmed in-flight/queued
+  /// server turn so the sent bubble (and attachments) never disappears on
+  /// conversation re-entry.
+  void restoreOptimisticStep(String cascadeId, {bool split = false}) {
+    final queue = messageQueues[cascadeId];
+    final steps = split
+        ? _state.splitStepsByIndex.values
+        : _state.activeStepsByIndex.values;
+    PendingTurn? pending;
+    if (queue != null) {
+      for (final turn in queue.pendingTurns) {
+        if (!turn.confirmed &&
+            turn.optimisticStep != null &&
+            !turn.isObservedInSteps(steps)) {
+          pending = turn;
+        }
+      }
+    }
+    if (split) {
+      _state.optimisticSplitStep = pending?.optimisticStep;
+      _optimisticSplit = pending == null
+          ? null
+          : (step: pending.optimisticStep!, turn: pending);
+    } else {
+      _state.optimisticUserStep = pending?.optimisticStep;
+      _optimisticMain = pending == null
+          ? null
+          : (step: pending.optimisticStep!, turn: pending);
+    }
+    _state.invalidateSteps(split: split);
+  }
+
   Future<bool> sendSplitMessageForId(
     String cascadeId,
     String text,
@@ -603,6 +649,7 @@ class MessageQueue {
     if (!forceImmediate &&
         _session.settings.queuedMessageDelivery != 'immediate' &&
         (isConversationGenerating(cascadeId) ||
+            _hasRunningBackgroundWork(cascadeId) ||
             messageQueues.containsKey(cascadeId))) {
       final queue = messageQueues.putIfAbsent(
         cascadeId,
@@ -703,7 +750,8 @@ class MessageQueue {
     }
     if (!queue.ready &&
         queue.pendingTurns.isEmpty &&
-        _state.stateFor(id).idle) {
+        _state.stateFor(id).idle &&
+        !_hasRunningBackgroundWork(id)) {
       queue.ready = true;
     }
     message._error = null;
@@ -1102,7 +1150,10 @@ class MessageQueue {
         (turn) => turn.clientMessageId == clientMessageId,
       );
     }
-    if (ready && queue.pendingTurns.isNotEmpty) return;
+    if (ready &&
+        (queue.pendingTurns.isNotEmpty || _hasRunningBackgroundWork(id))) {
+      return;
+    }
     queue.ready = ready;
     if (ready) {
       _pruneMessageQueue(id, queue);
@@ -1123,6 +1174,10 @@ class MessageQueue {
     }
     final queues = messageQueues;
     final queue = queues[id];
+    if (queue != null && _hasRunningBackgroundWork(id)) {
+      queue.ready = false;
+      return;
+    }
     final message = queue?.messages.firstOrNull;
     if (queue == null ||
         !queue.ready ||
@@ -1190,7 +1245,11 @@ class MessageQueue {
     final context = _session.serverContext;
     final sourceDraft = _captureChatDraft();
     final selectedId = _state.activeCascadeId;
-    final wasActivelyGenerating = selectedId != null && _readActiveGenerating();
+    final wasBusyForQueue =
+        selectedId != null &&
+        (_readActiveGenerating() ||
+            _readActiveBackgroundTaskCount() > 0 ||
+            _readActiveHasRunningSubagents());
     final isCloudConv = _readActiveIsCloud();
     final model = _readSelectedModelOption();
     final staged = List<PendingAttachment>.unmodifiable(validAttachments);
@@ -1289,7 +1348,7 @@ class MessageQueue {
     }
     if (!forceImmediate &&
         _session.settings.queuedMessageDelivery != 'immediate' &&
-        (wasActivelyGenerating || messageQueues.containsKey(cascadeId))) {
+        (wasBusyForQueue || messageQueues.containsKey(cascadeId))) {
       final queue = messageQueues.putIfAbsent(
         cascadeId,
         ConversationMessageQueue.new,
@@ -2127,6 +2186,7 @@ class MessageQueue {
       sendableAttachments,
       clientMessageId: clientMessageId,
     );
+    turn.optimisticStep = optimistic;
     if (_state.activeCascadeId == cascadeId) {
       _state.optimisticUserStep = optimistic;
       _optimisticMain = (step: optimistic, turn: turn);

@@ -22,6 +22,7 @@ enum InspectorTab {
   terminal,
   backgroundTasks,
   sidecars,
+  memrova,
 }
 
 abstract interface class OverviewHost {

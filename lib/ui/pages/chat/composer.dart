@@ -428,6 +428,7 @@ class ComposerSendButton extends StatelessWidget {
     required this.onCancel,
     required this.onSubmit,
     this.onSubmitImmediately,
+    this.hasBackgroundWork = false,
     this.queuedCount = 0,
     this.blockedByFailedMessage = false,
     this.showVoiceModeButton = false,
@@ -446,6 +447,7 @@ class ComposerSendButton extends StatelessWidget {
   /// Bypasses the queue for this one message (secondary click / long press
   /// on the send button while the message would otherwise be queued).
   final VoidCallback? onSubmitImmediately;
+  final bool hasBackgroundWork;
   final int queuedCount;
   final bool blockedByFailedMessage;
   final bool showVoiceModeButton;
@@ -459,7 +461,10 @@ class ComposerSendButton extends StatelessWidget {
     final shortcut = useCtrlEnter ? 'Ctrl+Enter' : 'Enter';
     final willQueue =
         !sendImmediately &&
-        (generating || queuedCount > 0 || blockedByFailedMessage);
+        (generating ||
+            hasBackgroundWork ||
+            queuedCount > 0 ||
+            blockedByFailedMessage);
     final blockedQueue = !sendImmediately && blockedByFailedMessage;
     final tooltipMessage = generating && sendImmediately
         ? context.tr('Send immediately ({0})', [shortcut])

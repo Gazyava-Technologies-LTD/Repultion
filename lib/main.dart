@@ -12,6 +12,7 @@ import 'core/diag_reporter.dart';
 import 'core/models.dart' show PluginThemeInfo;
 import 'l10n/strings.dart';
 import 'ui/app_shell.dart';
+import 'ui/pages/inspector/review_cache.dart' show clearReviewDiffSharedCache;
 import 'ui/theme.dart';
 import 'ui/widgets/code_syntax.dart';
 import 'ui/widgets/markdown_view.dart';
@@ -186,6 +187,7 @@ class _AgyClientAppState extends State<AgyClientApp>
     if (widget.controller.preserveBoundedRenderCaches) return;
     clearMarkdownBlockCache();
     clearSyntaxLineCache();
+    clearReviewDiffSharedCache();
   }
 
   @override

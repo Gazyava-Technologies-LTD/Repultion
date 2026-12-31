@@ -388,6 +388,7 @@ class ConversationState {
   final Set<String> inferredNotFullyIdleRunIds = {};
   final Set<String> userCancelledCascadeIds = {};
   final Map<String, int> lastNotifiedCompletionStepCount = {};
+  final Map<String, int> lastTurnCompletedStepCount = {};
   final Set<String> notifiedWaitingStepKeys = {};
   final Set<String> initialSeededWaitingStepKeys = {};
 
@@ -433,6 +434,37 @@ class ConversationState {
   ContextUsage? activeContextUsage;
 
   String activeExecutionStatus = '';
+  ModelRequestStatus? activeModelRequestStatus;
+  ActiveHookStatus? activeHook;
+  String splitExecutionStatus = '';
+  ModelRequestStatus? splitModelRequestStatus;
+  ActiveHookStatus? splitActiveHook;
+
+  bool get activeHasExecutionStatus =>
+      activeExecutionStatus.isNotEmpty || activeModelRequestStatus != null;
+
+  bool get splitHasExecutionStatus =>
+      splitExecutionStatus.isNotEmpty || splitModelRequestStatus != null;
+
+  bool get activeIsCanceling =>
+      _normalizeRunStatusName(activeRunStatus) == 'CANCELING';
+
+  bool get splitIsCanceling =>
+      splitCascadeId != null &&
+      _normalizeRunStatusName(stateFor(splitCascadeId).status) == 'CANCELING';
+
+  bool get activeIsCheckpointCompacting =>
+      activeStepsByIndex.values.lastOrNull?.isActiveCheckpointStep == true;
+
+  bool get splitIsCheckpointCompacting =>
+      splitStepsByIndex.values.lastOrNull?.isActiveCheckpointStep == true;
+
+  bool get activeIsCompacting =>
+      activeIsCheckpointCompacting || activeHook?.isCompacting == true;
+
+  bool get splitIsCompacting =>
+      splitIsCheckpointCompacting || splitActiveHook?.isCompacting == true;
+
   List<FileDiffItem> activeDiffs = const [];
   int diffRequest = 0;
   bool busy = false;
@@ -2100,6 +2132,7 @@ class ConversationState {
     inferredNotFullyIdleRunIds.clear();
     userCancelledCascadeIds.clear();
     lastNotifiedCompletionStepCount.clear();
+    lastTurnCompletedStepCount.clear();
     notifiedWaitingStepKeys.clear();
     initialSeededWaitingStepKeys.clear();
     activeTrackedNotFullyIdleIds.clear();
@@ -2107,6 +2140,11 @@ class ConversationState {
     runningModelLabels.clear();
     clearActiveBackgroundTasks();
     activeExecutionStatus = '';
+    activeModelRequestStatus = null;
+    activeHook = null;
+    splitExecutionStatus = '';
+    splitModelRequestStatus = null;
+    splitActiveHook = null;
     activeOpenElsewhere = false;
     openElsewhereDismissed = false;
     loadingConversation = false;

@@ -8,8 +8,6 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
 
-import '../layout.dart';
-
 class _RenameConversationIntent extends Intent {
   const _RenameConversationIntent();
 }
@@ -259,7 +257,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
                 ? scheme.secondaryContainer
                 : (hovered ? scheme.surfaceContainer : Colors.transparent),
             borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-            animationDuration: motionDuration(context),
+            animationDuration: Duration.zero,
             clipBehavior: Clip.antiAlias,
             child: InkWell(
               onTap: widget.onTap,

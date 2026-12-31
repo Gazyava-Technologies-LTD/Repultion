@@ -42,6 +42,16 @@ class ClientSettings {
     this.voiceApiKey = '',
     this.voiceModeVoice = '',
     this.voiceModeSpeed = 1.0,
+    this.memrovaEnabled = false,
+    this.memrovaUrl = 'http://127.0.0.1:4190',
+    this.memrovaToken = '',
+    this.memrovaDeviceId = '',
+    this.memrovaProjectId = '',
+    this.memrovaProjectBindings = const {},
+    this.memrovaAutoSync = true,
+    this.memrovaSwarmAutoHandoff = true,
+    this.memrovaCliPath = '',
+    this.memrovaHomePath = '',
   });
 
   final String? languageServerPath;
@@ -84,6 +94,16 @@ class ClientSettings {
   final String voiceApiKey;
   final String voiceModeVoice;
   final double voiceModeSpeed;
+  final bool memrovaEnabled;
+  final String memrovaUrl;
+  final String memrovaToken;
+  final String memrovaDeviceId;
+  final String memrovaProjectId;
+  final Map<String, String> memrovaProjectBindings;
+  final bool memrovaAutoSync;
+  final bool memrovaSwarmAutoHandoff;
+  final String memrovaCliPath;
+  final String memrovaHomePath;
 
   double get conversationMaxWidth => switch (conversationWidth) {
         'compact' => 700.0,
@@ -139,6 +159,16 @@ class ClientSettings {
     String? voiceApiKey,
     String? voiceModeVoice,
     double? voiceModeSpeed,
+    bool? memrovaEnabled,
+    String? memrovaUrl,
+    String? memrovaToken,
+    String? memrovaDeviceId,
+    String? memrovaProjectId,
+    Map<String, String>? memrovaProjectBindings,
+    bool? memrovaAutoSync,
+    bool? memrovaSwarmAutoHandoff,
+    String? memrovaCliPath,
+    String? memrovaHomePath,
   }) {
     return ClientSettings(
       languageServerPath: clearLanguageServerPath
@@ -195,6 +225,18 @@ class ClientSettings {
       voiceApiKey: voiceApiKey ?? this.voiceApiKey,
       voiceModeVoice: voiceModeVoice ?? this.voiceModeVoice,
       voiceModeSpeed: voiceModeSpeed ?? this.voiceModeSpeed,
+      memrovaEnabled: memrovaEnabled ?? this.memrovaEnabled,
+      memrovaUrl: memrovaUrl ?? this.memrovaUrl,
+      memrovaToken: memrovaToken ?? this.memrovaToken,
+      memrovaDeviceId: memrovaDeviceId ?? this.memrovaDeviceId,
+      memrovaProjectId: memrovaProjectId ?? this.memrovaProjectId,
+      memrovaProjectBindings:
+          memrovaProjectBindings ?? this.memrovaProjectBindings,
+      memrovaAutoSync: memrovaAutoSync ?? this.memrovaAutoSync,
+      memrovaSwarmAutoHandoff:
+          memrovaSwarmAutoHandoff ?? this.memrovaSwarmAutoHandoff,
+      memrovaCliPath: memrovaCliPath ?? this.memrovaCliPath,
+      memrovaHomePath: memrovaHomePath ?? this.memrovaHomePath,
     );
   }
 
@@ -255,6 +297,27 @@ class ClientSettings {
         voiceModeSpeed:
             ((json['voiceModeSpeed'] as num?)?.toDouble() ?? 1.0)
                 .clamp(0.5, 2.5),
+        memrovaEnabled: json['memrovaEnabled'] == true,
+        memrovaUrl:
+            (json['memrovaUrl'] as String?)?.trim().isNotEmpty == true
+                ? (json['memrovaUrl'] as String).trim()
+                : 'http://127.0.0.1:4190',
+        memrovaToken: json['memrovaToken'] as String? ?? '',
+        memrovaDeviceId: json['memrovaDeviceId'] as String? ?? '',
+        memrovaProjectId: json['memrovaProjectId'] as String? ?? '',
+        memrovaProjectBindings: {
+          for (final entry
+              in (json['memrovaProjectBindings'] as Map<dynamic, dynamic>? ??
+                      const {})
+                  .entries)
+            if (entry.key is String && entry.value is String)
+              entry.key as String: entry.value as String,
+        },
+        memrovaAutoSync: json['memrovaAutoSync'] as bool? ?? true,
+        memrovaSwarmAutoHandoff:
+            json['memrovaSwarmAutoHandoff'] as bool? ?? true,
+        memrovaCliPath: json['memrovaCliPath'] as String? ?? '',
+        memrovaHomePath: json['memrovaHomePath'] as String? ?? '',
       );
 
   Map<String, dynamic> toJson() => {
@@ -298,6 +361,16 @@ class ClientSettings {
         'voiceApiKey': voiceApiKey,
         'voiceModeVoice': voiceModeVoice,
         'voiceModeSpeed': voiceModeSpeed,
+        'memrovaEnabled': memrovaEnabled,
+        'memrovaUrl': memrovaUrl,
+        'memrovaToken': memrovaToken,
+        'memrovaDeviceId': memrovaDeviceId,
+        'memrovaProjectId': memrovaProjectId,
+        'memrovaProjectBindings': memrovaProjectBindings,
+        'memrovaAutoSync': memrovaAutoSync,
+        'memrovaSwarmAutoHandoff': memrovaSwarmAutoHandoff,
+        'memrovaCliPath': memrovaCliPath,
+        'memrovaHomePath': memrovaHomePath,
       };
 }
 

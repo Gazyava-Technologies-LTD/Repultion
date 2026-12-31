@@ -84,6 +84,12 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
       'kredīti norēķini браузер веб кредиты оплата биллинг '
           'web subagent headless use ai credits billing',
     ),
+    (
+      SettingsPageId.memrova, Symbols.neurology_rounded,
+      'Memrova',
+      'memrova atmiņa sinhronizācija память синхронизация хендоф перенос контекст '
+          'memory handoff sync pairing mcp skill context self-hosted swarm',
+    ),
   ];
 
   final _searchCtrl = TextEditingController();
@@ -131,6 +137,16 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
       'разговоры чаты кастомизации настройки навыки правила сценарии '
       'conversations customizations skills rules workflows',
     );
+    final showUsageInNav = matches(
+      'patēriņš kvotas limiti statistika stundas dienas nedēļas '
+      'расход лимиты лимит квота квоты статистика сжигание часы дни недели аккумулятор '
+      'usage quota limits burn statistics hours days weeks battery',
+    );
+    final showAboutInNav = matches(
+      'par lietotni autori veidotāji versija organizācija '
+      'о приложении о программе авторы разработчики контрибьюторы версия спасибо организация '
+      'about contributors authors credits version github repultion organization gazyava kuroleesov cybertveu staaoposten',
+    );
     final showAccountInSearch =
         q.isNotEmpty &&
         matches(
@@ -154,6 +170,8 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
               if (filteredNav.isEmpty &&
                   filteredProjects.isEmpty &&
                   !showNotInProject &&
+                  !showUsageInNav &&
+                  !showAboutInNav &&
                   !showAccountInSearch)
                 Padding(
                   padding: const EdgeInsets.all(12),
@@ -210,19 +228,36 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
                         setState(() => _showAllProjects = !_showAllProjects),
                   ),
               ],
-              if (showNotInProject) ...[
+              if (showNotInProject || showUsageInNav || showAboutInNav) ...[
                 if (filteredNav.isNotEmpty ||
                     showAccountInSearch ||
                     filteredProjects.isNotEmpty)
                   const SizedBox(height: 12),
                 _navSectionTitle(context, context.tr('Not in Project')),
-                _leftNavItem(
-                  context,
-                  icon: Symbols.forum_rounded,
-                  label: context.tr('Conversations'),
-                  selected: widget.activePage == SettingsPageId.conversations,
-                  onTap: () => widget.onSelect(SettingsPageId.conversations),
-                ),
+                if (showNotInProject)
+                  _leftNavItem(
+                    context,
+                    icon: Symbols.forum_rounded,
+                    label: context.tr('Conversations'),
+                    selected: widget.activePage == SettingsPageId.conversations,
+                    onTap: () => widget.onSelect(SettingsPageId.conversations),
+                  ),
+                if (showUsageInNav)
+                  _leftNavItem(
+                    context,
+                    icon: Symbols.bar_chart_rounded,
+                    label: context.tr('Usage'),
+                    selected: widget.activePage == SettingsPageId.usage,
+                    onTap: () => widget.onSelect(SettingsPageId.usage),
+                  ),
+                if (showAboutInNav)
+                  _leftNavItem(
+                    context,
+                    icon: Symbols.info_rounded,
+                    label: context.tr('About'),
+                    selected: widget.activePage == SettingsPageId.about,
+                    onTap: () => widget.onSelect(SettingsPageId.about),
+                  ),
               ],
             ],
           ),
@@ -261,6 +296,9 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
       color: widget.activePage == SettingsPageId.account
           ? scheme.secondaryContainer
           : scheme.surfaceContainerHighest,
+      animationDuration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : ExpressiveMotion.durationFast,
       borderRadius: BorderRadius.circular(8),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -366,7 +404,11 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
   }) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : ExpressiveMotion.durationFast;
     final foreground = selected ? scheme.onSecondaryContainer : scheme.onSurfaceVariant;
+    final textColor = selected || muted ? foreground : scheme.onSurface;
     return Semantics(
       selected: selected,
       button: true,
@@ -374,9 +416,7 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
         color: selected ? scheme.secondaryContainer : Colors.transparent,
         borderRadius: BorderRadius.circular(7),
         clipBehavior: Clip.antiAlias,
-        animationDuration: MediaQuery.disableAnimationsOf(context)
-            ? Duration.zero
-            : ExpressiveMotion.durationFast,
+        animationDuration: duration,
         child: InkWell(
           onTap: onTap,
           child: Container(
@@ -384,16 +424,29 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
             child: Row(
               children: [
-                Icon(icon, size: 16, color: foreground),
+                TweenAnimationBuilder<Color?>(
+                  tween: ColorTween(end: foreground),
+                  duration: duration,
+                  curve: ExpressiveMotion.emphasizedDecelerate,
+                  builder: (context, color, _) =>
+                      Icon(icon, size: 16, color: color ?? foreground),
+                ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: Text(
-                    label,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelLarge?.copyWith(
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                      color: selected || muted ? foreground : scheme.onSurface,
+                  child: AnimatedDefaultTextStyle(
+                    duration: duration,
+                    curve: ExpressiveMotion.emphasizedDecelerate,
+                    style: (theme.textTheme.labelLarge ?? const TextStyle())
+                        .copyWith(
+                          fontWeight: selected
+                              ? FontWeight.w700
+                              : FontWeight.w500,
+                          color: textColor,
+                        ),
+                    child: Text(
+                      label,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                 ),

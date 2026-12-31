@@ -107,6 +107,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       Duration(milliseconds: 1000),
     ],
     this._isSwitchingProfile,
+    this.onRunFinished,
   }) : _gitRunner = gitRunner ?? defaultGitRunner {
     _history.load();
     _worktrees.loadRegistry();
@@ -126,6 +127,14 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
   final File? historyFileOverride;
   final GitCommandRunner _gitRunner;
   final bool Function()? _isSwitchingProfile;
+  final void Function({
+    required String prompt,
+    required HarnessRunOutcome outcome,
+    required List<HarnessSlice> slices,
+    required List<ClusterSwarmMessage> boardMessages,
+    required String synthesizedOutput,
+    String? workspaceUri,
+  })? onRunFinished;
   final Duration turnInactivityTimeout;
   final List<Duration> cleanupRetryDelays;
   String? _runDefaultModelId;
@@ -2167,6 +2176,17 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     }
     _persistCurrentRunToHistory();
     _nodes.scheduleAutoSleepIfNeeded(afterRun: true);
+    if (outcome != HarnessRunOutcome.cancelled &&
+        _currentPrompt.trim().isNotEmpty) {
+      onRunFinished?.call(
+        prompt: _currentPrompt,
+        outcome: outcome,
+        slices: List<HarnessSlice>.unmodifiable(_slices),
+        boardMessages: List<ClusterSwarmMessage>.unmodifiable(_boardMessages),
+        synthesizedOutput: _synthesizedOutput,
+        workspaceUri: _runWorkspaceUri,
+      );
+    }
     notifyListeners();
   }
 

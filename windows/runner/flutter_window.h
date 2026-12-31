@@ -7,11 +7,13 @@
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 
+#include <ole2.h>
 #include <shellapi.h>
 
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "win32_window.h"
 
@@ -43,6 +45,10 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  void RegisterNativeDropTarget();
+  void UnregisterNativeDropTarget();
+  void NotifyDragStateChanged(bool dragging);
+  void NotifyFilesDropped(const std::vector<std::string>& paths);
   void CreateTrayIcon();
   void RemoveTrayIcon();
   void HideToTray();
@@ -59,8 +65,13 @@ class FlutterWindow : public Win32Window {
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
 
-  // Native file drag-and-drop channel (WM_DROPFILES -> Dart).
+  // Native file drag-and-drop channel (IDropTarget / WM_DROPFILES -> Dart).
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> drop_channel_;
+  IDropTarget* drop_target_ = nullptr;
+  HWND drop_target_hwnd_ = nullptr;
+  bool is_dragging_files_ = false;
+
+  friend class FileDropTarget;
 
   // Native Windows System Tray channel (WM_CLOSE -> hide to tray).
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> tray_channel_;

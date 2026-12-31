@@ -261,6 +261,125 @@ void main() {
     expect(controller.getDraftText(null), isEmpty);
     expect(controller.getDraftAttachments(null), isEmpty);
   });
+
+  testWidgets(
+    'P2-3: retryQueuedMessage waits while background tasks are running and dispatches once idle',
+    (tester) async {
+      final backend = _QueueBackend()..failNextSend = true;
+      final controller = createHermeticController(backend: backend);
+      try {
+        await controller.initialize();
+        await _open(tester, controller, 'a');
+        backend.runState('a', idle: false);
+        await _poll(tester);
+
+        await controller.sendMessage('queued follow-up');
+        backend.runState('a', idle: true);
+        await _poll(tester);
+
+        expect(backend.sent, hasLength(1));
+        final failed = controller.queuedMessages.single;
+        expect(failed.error, contains('send failed'));
+
+        // Background task starts while chat is otherwise IDLE.
+        backend.summaryUpdate('a', {
+          'status': 'CASCADE_RUN_STATUS_IDLE',
+          'notFullyIdle': false,
+          'backgroundTaskCount': 1,
+        });
+        await _poll(tester);
+
+        // Retrying clears the error but must NOT dispatch while background task runs.
+        controller.retryQueuedMessage(failed);
+        await _poll(tester);
+        expect(backend.sent, hasLength(1));
+        expect(controller.queuedMessages.single.error, isNull);
+
+        // Once the background task finishes, the queued message dispatches automatically.
+        backend.summaryUpdate('a', {
+          'status': 'CASCADE_RUN_STATUS_IDLE',
+          'notFullyIdle': false,
+          'backgroundTaskCount': 0,
+        });
+        backend.runState('a', idle: true);
+        await _poll(tester);
+        expect(backend.sent, hasLength(2));
+        expect(controller.queuedMessages, isEmpty);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'P2-4: turn completion callback still fires when summary stream arrives before agent_state',
+    (tester) async {
+      final backend = _QueueBackend();
+      final controller = _TurnCompletionTestController(backend: backend);
+      try {
+        await controller.initialize();
+        await _open(tester, controller, 'a');
+
+        // Start turn in both summary and agent_state.
+        backend.summaryUpdate('a', {
+          'status': 'CASCADE_RUN_STATUS_RUNNING',
+          'notFullyIdle': true,
+          'stepCount': 2,
+          'title': 'Turn test',
+        });
+        backend.runUpdate('a', {
+          'status': 'CASCADE_RUN_STATUS_RUNNING',
+          'fullyIdle': false,
+          'mainTrajectoryUpdate': {
+            'stepsUpdate': {
+              'indices': [0, 1],
+              'steps': [
+                {
+                  'type': 'CORTEX_STEP_TYPE_USER_INPUT',
+                  'status': 'CORTEX_STEP_STATUS_DONE',
+                  'userInput': {'userResponse': 'Hello'},
+                },
+                {
+                  'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+                  'status': 'CORTEX_STEP_STATUS_DONE',
+                  'plannerResponse': {'response': 'World'},
+                },
+              ],
+            },
+          },
+        });
+        await _poll(tester);
+
+        // Summary finishes first and marks lastNotifiedCompletionStepCount.
+        backend.summaryUpdate('a', {
+          'status': 'CASCADE_RUN_STATUS_IDLE',
+          'notFullyIdle': false,
+          'stepCount': 2,
+          'title': 'Turn test',
+        });
+        await _poll(tester);
+        expect(controller.lastNotifiedStep('a'), 2);
+        expect(controller.lastCompletedStep('a'), isNull);
+
+        // agent_state finishes second -> must still advance lastTurnCompletedStepCount.
+        backend.runState('a', idle: true);
+        await _poll(tester);
+        expect(controller.lastCompletedStep('a'), 2);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+}
+
+class _TurnCompletionTestController extends HermeticTestController {
+  _TurnCompletionTestController({required super.backend});
+
+  int? lastNotifiedStep(String id) =>
+      conversationState.lastNotifiedCompletionStepCount[id];
+
+  int? lastCompletedStep(String id) =>
+      conversationState.lastTurnCompletedStepCount[id];
 }
 
 Future<void> _poll(WidgetTester tester) async {

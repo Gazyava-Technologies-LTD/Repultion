@@ -215,6 +215,11 @@ void main() {
         await tester.pump();
 
         expect(find.text('1 task running'), findsOneWidget);
+        expect(find.text('Watch CI run'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('inline_running_tasks_spinner')),
+          findsOneWidget,
+        );
         expect(
           find.byKey(const ValueKey('composer_working_indicator')),
           findsNothing,

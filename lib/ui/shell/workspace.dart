@@ -33,12 +33,11 @@ class MainWorkspace extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final showOverviewOverlay =
         shell.section == ShellSection.chat && shell.overviewOpen;
-    return RepaintBoundary(
-      child: Material(
-        color: scheme.surface,
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-        clipBehavior: Clip.hardEdge,
-        child: Stack(
+    return Material(
+      color: scheme.surface,
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+      clipBehavior: Clip.hardEdge,
+      child: Stack(
           fit: StackFit.expand,
           children: [
             AnimatedSwitcher(
@@ -80,33 +79,26 @@ class MainWorkspace extends StatelessWidget {
               child: switch (shell.section) {
                 ShellSection.chat => KeyedSubtree(
                   key: const ValueKey('section-chat'),
-                  child: ListenableBuilder(
-                    listenable: Listenable.merge([
-                      ctrl.conversationChanges,
-                      ctrl.workspaceChanges,
-                      ctrl.extensionsChanges,
-                    ]),
-                    builder: (context, _) => ChatPage(
-                      controller: ctrl,
-                      sidebarCollapsed: showSidebarExpand,
-                      onToggleSidebar: shell.toggleSidebar,
-                      inspectorOpen: showInspector,
-                      inspectorTab: shell.inspectorTab,
-                      overviewOpen: shell.overviewOpen,
-                      onOpenInspectorTab: shell.openInspectorTab,
-                      onOpenBackgroundTask: shell.openBackgroundTask,
-                      onOpenReviewFile: shell.openReviewForFile,
-                      onOpenPlugins: () => shell.updateShell(() {
-                        shell.overviewOpen = false;
-                        shell.section = ShellSection.tools;
-                        shell.extensionsTab = 1;
-                        shell.focusedPluginId = null;
-                      }),
-                      onOpenCustomization: shell.openCustomization,
-                      onOpenSidecar: shell.openSidecarPanel,
-                      onOpenConversation: shell.openConversationById,
-                      onOpenMcpAppInSidePane: shell.openMcpAppInSidePane,
-                    ),
+                  child: ChatPage(
+                    controller: ctrl,
+                    sidebarCollapsed: showSidebarExpand,
+                    onToggleSidebar: shell.toggleSidebar,
+                    inspectorOpen: showInspector,
+                    inspectorTab: shell.inspectorTab,
+                    overviewOpen: shell.overviewOpen,
+                    onOpenInspectorTab: shell.openInspectorTab,
+                    onOpenBackgroundTask: shell.openBackgroundTask,
+                    onOpenReviewFile: shell.openReviewForFile,
+                    onOpenPlugins: () => shell.updateShell(() {
+                      shell.overviewOpen = false;
+                      shell.section = ShellSection.tools;
+                      shell.extensionsTab = 1;
+                      shell.focusedPluginId = null;
+                    }),
+                    onOpenCustomization: shell.openCustomization,
+                    onOpenSidecar: shell.openSidecarPanel,
+                    onOpenConversation: shell.openConversationById,
+                    onOpenMcpAppInSidePane: shell.openMcpAppInSidePane,
                   ),
                 ),
                 ShellSection.tools => KeyedSubtree(
@@ -238,7 +230,6 @@ class MainWorkspace extends StatelessWidget {
               ),
           ],
         ),
-      ),
     );
   }
 }
@@ -255,36 +246,22 @@ class WorkspacePanelSwitcher extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-
-    Widget tab(String label, {required bool inspector}) {
-      final selected = inspector == inspectorSelected;
-      return Expanded(
-        child: Semantics(
-          selected: selected,
-          child: TextButton(
-            style: TextButton.styleFrom(
-              backgroundColor: selected ? scheme.secondaryContainer : null,
-              foregroundColor: selected
-                  ? scheme.onSecondaryContainer
-                  : scheme.onSurfaceVariant,
-            ),
-            onPressed: () {
-              if (!selected) onSelect(inspector);
-            },
-            child: Text(label),
-          ),
-        ),
-      );
-    }
-
     return Padding(
       padding: const EdgeInsets.only(bottom: ExpressiveSpacing.extraSmall),
-      child: Row(
-        children: [
-          tab(context.tr('Split view'), inspector: false),
-          const SizedBox(width: ExpressiveSpacing.extraSmall),
-          tab(context.tr('Inspector'), inspector: true),
+      child: ExpressiveSlidingToggle<bool>(
+        compact: true,
+        corner: ExpressiveShape.medium,
+        selected: inspectorSelected,
+        onSelected: onSelect,
+        options: [
+          ExpressiveToggleOption<bool>(
+            value: false,
+            label: context.tr('Split view'),
+          ),
+          ExpressiveToggleOption<bool>(
+            value: true,
+            label: context.tr('Inspector'),
+          ),
         ],
       ),
     );

@@ -23,6 +23,7 @@ class TrajectoryController {
     required this._desktop,
     required this._refreshConversations,
     this._refreshSlashCommands,
+    this._onTurnCompleted,
   });
 
   final ServerSession _session;
@@ -37,6 +38,8 @@ class TrajectoryController {
   final DesktopService _desktop;
   final Future<void> Function() _refreshConversations;
   final Future<void> Function()? _refreshSlashCommands;
+  final void Function(String cascadeId, List<ChatStep> steps, String? title)?
+  _onTurnCompleted;
   Timer? _cloudSyncTimer;
   Timer? _cloudIdleRetryTimer;
   int _cloudIdleRetryAttempt = 0;
@@ -248,6 +251,8 @@ class TrajectoryController {
       }
       final previousRun = _state.stateFor(cascadeId);
       final previousExecutionStatus = _state.activeExecutionStatus;
+      final previousModelRequestStatus = _state.activeModelRequestStatus;
+      final previousHook = _state.activeHook;
       final hadPendingTurns =
           _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
       final observedTurns = _queue.observedPendingTurns(
@@ -284,6 +289,8 @@ class TrajectoryController {
           (status: summary.status, idle: true),
         );
         _state.activeExecutionStatus = '';
+        _state.activeModelRequestStatus = null;
+        _state.activeHook = null;
         _queue.updateQueueReadiness(
           cascadeId,
           ready: true,
@@ -303,7 +310,9 @@ class TrajectoryController {
                   true);
       if (stepsChanged ||
           statusChanged ||
-          previousExecutionStatus != _state.activeExecutionStatus) {
+          previousExecutionStatus != _state.activeExecutionStatus ||
+          previousModelRequestStatus != _state.activeModelRequestStatus ||
+          previousHook != _state.activeHook) {
         _notify({
           ChangeSlice.mainConversation,
           if (statusChanged && _state.splitCascadeId == cascadeId)
@@ -712,6 +721,29 @@ class TrajectoryController {
       );
       final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
       final fullyIdle = mainUpd?['fullyIdle'] ?? update['fullyIdle'];
+      if (update.containsKey('activeHook') ||
+          update.containsKey('active_hook')) {
+        _state.splitActiveHook = ActiveHookStatus.fromJson(
+          update['activeHook'] ?? update['active_hook'],
+        );
+      } else if (update['status'] != null) {
+        // Proto3 omits cleared active_hook on full AgentStateUpdate snapshots
+        // (matching Antigravity 2.0's Kda: `c.activeHook = b.activeHook`).
+        _state.splitActiveHook = null;
+      }
+      if (update.containsKey('executionStatus') ||
+          update.containsKey('execution_status')) {
+        final splitExec = parseExecutionStatus(
+          update['executionStatus'] ?? update['execution_status'],
+        );
+        _state.splitExecutionStatus = splitExec.text;
+        _state.splitModelRequestStatus = splitExec.modelRequest;
+      } else if (update['status'] != null) {
+        _state.splitModelRequestStatus = null;
+        if (!_state.splitExecutionStatus.toLowerCase().contains('resuming')) {
+          _state.splitExecutionStatus = '';
+        }
+      }
       var newUserStep = false;
       var userStepUpdated = false;
       var waitingStep = false;
@@ -805,6 +837,9 @@ class TrajectoryController {
       final state = detailed?.state;
       if (state != null) _queue.bumpAgentStateEpoch(splitId);
       if (state?.idle == true) {
+        _state.splitExecutionStatus = '';
+        _state.splitModelRequestStatus = null;
+        _state.splitActiveHook = null;
         _state.clearRunningModel(splitId);
       }
       if (_state.activeCascadeId != splitId &&
@@ -887,20 +922,28 @@ class TrajectoryController {
           update['contextWindowUsage'] as Map<String, dynamic>,
         );
       }
-      if (update['executionStatus'] is Map<String, dynamic>) {
-        final es = update['executionStatus'] as Map<String, dynamic>;
-        final initText = es['initialization']?.toString().trim() ?? '';
-        if (initText.isNotEmpty) {
-          _state.activeExecutionStatus = initText;
-        } else if (es['modelRequest'] != null) {
-          _state.activeExecutionStatus = 'Generating response…';
-        } else if (es['toolExecution'] != null) {
-          _state.activeExecutionStatus = 'Running tool…';
-        } else {
+      if (update.containsKey('activeHook') ||
+          update.containsKey('active_hook')) {
+        _state.activeHook = ActiveHookStatus.fromJson(
+          update['activeHook'] ?? update['active_hook'],
+        );
+      } else if (update['status'] != null) {
+        // Proto3 omits cleared active_hook on full AgentStateUpdate snapshots
+        // (matching Antigravity 2.0's Kda: `c.activeHook = b.activeHook`).
+        _state.activeHook = null;
+      }
+      if (update.containsKey('executionStatus') ||
+          update.containsKey('execution_status')) {
+        final parsedExec = parseExecutionStatus(
+          update['executionStatus'] ?? update['execution_status'],
+        );
+        _state.activeExecutionStatus = parsedExec.text;
+        _state.activeModelRequestStatus = parsedExec.modelRequest;
+      } else if (update['status'] != null) {
+        _state.activeModelRequestStatus = null;
+        if (!_state.activeExecutionStatus.toLowerCase().contains('resuming')) {
           _state.activeExecutionStatus = '';
         }
-      } else if (_state.activeFullyIdle) {
-        _state.activeExecutionStatus = '';
       }
 
       var newUserStep = false;
@@ -1092,6 +1135,8 @@ class TrajectoryController {
         );
         if (state.idle) {
           _state.activeExecutionStatus = '';
+          _state.activeModelRequestStatus = null;
+          _state.activeHook = null;
           _state.clearRunningModel(activeId);
           final hasPendingTurns =
               _queue.messageQueues[activeId]?.pendingTurns.isNotEmpty == true;
@@ -1137,15 +1182,19 @@ class TrajectoryController {
             final lastNotified = _state.lastNotifiedCompletionStepCount[activeId];
             final isDuplicate = lastNotified != null &&
                 (stepMarker == -1 || stepMarker <= lastNotified);
-            if (!wasLoading &&
+            final lastTurnCompleted =
+                _state.lastTurnCompletedStepCount[activeId];
+            final isTurnCompletedDuplicate = lastTurnCompleted != null &&
+                (stepMarker == -1 || stepMarker <= lastTurnCompleted);
+            final canFinishTurn = !wasLoading &&
                 !userCancelled &&
                 !isCanceledByReason &&
                 !hasRunningTasks &&
                 !hasRunningSubagents &&
                 !stillNotFullyIdle &&
                 !isSubagent &&
-                !isSideQuestion &&
-                !isDuplicate) {
+                !isSideQuestion;
+            if (canFinishTurn && !isDuplicate) {
               _state.lastNotifiedCompletionStepCount[activeId] = stepMarker;
               final copy = formatAgentFinishedNotification(summary?.title);
               _desktop.triggerNotification(
@@ -1155,6 +1204,14 @@ class TrajectoryController {
                 message: copy.body,
                 messageArgs: copy.bodyArgs,
                 isConversationInView: true,
+              );
+            }
+            if (canFinishTurn && !isTurnCompletedDuplicate) {
+              _state.lastTurnCompletedStepCount[activeId] = stepMarker;
+              _onTurnCompleted?.call(
+                activeId,
+                List<ChatStep>.unmodifiable(_state.activeStepsByIndex.values),
+                summary?.title,
               );
             }
           }
@@ -1168,7 +1225,7 @@ class TrajectoryController {
           _cancelCloudIdleRetry();
         }
       }
-      if (state != null || newUserStep || userStepUpdated) {
+      if (state != null || newUserStep || userStepUpdated || bgTasksUpd != null) {
         final observedTurns = _queue.observedPendingTurns(
           activeId,
           _state.activeStepsByIndex.values,
@@ -1176,9 +1233,17 @@ class TrajectoryController {
         final upperStatus = state?.status.toUpperCase() ?? '';
         final isRunningOrWaiting =
             upperStatus.contains('RUNNING') || upperStatus.contains('WAITING');
+        final hasRunningTasksNow =
+            _state.activeRunningBackgroundTasks.isNotEmpty ||
+            _state.activeBackgroundTaskCount > 0;
+        final isIdleNow =
+            !hasRunningTasksNow &&
+            (state != null
+                ? state.idle
+                : (bgTasksUpd != null && _state.stateFor(activeId).idle));
         _queue.updateQueueReadiness(
           activeId,
-          ready: state?.idle == true,
+          ready: isIdleNow,
           observedTurns: observedTurns,
           runningBeforeEpoch:
               isRunningOrWaiting &&

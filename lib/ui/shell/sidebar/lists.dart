@@ -6,6 +6,7 @@ import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
 
 import '../navigation.dart';
+import 'controls.dart';
 import 'projects.dart';
 import 'conversations.dart';
 
@@ -26,100 +27,33 @@ class SidebarLists extends StatelessWidget {
   }
 
   Widget _viewModeSwitch(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-
-    Widget pill({
-      required String label,
-      required IconData icon,
-      required bool selected,
-      required VoidCallback onTap,
-    }) {
-      return Expanded(
-        child: Semantics(
-          selected: selected,
-          button: true,
-          child: Material(
-            color: selected ? scheme.secondaryContainer : Colors.transparent,
-            borderRadius: ExpressiveShape.radius(ExpressiveShape.full),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: onTap,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      icon,
-                      size: 14,
-                      color: selected
-                          ? scheme.onSecondaryContainer
-                          : scheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 5),
-                    Flexible(
-                      child: Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.labelSmall?.copyWith(
-                          fontWeight: selected
-                              ? FontWeight.w600
-                              : FontWeight.w500,
-                          color: selected
-                              ? scheme.onSecondaryContainer
-                              : scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-      child: Container(
-        padding: const EdgeInsets.all(2),
-        decoration: BoxDecoration(
-          color: scheme.surfaceContainer,
-          borderRadius: ExpressiveShape.radius(ExpressiveShape.full),
-        ),
-        child: Row(
-          children: [
-            pill(
-              label: context.tr('Projects'),
-              icon: Symbols.folder_rounded,
-              selected: !shell.sidebarGroupByTime,
-              onTap: () {
-                if (shell.sidebarGroupByTime) {
-                  shell.updateShell(() => shell.sidebarGroupByTime = false);
-                }
-              },
-            ),
-            const SizedBox(width: 2),
-            pill(
-              label: context.tr('Recent'),
-              icon: Symbols.history_rounded,
-              selected: shell.sidebarGroupByTime,
-              onTap: () {
-                if (!shell.sidebarGroupByTime) {
-                  shell.updateShell(() => shell.sidebarGroupByTime = true);
-                }
-              },
-            ),
-          ],
-        ),
+      child: ExpressiveSlidingToggle<bool>(
+        compact: true,
+        options: [
+          ExpressiveToggleOption(
+            value: false,
+            label: context.tr('Projects'),
+            icon: Symbols.folder_rounded,
+          ),
+          ExpressiveToggleOption(
+            value: true,
+            label: context.tr('Recent'),
+            icon: Symbols.history_rounded,
+          ),
+        ],
+        selected: shell.sidebarGroupByTime,
+        onSelected: (groupByTime) {
+          if (shell.sidebarGroupByTime != groupByTime) {
+            shell.updateShell(() => shell.sidebarGroupByTime = groupByTime);
+          }
+        },
       ),
     );
   }
 
-  List<Widget> _buildRecentTimeGrouped(
+  List<(Key, Widget Function(BuildContext))> _buildRecentTimeGroupedBuilders(
     BuildContext context,
     List<ConversationSummary> convs,
     Map<String, String> projectNameByConvId,
@@ -140,16 +74,16 @@ class SidebarLists extends StatelessWidget {
         return tb.compareTo(ta);
       });
 
-    final buckets = <String, List<ConversationSummary>>{
-      context.tr('Today'): [],
-      context.tr('Yesterday'): [],
-      context.tr('Previous 7 days'): [],
-      context.tr('Older'): [],
-    };
     final todayKey = context.tr('Today');
     final yesterdayKey = context.tr('Yesterday');
     final weekKey = context.tr('Previous 7 days');
     final olderKey = context.tr('Older');
+    final buckets = <String, List<ConversationSummary>>{
+      todayKey: [],
+      yesterdayKey: [],
+      weekKey: [],
+      olderKey: [],
+    };
 
     for (final c in sorted) {
       final dt = (c.lastModifiedTime ?? c.createdTime)?.toLocal();
@@ -164,36 +98,45 @@ class SidebarLists extends StatelessWidget {
       }
     }
 
-    final out = <Widget>[];
+    final builders = <(Key, Widget Function(BuildContext))>[];
+    var emittedBucket = false;
     for (final entry in buckets.entries) {
       if (entry.value.isEmpty) continue;
-      if (out.isNotEmpty) out.add(const SizedBox(height: 8));
-      out.add(
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+      final addGap = emittedBucket;
+      emittedBucket = true;
+      final label = entry.key;
+      final headerKey = ValueKey('recent_bucket_$label');
+      builders.add((
+        headerKey,
+        (ctx) => Padding(
+          key: headerKey,
+          padding: EdgeInsets.fromLTRB(12, addGap ? 12 : 4, 12, 4),
           child: Text(
-            entry.key,
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+            label,
+            style: Theme.of(ctx).textTheme.labelSmall?.copyWith(
               color: scheme.onSurfaceVariant,
               fontWeight: FontWeight.w600,
               letterSpacing: 0.2,
             ),
           ),
         ),
-      );
+      ));
       for (final c in entry.value) {
-        out.add(
-          SidebarChatTile(
+        final projLabel = _projectNameFor(c, projectNameByConvId);
+        final rowKey = ValueKey('recent_${c.cascadeId}');
+        builders.add((
+          rowKey,
+          (_) => SidebarChatTile(
             shell,
             ctrl,
             c,
-            key: ValueKey('recent_${c.cascadeId}'),
-            projectLabel: _projectNameFor(c, projectNameByConvId),
+            key: rowKey,
+            projectLabel: projLabel,
           ),
-        );
+        ));
       }
     }
-    return out;
+    return builders;
   }
 
   @override
@@ -275,10 +218,25 @@ class SidebarLists extends StatelessWidget {
         allMatchingConvs.isNotEmpty ||
         pinnedConvs.isNotEmpty;
 
-    final children = <Widget>[
-      if (hasAnyContent) _viewModeSwitch(context),
-      if (activeNowConvs.isNotEmpty) ...[
-        Padding(
+    // Build virtualized lazy item builders with stable keys + findChildIndexCallback
+    // so large conversation histories (200+ chats) only build visible rows while
+    // preserving tile State (context menus, hover) across live list reorders.
+    final itemBuilders = <(Key, Widget Function(BuildContext))>[];
+
+    if (hasAnyContent) {
+      const key = ValueKey('sidebar-view-mode-switch');
+      itemBuilders.add((
+        key,
+        (ctx) => KeyedSubtree(key: key, child: _viewModeSwitch(ctx)),
+      ));
+    }
+
+    if (activeNowConvs.isNotEmpty) {
+      const headerKey = ValueKey('sidebar-active-now-header');
+      itemBuilders.add((
+        headerKey,
+        (ctx) => Padding(
+          key: headerKey,
           padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
           child: Row(
             children: [
@@ -292,8 +250,8 @@ class SidebarLists extends StatelessWidget {
               ),
               const SizedBox(width: 6),
               Text(
-                context.tr('Active now'),
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                ctx.tr('Active now'),
+                style: Theme.of(ctx).textTheme.labelSmall?.copyWith(
                   color: scheme.primary,
                   fontWeight: FontWeight.w600,
                 ),
@@ -301,71 +259,175 @@ class SidebarLists extends StatelessWidget {
             ],
           ),
         ),
-        for (final c in activeNowConvs)
-          SidebarChatTile(
+      ));
+      for (final c in activeNowConvs) {
+        final projLabel = _projectNameFor(c, projectNameByConvId);
+        final rowKey = ValueKey('active_${c.cascadeId}');
+        itemBuilders.add((
+          rowKey,
+          (_) => SidebarChatTile(
             shell,
             ctrl,
             c,
-            key: ValueKey('active_${c.cascadeId}'),
-            projectLabel: _projectNameFor(c, projectNameByConvId),
+            key: rowKey,
+            projectLabel: projLabel,
           ),
-        const SizedBox(height: ExpressiveSpacing.small),
-      ],
-      if (pinnedConvs.isNotEmpty) ...[
-        Padding(
+        ));
+      }
+      const gapKey = ValueKey('sidebar-active-now-gap');
+      itemBuilders.add((
+        gapKey,
+        (_) => const SizedBox(key: gapKey, height: ExpressiveSpacing.small),
+      ));
+    }
+
+    if (pinnedConvs.isNotEmpty) {
+      const headerKey = ValueKey('sidebar-pinned-header');
+      itemBuilders.add((
+        headerKey,
+        (ctx) => Padding(
+          key: headerKey,
           padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
           child: Text(
-            context.tr('Pinned'),
-            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+            ctx.tr('Pinned'),
+            style: Theme.of(ctx).textTheme.labelMedium?.copyWith(
               color: scheme.onSurfaceVariant,
               fontWeight: FontWeight.w600,
             ),
           ),
         ),
-        for (final c in pinnedConvs)
-          SidebarChatTile(
+      ));
+      for (final c in pinnedConvs) {
+        final projLabel = shell.sidebarGroupByTime
+            ? _projectNameFor(c, projectNameByConvId)
+            : null;
+        final rowKey = ValueKey('pinned_${c.cascadeId}');
+        itemBuilders.add((
+          rowKey,
+          (_) => SidebarChatTile(
             shell,
             ctrl,
             c,
-            key: ValueKey('pinned_${c.cascadeId}'),
-            projectLabel: shell.sidebarGroupByTime
-                ? _projectNameFor(c, projectNameByConvId)
-                : null,
+            key: rowKey,
+            projectLabel: projLabel,
           ),
-        const SizedBox(height: ExpressiveSpacing.small),
-      ],
-      if (shell.sidebarGroupByTime) ...[
-        ..._buildRecentTimeGrouped(
+        ));
+      }
+      const gapKey = ValueKey('sidebar-pinned-gap');
+      itemBuilders.add((
+        gapKey,
+        (_) => const SizedBox(key: gapKey, height: ExpressiveSpacing.small),
+      ));
+    }
+
+    if (shell.sidebarGroupByTime) {
+      itemBuilders.addAll(
+        _buildRecentTimeGroupedBuilders(
           context,
           allMatchingConvs.where((c) => !c.pinned).toList(),
           projectNameByConvId,
         ),
-      ] else ...[
-        SidebarProjects(shell, ctrl, visibleProjects, convById, query),
-        const SizedBox(height: ExpressiveSpacing.small),
-        SidebarConversations(shell, ctrl, unassignedConvs, query),
-      ],
-      if (visibleProjects.isEmpty &&
-          unassignedConvs.isEmpty &&
-          pinnedConvs.isEmpty &&
-          allMatchingConvs.isEmpty)
-        Padding(
+      );
+    } else {
+      const projectsKey = ValueKey('sidebar-projects-section');
+      itemBuilders.add((
+        projectsKey,
+        (_) => SidebarProjects(
+          shell,
+          ctrl,
+          visibleProjects,
+          convById,
+          query,
+          key: projectsKey,
+        ),
+      ));
+      const projectsGapKey = ValueKey('sidebar-projects-gap');
+      itemBuilders.add((
+        projectsGapKey,
+        (_) => const SizedBox(
+          key: projectsGapKey,
+          height: ExpressiveSpacing.small,
+        ),
+      ));
+      final conversationsExpanded =
+          shell.conversationsSectionExpanded || query.isNotEmpty;
+      const convHeaderKey = ValueKey('sidebar-conversations-header');
+      itemBuilders.add((
+        convHeaderKey,
+        (ctx) => KeyedSubtree(
+          key: convHeaderKey,
+          child: sectionHeaderRow(
+            ctx,
+            title: ctx.tr('Conversations'),
+            expanded: conversationsExpanded,
+            onToggle: () => shell.updateShell(
+              () => shell.conversationsSectionExpanded =
+                  !shell.conversationsSectionExpanded,
+            ),
+            actions: [
+              IconButton(
+                tooltip: ctx.tr('New Conversation'),
+                visualDensity: VisualDensity.compact,
+                iconSize: ExpressiveIconSize.small,
+                onPressed: () {
+                  shell.updateShell(() => shell.section = ShellSection.chat);
+                  ctrl.startNewDraft(preserveDraft: true);
+                },
+                icon: const Icon(Symbols.add_rounded),
+              ),
+            ],
+          ),
+        ),
+      ));
+      if (conversationsExpanded) {
+        for (final c in unassignedConvs) {
+          final rowKey = ValueKey(c.cascadeId);
+          itemBuilders.add((
+            rowKey,
+            (_) => SidebarChatTile(
+              shell,
+              ctrl,
+              c,
+              key: rowKey,
+            ),
+          ));
+        }
+      }
+    }
+
+    if (visibleProjects.isEmpty &&
+        unassignedConvs.isEmpty &&
+        pinnedConvs.isEmpty &&
+        allMatchingConvs.isEmpty) {
+      const emptyKey = ValueKey('sidebar-empty-state');
+      itemBuilders.add((
+        emptyKey,
+        (ctx) => Padding(
+          key: emptyKey,
           padding: const EdgeInsets.fromLTRB(12, 24, 12, 12),
           child: Text(
             ctrl.serverStatus.isRunning
-                ? context.tr('No conversations yet')
-                : context.tr('Waiting for language_server…'),
+                ? ctx.tr('No conversations yet')
+                : ctx.tr('Waiting for language_server…'),
             textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+            style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
               color: scheme.onSurfaceVariant,
             ),
           ),
         ),
-    ];
-    return ListView(
+      ));
+    }
+
+    final indexByKey = <Key, int>{
+      for (var i = 0; i < itemBuilders.length; i++) itemBuilders[i].$1: i,
+    };
+
+    return ListView.builder(
       key: const PageStorageKey('sidebar-conversations'),
       padding: const EdgeInsets.symmetric(horizontal: 4),
-      children: children,
+      itemCount: itemBuilders.length,
+      findChildIndexCallback: (key) => indexByKey[key],
+      itemBuilder: (ctx, index) => itemBuilders[index].$2(ctx),
     );
   }
 }

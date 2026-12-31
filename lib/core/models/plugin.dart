@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 
 import '../diag_reporter.dart';
 
+import 'parsing.dart';
 import 'usage.dart';
 
 class McpPromptItem {
@@ -204,6 +205,126 @@ class McpServerItem {
   }
 }
 
+({String label, String filePath, String absolutePath, String description})
+_parseCustomizationScope(Object? raw) {
+  if (raw == null) {
+    return (label: '', filePath: '', absolutePath: '', description: '');
+  }
+  if (raw is String) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty || trimmed.startsWith('{')) {
+      return (label: '', filePath: '', absolutePath: '', description: '');
+    }
+    return (label: trimmed, filePath: '', absolutePath: '', description: '');
+  }
+  if (raw is! Map) {
+    return (label: '', filePath: '', absolutePath: '', description: '');
+  }
+  final map = Map<String, dynamic>.from(raw);
+  final effective = map['scope'] is Map
+      ? Map<String, dynamic>.from(map['scope'] as Map)
+      : map;
+
+  var label = '';
+  Map<String, dynamic>? payload;
+  for (final entry in const <(String, String)>[
+    ('globalScope', 'Global'),
+    ('global_scope', 'Global'),
+    ('projectScope', 'Project'),
+    ('project_scope', 'Project'),
+    ('localScope', 'Local'),
+    ('local_scope', 'Local'),
+    ('workspaceScope', 'Workspace'),
+    ('workspace_scope', 'Workspace'),
+    ('userScope', 'User'),
+    ('user_scope', 'User'),
+    ('pluginScope', 'Plugin'),
+    ('plugin_scope', 'Plugin'),
+    ('builtinScope', 'Built-in'),
+    ('builtin_scope', 'Built-in'),
+  ]) {
+    if (effective.containsKey(entry.$1)) {
+      label = entry.$2;
+      final value = effective[entry.$1];
+      if (value is Map) {
+        payload = Map<String, dynamic>.from(value);
+      }
+      break;
+    }
+  }
+
+  String readStr(Map<String, dynamic>? source, List<String> keys) {
+    if (source == null) return '';
+    for (final key in keys) {
+      final value = source[key];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+    return '';
+  }
+
+  return (
+    label: label,
+    filePath: readStr(payload, const ['filePath', 'file_path']),
+    absolutePath: readStr(payload, const [
+      'absoluteFilePath',
+      'absolute_file_path',
+      'absolutePath',
+      'absolute_path',
+      'path',
+    ]),
+    description: readStr(payload, const ['description']),
+  );
+}
+
+String _nonEmptyStr(Object? value) =>
+    value is String ? value.trim() : '';
+
+String _deriveRuleDisplayName({
+  required String title,
+  required String path,
+  required String filePath,
+  required String memoryId,
+}) {
+  if (title.isNotEmpty) return title;
+  final normalized = path.replaceAll('\\', '/');
+  if (normalized.isNotEmpty) {
+    final segments = normalized.split('/').where((s) => s.isNotEmpty).toList();
+    final pluginsIdx = segments.lastIndexOf('plugins');
+    if (pluginsIdx >= 0 && pluginsIdx + 2 < segments.length) {
+      final pluginName = segments[pluginsIdx + 1];
+      final fileName = segments.last;
+      if (pluginName.isNotEmpty && fileName.isNotEmpty) {
+        return '$pluginName / $fileName';
+      }
+    }
+    if (filePath.isNotEmpty) return filePath;
+    if (segments.isNotEmpty) return segments.last;
+  }
+  if (filePath.isNotEmpty) return filePath;
+  if (memoryId.isNotEmpty) return memoryId;
+  return 'Rule';
+}
+
+String _firstRuleContentSnippet(String content) {
+  final trimmed = content.trim();
+  if (trimmed.isEmpty) return '';
+  final lines = trimmed.split('\n');
+  var idx = 0;
+  if (lines.isNotEmpty && lines.first.trim() == '---') {
+    idx = 1;
+    while (idx < lines.length && lines[idx].trim() != '---') {
+      idx++;
+    }
+    if (idx < lines.length) idx++;
+  }
+  for (; idx < lines.length; idx++) {
+    final line = lines[idx].trim().replaceFirst(RegExp(r'^#+\s*'), '').trim();
+    if (line.isEmpty) continue;
+    return line.length > 120 ? '${line.substring(0, 120)}…' : line;
+  }
+  return '';
+}
+
 class CustomizationItem {
   const CustomizationItem({
     required this.kind,
@@ -223,26 +344,62 @@ class CustomizationItem {
   final String content;
   final bool isBuiltin;
 
-  factory CustomizationItem.fromWorkflowSpec(String kind, Map<String, dynamic> json) =>
-      CustomizationItem(
-        kind: kind,
-        name: (json['displayName'] as String?)?.isNotEmpty == true
-            ? json['displayName'] as String
-            : (json['name']?.toString() ?? 'Unnamed'),
-        description: json['description']?.toString() ?? '',
-        path: json['path']?.toString() ?? '',
-        scope: json['scope']?.toString() ?? '',
-        content: json['content']?.toString() ?? '',
-        isBuiltin: json['isBuiltin'] == true,
-      );
+  factory CustomizationItem.fromWorkflowSpec(String kind, Map<String, dynamic> json) {
+    final scopeInfo = _parseCustomizationScope(json['scope']);
+    final rawPath = _nonEmptyStr(json['path']).isNotEmpty
+        ? _nonEmptyStr(json['path'])
+        : scopeInfo.absolutePath;
+    final path = rawPath.startsWith('file://') ? fileUriToPath(rawPath) : rawPath;
+    final displayName = _nonEmptyStr(json['displayName']);
+    final rawName = _nonEmptyStr(json['name']);
+    final fallbackName = path.isNotEmpty ? p.basename(path) : 'Unnamed';
+    final rawDescription = _nonEmptyStr(json['description']);
+    return CustomizationItem(
+      kind: kind,
+      name: displayName.isNotEmpty
+          ? displayName
+          : (rawName.isNotEmpty ? rawName : fallbackName),
+      description: rawDescription.isNotEmpty ? rawDescription : scopeInfo.description,
+      path: path,
+      scope: scopeInfo.label,
+      content: _nonEmptyStr(json['content']),
+      isBuiltin: json['isBuiltin'] == true,
+    );
+  }
 
-  factory CustomizationItem.fromRule(Map<String, dynamic> json) => CustomizationItem(
-        kind: 'rule',
-        name: json['title']?.toString() ?? json['memoryId']?.toString() ?? 'Rule',
-        path: json['absolutePath']?.toString() ?? '',
-        scope: json['scope']?.toString() ?? '',
-        content: json['textMemory']?['content']?.toString() ?? '',
-      );
+  factory CustomizationItem.fromRule(Map<String, dynamic> json) {
+    final scopeInfo = _parseCustomizationScope(json['scope']);
+    final rawPath = _nonEmptyStr(json['absolutePath']).isNotEmpty
+        ? _nonEmptyStr(json['absolutePath'])
+        : _nonEmptyStr(json['absolute_path']).isNotEmpty
+        ? _nonEmptyStr(json['absolute_path'])
+        : scopeInfo.absolutePath.isNotEmpty
+        ? scopeInfo.absolutePath
+        : scopeInfo.filePath;
+    final path = rawPath.startsWith('file://') ? fileUriToPath(rawPath) : rawPath;
+    final textMem = json['textMemory'] ?? json['text_memory'];
+    final content = textMem is Map ? _nonEmptyStr(textMem['content']) : '';
+    final explicitDesc = scopeInfo.description.isNotEmpty
+        ? scopeInfo.description
+        : _nonEmptyStr(json['description']);
+    return CustomizationItem(
+      kind: 'rule',
+      name: _deriveRuleDisplayName(
+        title: _nonEmptyStr(json['title']),
+        path: path,
+        filePath: scopeInfo.filePath,
+        memoryId: _nonEmptyStr(json['memoryId']).isNotEmpty
+            ? _nonEmptyStr(json['memoryId'])
+            : _nonEmptyStr(json['memory_id']),
+      ),
+      description: explicitDesc.isNotEmpty
+          ? explicitDesc
+          : _firstRuleContentSnippet(content),
+      path: path,
+      scope: scopeInfo.label,
+      content: content,
+    );
+  }
 }
 
 String formatCommaInt(int n) {

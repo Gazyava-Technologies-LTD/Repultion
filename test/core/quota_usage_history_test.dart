@@ -1,0 +1,458 @@
+import 'dart:io';
+
+import 'package:agy_client/core/models.dart';
+import 'package:agy_client/core/services/quota.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
+
+AccountQuotaSnapshot _snap({
+  required DateTime fetchedAt,
+  double gemini5h = 1.0,
+  DateTime? gemini5hReset,
+  double gemini7d = 1.0,
+  DateTime? gemini7dReset,
+  double claude5h = 1.0,
+  DateTime? claude5hReset,
+}) => AccountQuotaSnapshot(
+  fetchedAt: fetchedAt,
+  groups: [
+    QuotaSummaryGroup(
+      displayName: 'Gemini Models',
+      buckets: [
+        QuotaBucketInfo(
+          bucketId: 'gemini_5h',
+          window: '5h',
+          displayName: '5-Hour Limit',
+          remainingFraction: gemini5h,
+          resetTime: gemini5hReset ?? fetchedAt.add(const Duration(hours: 4)),
+        ),
+        QuotaBucketInfo(
+          bucketId: 'gemini_7d',
+          window: 'weekly',
+          displayName: 'Weekly Limit',
+          remainingFraction: gemini7d,
+          resetTime: gemini7dReset ?? fetchedAt.add(const Duration(days: 5)),
+        ),
+      ],
+    ),
+    QuotaSummaryGroup(
+      displayName: 'Claude and GPT models',
+      buckets: [
+        QuotaBucketInfo(
+          bucketId: 'claude_5h',
+          window: '5h',
+          displayName: '5-Hour Limit',
+          remainingFraction: claude5h,
+          resetTime: claude5hReset ?? fetchedAt.add(const Duration(hours: 4)),
+        ),
+      ],
+    ),
+  ],
+);
+
+class _TestQuotaController extends HermeticTestController {
+  _TestQuotaController({
+    required super.backend,
+    super.quotaCacheFile,
+    super.quotaNow,
+  }) {
+    debugSettingsWatcher = (_) => const Stream.empty();
+  }
+
+  @override
+  Future<void> checkBackendUpdates({bool silent = false}) async {}
+
+  @override
+  Future<void> loadGeminiUserSettings() async {}
+
+  @override
+  Future<void> refreshWslDistros() async {}
+
+  void flushQuotaCache() => quotaService.flushPersistedQuotasSync();
+}
+
+class _SingleQuotaBackend extends FakeNativeBackend {
+  _SingleQuotaBackend({
+    required this.groupsPayload,
+    this.email = 'user@example.com',
+  }) : super(
+         serverState: 'running',
+         nativeLoaded: false,
+         supportsEventWakeup: false,
+         initialSettings: ClientSettings(
+           autoStartServer: false,
+           accounts: [
+             AccountProfile(
+               id: 'default',
+               appDataDir: 'antigravity',
+               email: email,
+               isolated: false,
+             ),
+           ],
+         ),
+       );
+
+  final List<Map<String, dynamic>> groupsPayload;
+  final String email;
+
+  @override
+  void rpcAsync(
+    String requestId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    final data = switch (method) {
+      'RetrieveUserQuotaSummary' => {'groups': groupsPayload},
+      'GetAuthStatus' => {
+        'authResult': {'hasValidAuth': true},
+      },
+      'GetUserStatus' => {
+        'userStatus': {'email': email},
+      },
+      _ => <String, dynamic>{},
+    };
+    enqueueEvent(
+      CoreEvent.fromJson({
+        'type': 'rpcResult',
+        'requestId': requestId,
+        'ok': true,
+        'data': data,
+      }),
+    );
+  }
+}
+
+void main() {
+  group('QuotaUsageHistory', () {
+    test('canonicalQuotaGroupKey normalizes common and custom group names', () {
+      expect(canonicalQuotaGroupKey('Gemini Models'), 'gemini');
+      expect(canonicalQuotaGroupKey('Claude and GPT models'), 'claude');
+      expect(canonicalQuotaGroupKey('Custom Pro-2'), 'custom_pro_2');
+      expect(canonicalQuotaGroupKey('   '), 'default');
+    });
+
+    test('tracks cold start, incremental burn, and window rollovers', () {
+      final history = QuotaUsageHistory();
+      final t0 = DateTime(2026, 5, 10, 10, 5);
+      final reset1 = DateTime(2026, 5, 10, 15, 0);
+      final reset2 = DateTime(2026, 5, 10, 20, 0);
+
+      // Cold start at 80% remaining seeds 20% burn in hour 10.
+      final s0 = _snap(fetchedAt: t0, gemini5h: 0.80, gemini5hReset: reset1);
+      expect(
+        history.recordTransition(
+          accountId: 'default',
+          previous: null,
+          current: s0,
+        ),
+        isTrue,
+      );
+
+      // Second cold start in the same hour does not double-count.
+      expect(
+        history.recordTransition(
+          accountId: 'default',
+          previous: null,
+          current: s0,
+        ),
+        isFalse,
+      );
+
+      // Incremental burn from 80% -> 65% adds +15% (total 35% in hour 10).
+      final s1 = _snap(
+        fetchedAt: DateTime(2026, 5, 10, 10, 35),
+        gemini5h: 0.65,
+        gemini5hReset: reset1,
+      );
+      expect(
+        history.recordTransition(
+          accountId: 'default',
+          previous: s0,
+          current: s1,
+        ),
+        isTrue,
+      );
+
+      // Window rollover to reset2 with 90% remaining counts only 10% burned in
+      // the new window (never negative).
+      final s2 = _snap(
+        fetchedAt: DateTime(2026, 5, 10, 11, 10),
+        gemini5h: 0.90,
+        gemini5hReset: reset2,
+      );
+      expect(
+        history.recordTransition(
+          accountId: 'default',
+          previous: s1,
+          current: s2,
+        ),
+        isTrue,
+      );
+
+      final hour10 = history.samples.firstWhere(
+        (s) =>
+            s.hourLocal.hour == 10 &&
+            s.groupKey == 'gemini' &&
+            s.window == '5h',
+      );
+      final hour11 = history.samples.firstWhere(
+        (s) =>
+            s.hourLocal.hour == 11 &&
+            s.groupKey == 'gemini' &&
+            s.window == '5h',
+      );
+      expect(hour10.burnedPct, closeTo(35.0, 0.01));
+      expect(hour11.burnedPct, closeTo(10.0, 0.01));
+    });
+
+    test('prunes samples older than retention and round-trips JSON safely', () {
+      final now = DateTime(2026, 5, 20, 14, 0);
+      final history = QuotaUsageHistory();
+      history.addBurn(
+        hourEpochMs: QuotaUsageHistory.floorHourMs(
+          now.subtract(const Duration(days: 40)),
+        ),
+        accountId: 'default',
+        groupKey: 'gemini',
+        window: '5h',
+        burnedPct: 25,
+      );
+      history.addBurn(
+        hourEpochMs: QuotaUsageHistory.floorHourMs(
+          now.subtract(const Duration(days: 2)),
+        ),
+        accountId: 'default',
+        groupKey: 'gemini',
+        window: '5h',
+        burnedPct: 42.5,
+      );
+      history.prune(now);
+      expect(history.samples, hasLength(1));
+      expect(history.samples.single.burnedPct, closeTo(42.5, 0.01));
+
+      final reloaded = QuotaUsageHistory();
+      reloaded.loadFromJsonList([
+        ...history.toJsonList(),
+        'bad-entry',
+        {'h': 123, 'a': '', 'g': 'gemini', 'w': '5h', 'p': 10},
+        {'h': 123, 'a': 'default', 'g': 'gemini', 'w': '5h', 'p': -5},
+      ], now);
+      expect(reloaded.samples, hasLength(1));
+      expect(reloaded.samples.single.burnedPct, closeTo(42.5, 0.01));
+    });
+
+    test('buildChart computes hours, days (full vs cutoff), and weeks accurately', () {
+      final now = DateTime(2026, 5, 20, 10, 30); // Wednesday 10:30
+      final history = QuotaUsageHistory();
+
+      void burn(DateTime at, double pct) {
+        history.addBurn(
+          hourEpochMs: QuotaUsageHistory.floorHourMs(at),
+          accountId: 'default',
+          groupKey: 'gemini',
+          window: '5h',
+          burnedPct: pct,
+        );
+      }
+
+      // Yesterday: 30% before 10:30, 50% after -> total 80%, cutoff 30%.
+      burn(DateTime(2026, 5, 19, 9, 0), 30);
+      burn(DateTime(2026, 5, 19, 15, 0), 50);
+      // Two days ago: 40% before 10:30, 20% after -> total 60%, cutoff 40%.
+      burn(DateTime(2026, 5, 18, 8, 0), 40);
+      burn(DateTime(2026, 5, 18, 18, 0), 20);
+      // Last week Monday (before Wed 10:30 cutoff): 45%, Friday (after): 30%.
+      burn(DateTime(2026, 5, 11, 9, 0), 45);
+      burn(DateTime(2026, 5, 15, 14, 0), 30);
+      // Today before 10:30: 15% at 09:00, 5% at 10:00 -> total 20%.
+      burn(DateTime(2026, 5, 20, 9, 0), 15);
+      burn(DateTime(2026, 5, 20, 10, 0), 5);
+
+      final days = history.buildChart(
+        range: QuotaUsageRange.days,
+        now: now,
+        window: '5h',
+        accountId: 'default',
+        groupKey: 'gemini',
+      );
+      expect(days.bars, hasLength(8));
+      expect(days.hasHistoricalBaseline, isTrue);
+      // Active prior days in last 7 days: May 15 (0% by 10:30, 30% full day),
+      // May 18 (40% by 10:30), May 19 (30% by 10:30) => average 70/3 = 23.33%.
+      expect(days.averagePct, closeTo(70.0 / 3.0, 0.01));
+      expect(days.currentPct, closeTo(20.0, 0.01));
+      expect(days.trend, QuotaComparisonTrend.lower);
+      // Yesterday is bars[6]: full 80%, cutoff 30%.
+      expect(days.bars[6].totalPct, closeTo(80.0, 0.01));
+      expect(days.bars[6].toCurrentCutoffPct, closeTo(30.0, 0.01));
+
+      final hours = history.buildChart(
+        range: QuotaUsageRange.hours,
+        now: now,
+        window: '5h',
+        accountId: 'default',
+        groupKey: 'gemini',
+      );
+      expect(hours.bars, hasLength(24));
+      expect(hours.bars.last.isCurrent, isTrue);
+      expect(hours.currentPct, closeTo(5.0, 0.01));
+      // Active prior hours within last 24h: yesterday 15:00 (50%) + today 09:00 (15%) => avg 32.5%.
+      expect(hours.averagePct, closeTo(32.5, 0.01));
+      expect(hours.trend, QuotaComparisonTrend.lower);
+
+      final weeks = history.buildChart(
+        range: QuotaUsageRange.weeks,
+        now: now,
+        window: '5h',
+        accountId: 'default',
+        groupKey: 'gemini',
+      );
+      expect(weeks.bars, hasLength(4));
+      expect(weeks.hasHistoricalBaseline, isTrue);
+      // Prior week (bars[2]): total 75%, to Wed 10:30 cutoff = 45%.
+      expect(weeks.bars[2].totalPct, closeTo(75.0, 0.01));
+      expect(weeks.bars[2].toCurrentCutoffPct, closeTo(45.0, 0.01));
+      // This week (Mon 18 + Tue 19 + Wed 20 to 10:30): 60 + 80 + 20 = 160%.
+      expect(weeks.currentPct, closeTo(160.0, 0.01));
+      expect(weeks.trend, QuotaComparisonTrend.higher);
+    });
+
+    testWidgets('persists usageHistory in account_quotas_cache.json across restarts', (
+      tester,
+    ) async {
+      final tmp = Directory.systemTemp.createTempSync('agy_quota_hist_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final cacheFile = File('${tmp.path}/account_quotas_cache.json');
+      final now = DateTime(2026, 5, 20, 11, 15);
+
+      final backend1 = _SingleQuotaBackend(
+        groupsPayload: [
+          {
+            'displayName': 'Gemini Models',
+            'buckets': [
+              {
+                'bucketId': 'gemini_5h',
+                'window': '5h',
+                'displayName': '5-Hour Limit',
+                'remainingFraction': 0.72,
+                'resetTime': now
+                    .add(const Duration(hours: 3))
+                    .toUtc()
+                    .toIso8601String(),
+              },
+            ],
+          },
+        ],
+      );
+      final ctrl1 = _TestQuotaController(
+        backend: backend1,
+        quotaCacheFile: cacheFile,
+        quotaNow: () => now,
+      );
+      await ctrl1.initialize();
+      await tester.pump(const Duration(milliseconds: 450));
+
+      final refresh = ctrl1.refreshQuota(forceRefresh: true);
+      await tester.pump(const Duration(milliseconds: 450));
+      await refresh;
+      ctrl1.flushQuotaCache();
+      expect(cacheFile.existsSync(), isTrue);
+      // Cold-start transition recorded (1 - 0.72) * 100 = 28% burn.
+      expect(ctrl1.quotaUsageHistory.samples, isNotEmpty);
+      expect(
+        ctrl1.quotaUsageHistory.samples.first.burnedPct,
+        closeTo(28.0, 0.05),
+      );
+      ctrl1.dispose();
+
+      final ctrl2 = _TestQuotaController(
+        backend: _SingleQuotaBackend(groupsPayload: const []),
+        quotaCacheFile: cacheFile,
+        quotaNow: () => now,
+      );
+      addTearDown(ctrl2.dispose);
+      await ctrl2.initialize();
+      await tester.pump(const Duration(milliseconds: 450));
+      expect(ctrl2.quotaUsageHistory.samples, isNotEmpty);
+      expect(
+        ctrl2.quotaUsageHistory.samples.first.burnedPct,
+        closeTo(28.0, 0.05),
+      );
+    });
+
+    testWidgets(
+      'P2-7: relogin with a different email on the same profile ID isolates and clears old history',
+      (tester) async {
+        final tmp = Directory.systemTemp.createTempSync('agy_quota_relogin_');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+        final cacheFile = File('${tmp.path}/account_quotas_cache.json');
+        final now = DateTime(2026, 5, 20, 11, 15);
+
+        final backendAlice = _SingleQuotaBackend(
+          email: 'alice@example.com',
+          groupsPayload: [
+            {
+              'displayName': 'Gemini Models',
+              'buckets': [
+                {
+                  'bucketId': 'gemini_5h',
+                  'window': '5h',
+                  'displayName': '5-Hour Limit',
+                  'remainingFraction': 0.65,
+                  'resetTime': now
+                      .add(const Duration(hours: 3))
+                      .toUtc()
+                      .toIso8601String(),
+                },
+              ],
+            },
+          ],
+        );
+        final ctrlAlice = _TestQuotaController(
+          backend: backendAlice,
+          quotaCacheFile: cacheFile,
+          quotaNow: () => now,
+        );
+        await ctrlAlice.initialize();
+        await tester.pump(const Duration(milliseconds: 450));
+        final refresh = ctrlAlice.refreshQuota(forceRefresh: true);
+        await tester.pump(const Duration(milliseconds: 450));
+        await refresh;
+        ctrlAlice.flushQuotaCache();
+        expect(ctrlAlice.quotaUsageHistory.samples, hasLength(1));
+        expect(
+          ctrlAlice.quotaUsageHistory.samples.single.accountEmail,
+          'alice@example.com',
+        );
+        ctrlAlice.dispose();
+
+        // Restart / relogin on the exact same profile ID 'default' as bob@example.com.
+        final ctrlBob = _TestQuotaController(
+          backend: _SingleQuotaBackend(
+            email: 'bob@example.com',
+            groupsPayload: const [],
+          ),
+          quotaCacheFile: cacheFile,
+          quotaNow: () => now,
+        );
+        addTearDown(ctrlBob.dispose);
+        await ctrlBob.initialize();
+        await tester.pump(const Duration(milliseconds: 450));
+
+        expect(ctrlBob.quotaUsageHistory.samples, isEmpty);
+        final chart = ctrlBob.quotaUsageHistory.buildChart(
+          range: QuotaUsageRange.hours,
+          now: now,
+          window: '5h',
+          accountId: 'default',
+          accountEmail: 'bob@example.com',
+          groupKey: 'gemini',
+        );
+        expect(chart.currentPct, 0.0);
+      },
+    );
+  });
+}

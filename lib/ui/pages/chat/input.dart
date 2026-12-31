@@ -15,7 +15,9 @@ import '../../../core/diag_reporter.dart';
 import '../../../core/models.dart';
 import '../../widgets/chat_composer_shortcuts.dart';
 import '../../widgets/composer_popovers.dart';
+import '../../widgets/composer_status_text.dart';
 import '../../widgets/create_project_dialog.dart';
+import '../../widgets/image_lightbox.dart';
 import '../../widgets/model_picker_popover.dart';
 import '../../widgets/permission_picker_popover.dart';
 import '../../widgets/ssh_host_dialog.dart';
@@ -96,6 +98,7 @@ class ChatComposerState extends State<ChatComposer> {
   late int _lastNewDraftRevision;
   bool _syncingDraft = false;
   bool _pasteInFlight = false;
+  bool _isDraggingFiles = false;
   VoidCallback? _unregisterVoiceHandler;
   static final List<ChatComposerState> _dropHandlerOwners = [];
   static const MethodChannel _dropChannel = MethodChannel('agy_client/drop');
@@ -213,7 +216,22 @@ class ChatComposerState extends State<ChatComposer> {
   }
 
   Future<void> _handleNativeDrop(MethodCall call) async {
+    if (call.method == 'onDragStateChanged') {
+      final raw = call.arguments;
+      final dragging = switch (raw) {
+        final bool b => b,
+        final Map m => m['active'] == true,
+        _ => false,
+      };
+      if (mounted && _isDraggingFiles != dragging) {
+        setState(() => _isDraggingFiles = dragging);
+      }
+      return;
+    }
     if (call.method != 'onFilesDropped') return;
+    if (mounted && _isDraggingFiles) {
+      setState(() => _isDraggingFiles = false);
+    }
     final raw = call.arguments;
     if (raw is! List) return;
     final paths = raw
@@ -1374,7 +1392,9 @@ class ChatComposerState extends State<ChatComposer> {
           buildQueuedMessage(context, ctrl, message),
         if (ctrl.activeIsRunning &&
             (ctrl.activeGenerating ||
-                ctrl.activeExecutionStatus.isNotEmpty ||
+                ctrl.activeHasExecutionStatus ||
+                ctrl.activeIsCanceling ||
+                ctrl.activeIsCompacting ||
                 ctrl.activeHasRunningSubagents ||
                 (ctrl.activeBackgroundTaskCount > 0 &&
                     !widget.hasInlineRunningTaskLink)))
@@ -1424,11 +1444,12 @@ class ChatComposerState extends State<ChatComposer> {
     final scheme = Theme.of(context).colorScheme;
     final onlyBgTasks =
         !ctrl.activeGenerating &&
-        ctrl.activeExecutionStatus.isEmpty &&
+        !ctrl.activeHasExecutionStatus &&
+        !ctrl.activeIsCanceling &&
+        !ctrl.activeIsCompacting &&
         ctrl.activeBackgroundTaskCount > 0;
-    final statusText = ctrl.activeExecutionStatus.isNotEmpty
-        ? context.tr(ctrl.activeExecutionStatus)
-        : (!ctrl.activeGenerating && ctrl.activeBackgroundTaskCount > 0)
+    final fallbackText =
+        (!ctrl.activeGenerating && ctrl.activeBackgroundTaskCount > 0)
         ? context.tr(
             ctrl.activeBackgroundTaskCount == 1
                 ? '{0} task running'
@@ -1463,10 +1484,15 @@ class ChatComposerState extends State<ChatComposer> {
             ),
           const SizedBox(width: 9),
           Flexible(
-            child: Text(
-              statusText,
+            child: ComposerStatusText(
+              key: const ValueKey('composer_status_text'),
+              fallbackText: fallbackText,
+              isCanceling: ctrl.activeIsCanceling,
+              executionStatus: ctrl.activeExecutionStatus,
+              modelRequestStatus: ctrl.activeModelRequestStatus,
+              activeHook: ctrl.activeHook,
+              isCheckpointCompacting: ctrl.activeIsCheckpointCompacting,
               maxLines: showRunningModel ? 1 : 2,
-              overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant,
                 fontWeight: FontWeight.w500,
@@ -1510,23 +1536,95 @@ class ChatComposerState extends State<ChatComposer> {
     final scheme = Theme.of(context).colorScheme;
     final selectedModel = ctrl.selectedModelOption;
 
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final dropHighlighted = _isDraggingFiles;
+
     return ListenableBuilder(
       listenable: _inputFocusNode,
       builder: (context, child) => Material(
         color: scheme.surfaceContainerLow,
-        animationDuration: MediaQuery.disableAnimationsOf(context)
+        animationDuration: reduceMotion
             ? Duration.zero
             : ExpressiveMotion.durationFast,
         shape: RoundedRectangleBorder(
           borderRadius: ExpressiveShape.radius(ExpressiveShape.largeIncreased),
           side: BorderSide(
-            color: _inputFocusNode.hasFocus
+            width: dropHighlighted ? 1.8 : 1.0,
+            color: (dropHighlighted || _inputFocusNode.hasFocus)
                 ? scheme.primary
                 : scheme.outlineVariant.withValues(alpha: 0.6),
           ),
         ),
         clipBehavior: Clip.antiAlias,
-        child: child,
+        child: Stack(
+          children: [
+            child!,
+            Positioned.fill(
+              child: IgnorePointer(
+                child: AnimatedOpacity(
+                  key: const ValueKey('composer_drop_overlay'),
+                  opacity: dropHighlighted ? 1.0 : 0.0,
+                  duration: reduceMotion
+                      ? Duration.zero
+                      : ExpressiveMotion.durationSnappy,
+                  curve: ExpressiveMotion.emphasizedDecelerate,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          scheme.primary.withValues(alpha: 0.16),
+                          scheme.primaryContainer.withValues(alpha: 0.28),
+                        ],
+                      ),
+                    ),
+                    child: Center(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerHigh.withValues(
+                            alpha: 0.88,
+                          ),
+                          borderRadius: ExpressiveShape.radius(
+                            ExpressiveShape.full,
+                          ),
+                          border: Border.all(
+                            color: scheme.primary.withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 7,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Symbols.image_rounded,
+                                size: 17,
+                                color: scheme.onSurface,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                context.tr('Upload to Agent'),
+                                style: Theme.of(context).textTheme.labelLarge
+                                    ?.copyWith(
+                                      color: scheme.onSurface,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 8, 10, 6),
@@ -1692,6 +1790,9 @@ class ChatComposerState extends State<ChatComposer> {
                       listenable: ctrl.voiceChanges,
                       builder: (context, _) => ComposerSendButton(
                         generating: ctrl.activeGenerating,
+                        hasBackgroundWork:
+                            ctrl.activeBackgroundTaskCount > 0 ||
+                            ctrl.activeHasRunningSubagents,
                         hasContent: _hasInput || _attachments.isNotEmpty,
                         sendImmediately:
                             ctrl.settings.queuedMessageDelivery == 'immediate',
@@ -1815,96 +1916,7 @@ class ChatComposerState extends State<ChatComposer> {
   ) async {
     final bytes = decodeAttachmentBase64Cached(att);
     if (bytes == null || !context.mounted) return;
-    await showDialog<void>(
-      context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.82),
-      animationStyle: MediaQuery.disableAnimationsOf(context)
-          ? AnimationStyle.noAnimation
-          : null,
-      builder: (dialogCtx) {
-        final scheme = Theme.of(dialogCtx).colorScheme;
-        return Dialog(
-          backgroundColor: scheme.surfaceContainerLow,
-          insetPadding: const EdgeInsets.all(24),
-          clipBehavior: Clip.antiAlias,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1080, maxHeight: 780),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 10, 8),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Symbols.image_rounded,
-                        size: 16,
-                        color: scheme.primary,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          att.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(dialogCtx).textTheme.labelLarge
-                              ?.copyWith(fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: dialogCtx.tr('Close'),
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () => Navigator.of(dialogCtx).pop(),
-                        icon: const Icon(Symbols.close_rounded, size: 18),
-                      ),
-                    ],
-                  ),
-                ),
-                Flexible(
-                  child: Container(
-                    color: scheme.surfaceContainerLowest,
-                    padding: const EdgeInsets.all(12),
-                    child: InteractiveViewer(
-                      minScale: 0.5,
-                      maxScale: 6.0,
-                      child: Center(
-                        child: Image.memory(
-                          bytes,
-                          fit: BoxFit.contain,
-                          filterQuality: FilterQuality.medium,
-                          cacheWidth: boundedImageCachePxForDpr(
-                            2560,
-                            MediaQuery.devicePixelRatioOf(dialogCtx),
-                            maxPx: 4096,
-                          ),
-                          errorBuilder: (_, _, _) => Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Symbols.broken_image_rounded,
-                                size: 32,
-                                color: scheme.onSurfaceVariant,
-                              ),
-                              const SizedBox(height: 8),
-                              Text(
-                                dialogCtx.tr('Could not decode image preview'),
-                                style: Theme.of(dialogCtx).textTheme.bodySmall
-                                    ?.copyWith(color: scheme.onSurfaceVariant),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
+    await showImageLightboxDialog(context, title: att.name, bytes: bytes);
   }
 }
 

@@ -17,6 +17,9 @@ import 'settings/general.dart';
 import 'settings/application.dart';
 import 'settings/appearance.dart';
 import 'settings/conversations.dart';
+import 'settings/memrova.dart';
+import 'settings/usage.dart';
+import 'settings/about.dart';
 import 'settings/account.dart';
 
 export 'settings/diagnostics.dart' show redactSupportLogLine, formatSupportDiagnostics, exportSupportDiagnostics;
@@ -82,7 +85,6 @@ class _SettingsPageState extends State<SettingsPage> {
     final ctrl = widget.controller;
     final scheme = Theme.of(context).colorScheme;
 
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return ColoredBox(
       color: scheme.surfaceContainerLow,
       child: Row(
@@ -111,27 +113,9 @@ class _SettingsPageState extends State<SettingsPage> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  AnimatedSwitcher(
-                    duration: reduceMotion ? Duration.zero : ExpressiveMotion.durationFast,
-                    switchInCurve: ExpressiveMotion.emphasizedDecelerate,
-                    switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
-                    layoutBuilder: (current, previous) => Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        for (final page in [...previous, ?current])
-                          ExcludeFocus(
-                            key: page.key,
-                            excluding: page != current,
-                            child: ExcludeSemantics(
-                              excluding: page != current,
-                              child: IgnorePointer(
-                                ignoring: page != current,
-                                child: page,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
+                  ExpressiveFadeSlideSwitcher(
+                    duration: ExpressiveMotion.durationFast,
+                    slideOffset: const Offset(0, 0.014),
                     child: KeyedSubtree(
                       key: ValueKey((_activePage, _selectedProjectId)),
                       child: _buildActivePageContent(ctrl),
@@ -191,11 +175,14 @@ class _SettingsPageState extends State<SettingsPage> {
         ctrl.settingsChanges,
         buildBrowserPage,
       ),
+      SettingsPageId.memrova => MemrovaSettings(ctrl),
       SettingsPageId.project => _projectPage(ctrl, _selectedProjectId),
       SettingsPageId.conversations => ConversationSettings(
         ctrl,
         _expandedBreakdowns,
       ),
+      SettingsPageId.usage => QuotaUsageSettings(ctrl),
+      SettingsPageId.about => AboutSettings(ctrl),
       SettingsPageId.account => AccountSettings(ctrl, authCodeCtrl),
     };
   }

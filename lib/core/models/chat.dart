@@ -247,6 +247,144 @@ String _extractFocusString(Object? raw) {
   return '';
 }
 
+/// Structured retry status for `ExecutionStatus.model_request`
+/// (`exa.jetski_cortex_pb.ModelRequestStatus`, matching `ref_ui/main.js` `Psd`).
+class ModelRequestStatus {
+  const ModelRequestStatus({
+    this.attempt = 0,
+    this.maxAttempts = 0,
+    this.retryAt,
+  });
+
+  final int attempt;
+  final int maxAttempts;
+  final DateTime? retryAt;
+
+  bool get hasAttempts => attempt > 0 && maxAttempts > 0;
+
+  /// Remaining whole seconds until [retryAt], rounded up (`Math.ceil`),
+  /// matching Antigravity 2.0 `Psd`.
+  int retrySecondsRemaining(DateTime now) {
+    final target = retryAt;
+    if (target == null) return 0;
+    final diffMs = target.difference(now).inMilliseconds;
+    if (diffMs <= 0) return 0;
+    return (diffMs + 999) ~/ 1000;
+  }
+
+  static int _parseNonNegativeInt(Object? raw) {
+    if (raw is num && raw.isFinite) {
+      final v = raw.toInt();
+      return v > 0 ? v : 0;
+    }
+    if (raw is String) {
+      final v = int.tryParse(raw.trim()) ?? 0;
+      return v > 0 ? v : 0;
+    }
+    return 0;
+  }
+
+  static ModelRequestStatus? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final attempt = _parseNonNegativeInt(raw['attempt']);
+    final maxAttempts = _parseNonNegativeInt(
+      raw['maxAttempts'] ?? raw['max_attempts'],
+    );
+    final retryAt = parseTimestamp(raw['retryAt'] ?? raw['retry_at']);
+    return ModelRequestStatus(
+      attempt: attempt,
+      maxAttempts: maxAttempts,
+      retryAt: retryAt,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ModelRequestStatus &&
+          other.attempt == attempt &&
+          other.maxAttempts == maxAttempts &&
+          other.retryAt == retryAt;
+
+  @override
+  int get hashCode => Object.hash(attempt, maxAttempts, retryAt);
+}
+
+/// Parses `AgentStateUpdate.executionStatus` (`exa.jetski_cortex_pb.ExecutionStatus`)
+/// into either an initialization/status text or a structured [ModelRequestStatus].
+({String text, ModelRequestStatus? modelRequest}) parseExecutionStatus(
+  Object? raw,
+) {
+  if (raw is! Map) return (text: '', modelRequest: null);
+  final initText = raw['initialization']?.toString().trim() ?? '';
+  if (initText.isNotEmpty) {
+    return (text: initText, modelRequest: null);
+  }
+  final modelReq = raw['modelRequest'] ?? raw['model_request'];
+  if (modelReq != null) {
+    return (
+      text: '',
+      modelRequest:
+          ModelRequestStatus.fromJson(modelReq) ?? const ModelRequestStatus(),
+    );
+  }
+  if (raw['toolExecution'] != null || raw['tool_execution'] != null) {
+    return (text: 'Running tool…', modelRequest: null);
+  }
+  return (text: '', modelRequest: null);
+}
+
+class ActiveHookStatus {
+  const ActiveHookStatus({
+    required this.hookName,
+    this.hookType = '',
+    this.startedAt,
+  });
+
+  final String hookName;
+  final String hookType;
+  final DateTime? startedAt;
+
+  /// Matches Antigravity 2.0 `ref_ui/main.js` (`context_summary: "Compacting"`).
+  bool get isCompacting => hookName == 'context_summary';
+
+  static ActiveHookStatus? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final hookName =
+        (raw['hookName'] ?? raw['hook_name'])?.toString().trim() ?? '';
+    if (hookName.isEmpty) return null;
+    final hookType =
+        (raw['hookType'] ?? raw['hook_type'])?.toString().trim() ?? '';
+    final startedAt = parseTimestamp(raw['startedAt'] ?? raw['started_at']);
+    return ActiveHookStatus(
+      hookName: hookName,
+      hookType: hookType,
+      startedAt: startedAt,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ActiveHookStatus &&
+          other.hookName == hookName &&
+          other.hookType == hookType &&
+          other.startedAt == startedAt;
+
+  @override
+  int get hashCode => Object.hash(hookName, hookType, startedAt);
+}
+
+/// Formats elapsed time for long-running compaction hooks identically to
+/// Antigravity 2.0 (`ref_ui/main.js`: `35s`, `1m 5s`).
+String formatCompactingElapsed(Duration elapsed) {
+  final totalSeconds = elapsed.inSeconds < 0 ? 0 : elapsed.inSeconds;
+  if (totalSeconds < 60) return '${totalSeconds}s';
+  final minutes = totalSeconds ~/ 60;
+  final seconds = totalSeconds % 60;
+  return '${minutes}m ${seconds}s';
+}
+
 class ChatStep {
   const ChatStep({
     required this.index,
@@ -324,6 +462,23 @@ class ChatStep {
       (status.contains('PENDING') &&
           !waitingForInteraction &&
           requestedInteraction?.isNotEmpty != true);
+
+  /// True when this step represents a trajectory `CHECKPOINT` compaction step
+  /// (`ref_ui/main.js`: `step.case === "checkpoint"`).
+  bool get isCheckpointStep =>
+      rawType.toUpperCase().contains('CHECKPOINT') ||
+      raw.containsKey('checkpoint');
+
+  /// True when this compaction checkpoint step is actively running
+  /// (`RUNNING`, `PENDING`, `GENERATING`, or `WAITING`, matching `ref_ui/main.js`).
+  bool get isActiveCheckpointStep {
+    if (!isCheckpointStep) return false;
+    final s = status.toUpperCase();
+    return s.contains('RUNNING') ||
+        s.contains('PENDING') ||
+        s.contains('GENERATING') ||
+        s.contains('WAITING');
+  }
 
   /// True for the server-inserted ephemeral boundary separating inherited
   /// parent-conversation history from a `/btw` side question.

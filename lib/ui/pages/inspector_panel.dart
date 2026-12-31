@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/rendering.dart'
-    show RenderBox, RenderObject, RenderSliverToBoxAdapter, RenderViewport;
+    show RenderBox, RenderObject, RenderViewport;
 import 'package:flutter/services.dart';
 import '../../l10n/strings.dart';
 import '../design/design.dart';
@@ -29,6 +29,7 @@ import 'inspector/diff_store.dart';
 import 'inspector/files.dart';
 import 'inspector/git.dart';
 import 'inspector/git_actions.dart';
+import 'inspector/memrova.dart';
 import 'inspector/navigation.dart';
 import 'inspector/overview.dart';
 import 'inspector/previews.dart';
@@ -371,40 +372,10 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
 
   @override
   void scrollToDiffFile(String uri) {
-    final list =
-        diffs.reviewListKey.currentWidget as VirtualizedReviewDiffList?;
-    if (list == null) return;
-    final pathKey = reviewPathKey(fileUriToPath(uri));
-    var index = list.files.indexWhere(
-      (file) => reviewPathKey(file.filePath) == pathKey,
+    diffs.reviewListKey.currentState?.scrollToFile(
+      uri,
+      filePath: fileUriToPath(uri),
     );
-    if (index < 0) return;
-
-    final view = reviewViewport();
-    if (view == null) return;
-    var card = view.firstChild;
-    if (card != null && list.padding.top > 0) card = view.childAfter(card);
-    // Each file ends with an unpadded gap sliver, including custom image cards.
-    while (card != null && index > 0) {
-      if (card is RenderSliverToBoxAdapter) index--;
-      card = view.childAfter(card);
-    }
-    if (card == null) return;
-    final position = view.offset;
-    if (position is! ScrollPosition || !position.hasContentDimensions) return;
-    final target = view
-        .getOffsetToReveal(card, 0)
-        .offset
-        .clamp(position.minScrollExtent, position.maxScrollExtent);
-    if (MediaQuery.disableAnimationsOf(context)) {
-      position.jumpTo(target);
-    } else {
-      position.animateTo(
-        target,
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-      );
-    }
   }
 
   void _focusRequestedDiff() {
@@ -592,13 +563,14 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     return Material(
       color: scheme.surface,
       borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-      clipBehavior: Clip.antiAlias,
+      clipBehavior: Clip.hardEdge,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _buildHeader(context, ctrl),
           Expanded(
-            child: AnimatedSwitcher(
+            child: RepaintBoundary(
+              child: AnimatedSwitcher(
               duration: MediaQuery.disableAnimationsOf(context)
                   ? Duration.zero
                   : ExpressiveMotion.durationFast,
@@ -658,8 +630,10 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
                     focusedMcpApp: widget.focusedMcpApp,
                     onOpenPlugin: widget.onOpenPlugin,
                   ),
+                  InspectorTab.memrova => InspectorMemrovaTab(controller: ctrl),
                 },
               ),
+            ),
             ),
           ),
         ],
@@ -668,76 +642,43 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   }
 
   Widget _buildSwarmOrClusterTab(BuildContext context, AgyController ctrl) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-
-    Widget subPill(int index, IconData icon, String label) {
-      final active = _swarmSubTab == index;
-      final foreground = active
-          ? scheme.onSecondaryContainer
-          : scheme.onSurfaceVariant;
-      final radius = ExpressiveShape.radius(ExpressiveShape.small);
-      return Expanded(
-        child: Semantics(
-          selected: active,
-          child: Material(
-            color: active ? scheme.secondaryContainer : Colors.transparent,
-            borderRadius: radius,
-            animationDuration: MediaQuery.disableAnimationsOf(context)
-                ? Duration.zero
-                : ExpressiveMotion.durationFast,
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: () => setState(() => _swarmSubTab = index),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 30),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(icon, size: 16, color: foreground),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          label,
-                          textAlign: TextAlign.center,
-                          style: textTheme.labelMedium?.copyWith(
-                            color: foreground,
-                            fontWeight: active ? FontWeight.w600 : null,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(8, 2, 8, 4),
-          child: Row(
-            spacing: 4,
-            children: [
-              subPill(0, Symbols.memory_rounded, context.tr('Account Cluster')),
-              subPill(1, Symbols.hub_rounded, context.tr('Swarm Board')),
+          padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
+          child: ExpressiveSlidingToggle<int>(
+            corner: ExpressiveShape.small,
+            options: [
+              ExpressiveToggleOption(
+                value: 0,
+                label: context.tr('Account Cluster'),
+                icon: Symbols.memory_rounded,
+              ),
+              ExpressiveToggleOption(
+                value: 1,
+                label: context.tr('Swarm Board'),
+                icon: Symbols.hub_rounded,
+              ),
             ],
+            selected: _swarmSubTab,
+            onSelected: (index) => setState(() => _swarmSubTab = index),
           ),
         ),
         Expanded(
-          child: _swarmSubTab == 0
-              ? AccountHarnessPanel(controller: ctrl)
-              : SwarmPanel(controller: ctrl),
+          child: ExpressiveFadeSlideSwitcher(
+            duration: ExpressiveMotion.durationFast,
+            slideOffset: const Offset(0, 0.014),
+            child: _swarmSubTab == 0
+                ? KeyedSubtree(
+                    key: const ValueKey('swarm-sub-cluster'),
+                    child: AccountHarnessPanel(controller: ctrl),
+                  )
+                : KeyedSubtree(
+                    key: const ValueKey('swarm-sub-board'),
+                    child: SwarmPanel(controller: ctrl),
+                  ),
+          ),
         ),
       ],
     );
@@ -757,6 +698,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
         context.tr('Background Task Output'),
       ),
       InspectorTab.sidecars => (Symbols.devices_other_rounded, context.tr('Sidecars')),
+      InspectorTab.memrova => (Symbols.neurology_rounded, 'Memrova'),
     };
 
     final isFileOrReview =
@@ -780,12 +722,13 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
                           builder: (context, _) => _headerTabPill(
                             context,
                             icon: Symbols.folder_rounded,
-                            filePath: ctrl.openedFileUri,
-                            label: ctrl.openedFileUri != null
-                                ? p.basename(fileUriToPath(ctrl.openedFileUri!))
-                                : context.tr('Files'),
+                            label: context.tr('Files'),
                             selected: widget.activeTab == InspectorTab.files,
-                            tooltip: ctrl.openedFileUri == null ? null : context.tr('Ctrl+Shift+Tab moves focus out of the editor'),
+                            tooltip: ctrl.openedFileUri == null
+                                ? null
+                                : context.tr(
+                                    'Ctrl+Shift+Tab moves focus out of the editor',
+                                  ),
                             onTap: () =>
                                 widget.onTabChanged(InspectorTab.files),
                           ),
@@ -1404,10 +1347,21 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     return dirParts.join('/');
   }
 
+  static final _reviewTurnWhitespaceRe = RegExp(r'\s+');
+  List<ChatStep>? _cachedReviewTurnSteps;
+  String? _cachedReviewTurnLang;
+  List<({int stepIndex, String label, Set<String> fileUris})>
+  _cachedReviewTurns = const [];
+
   @override
   List<({int stepIndex, String label, Set<String> fileUris})>
   collectReviewTurns(AgyController ctrl) {
     final steps = ctrl.activeSteps;
+    final lang = context.uiLanguage;
+    if (identical(steps, _cachedReviewTurnSteps) &&
+        lang == _cachedReviewTurnLang) {
+      return _cachedReviewTurns;
+    }
     final turns = <({int stepIndex, String label, Set<String> fileUris})>[];
     int? curStepIdx;
     String curLabel = '';
@@ -1423,7 +1377,9 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       if (s.kind == ChatStepKind.userInput) {
         flush();
         curStepIdx = s.index;
-        final raw = s.displayUserText.replaceAll(RegExp(r'\s+'), ' ').trim();
+        final raw = s.displayUserText
+            .replaceAll(_reviewTurnWhitespaceRe, ' ')
+            .trim();
         curLabel = raw.isEmpty
             ? context.tr('Turn {0}', [turns.length + 1])
             : (raw.length > 52 ? '${raw.substring(0, 52)}…' : raw);
@@ -1436,6 +1392,9 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       }
     }
     flush();
-    return turns;
+    _cachedReviewTurnSteps = steps;
+    _cachedReviewTurnLang = lang;
+    _cachedReviewTurns = List.unmodifiable(turns);
+    return _cachedReviewTurns;
   }
 }

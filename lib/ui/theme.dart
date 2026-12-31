@@ -176,15 +176,19 @@ ThemeData buildAgyTheme({
 
   final textTheme = _buildDesktopTextTheme();
   final buttonStyle = ButtonStyle(
+    animationDuration: ExpressiveMotion.durationFast,
     visualDensity: VisualDensity.standard,
     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     minimumSize: const WidgetStatePropertyAll(Size(36, 36)),
     padding: const WidgetStatePropertyAll(
       EdgeInsets.symmetric(horizontal: 14, vertical: 8),
     ),
-    shape: WidgetStatePropertyAll(
-      ExpressiveShape.border(ExpressiveShape.full),
-    ),
+    shape: WidgetStateProperty.resolveWith((states) {
+      if (states.contains(WidgetState.pressed)) {
+        return ExpressiveShape.border(ExpressiveShape.medium);
+      }
+      return ExpressiveShape.border(ExpressiveShape.full);
+    }),
   );
 
   return ThemeData(
@@ -193,6 +197,7 @@ ThemeData buildAgyTheme({
     materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
     iconButtonTheme: IconButtonThemeData(
       style: IconButton.styleFrom(
+        animationDuration: ExpressiveMotion.durationFast,
         minimumSize: const Size.square(34),
         visualDensity: VisualDensity.standard,
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -375,6 +380,7 @@ ThemeData buildAgyTheme({
     ),
     segmentedButtonTheme: SegmentedButtonThemeData(
       style: SegmentedButton.styleFrom(
+        animationDuration: ExpressiveMotion.durationFast,
         shape: ExpressiveShape.border(ExpressiveShape.full),
         side: BorderSide(color: scheme.outlineVariant),
         selectedBackgroundColor: scheme.secondaryContainer,

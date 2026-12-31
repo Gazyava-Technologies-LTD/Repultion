@@ -125,17 +125,19 @@ class _ConversationTurnNavigatorState extends State<ConversationTurnNavigator> {
       top: 0,
       bottom: 0,
       width: 24,
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 380),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (var i = 0; i < total; i++)
-                  _buildDot(context, scheme, i, total, duration),
-              ],
+      child: RepaintBoundary(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 380),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < total; i++)
+                    _buildDot(context, scheme, i, total, duration),
+                ],
+              ),
             ),
           ),
         ),

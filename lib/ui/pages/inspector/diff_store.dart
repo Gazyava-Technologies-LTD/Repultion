@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:isolate';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -41,6 +40,7 @@ class ReviewDiffStore {
   final reviewImageCache = ReviewImageCache();
   final _diffJobs = <String, ReviewDiffCacheEntry>{};
   final _reviewDiffRequests = <String>{};
+  final _evictedDiffUris = <String>{};
   // Avoid recomputing evicted results on every frame of the same view.
   final _oversizedDiffUris = <String>{};
   (AgyController, int, String?, String?)? _reviewScope;
@@ -67,6 +67,18 @@ class ReviewDiffStore {
   int _visibleDiffBytes = 0;
 
   final _runningDiffUris = <String>{};
+  bool _notifyScheduled = false;
+
+  void _notifyChanged() {
+    if (_notifyScheduled) return;
+    _notifyScheduled = true;
+    scheduleMicrotask(() {
+      _notifyScheduled = false;
+      if (isMounted() && !readController().isInTray) {
+        onChanged();
+      }
+    });
+  }
 
   (AgyController, int, String?, String?)? get scope => _reviewScope;
 
@@ -83,12 +95,16 @@ class ReviewDiffStore {
   bool isPending(String uri) => _diffJobs.containsKey(uri);
   bool isOversized(String uri) => _oversizedDiffUris.contains(uri);
   bool wasRequested(String uri) => _reviewDiffRequests.contains(uri);
-  void allowRetry(String uri) => _reviewDiffRequests.remove(uri);
+  bool wasEvicted(String uri) => _evictedDiffUris.contains(uri);
+  void allowRetry(String uri) {
+    _reviewDiffRequests.remove(uri);
+    _evictedDiffUris.remove(uri);
+  }
 
   /// Fast check used during scroll so frames where every expanded large diff is
   /// already cached (or failed/oversized) skip viewport sliver walks entirely.
   bool needsVisibilityScheduling() {
-    if (_diffJobs.isNotEmpty) return true;
+    if (_diffJobs.isNotEmpty || _diffStatsJobs.isNotEmpty) return true;
     for (final diff in readController().activeDiffs) {
       if (collapsedDiffUris.contains(diff.uri)) continue;
       if (diff.originalContent.length + diff.modifiedContent.length <
@@ -117,14 +133,11 @@ class ReviewDiffStore {
   }
 
   bool scheduleVisible(Set<String> wanted) {
-    final pendingBefore = _diffJobs.length;
     final oversizedBefore = _oversizedDiffUris.length;
     _diffJobs.removeWhere((uri, job) => !job.started && !wanted.contains(uri));
     _reviewDiffRequests.retainAll(wanted);
     _oversizedDiffUris.retainAll(wanted);
-    var changed =
-        pendingBefore != _diffJobs.length ||
-        oversizedBefore != _oversizedDiffUris.length;
+    var changed = oversizedBefore != _oversizedDiffUris.length;
     for (final diff in readController().activeDiffs) {
       if (!wanted.contains(diff.uri) ||
           diff.originalContent.length + diff.modifiedContent.length <
@@ -134,7 +147,11 @@ class ReviewDiffStore {
           !_reviewDiffRequests.add(diff.uri)) {
         continue;
       }
-      if (cachedDiffOrScheduleAsync(diff) == null) changed = true;
+      final oversizedNow = _oversizedDiffUris.length;
+      final syncHit = cachedDiffOrScheduleAsync(diff);
+      if (syncHit != null || _oversizedDiffUris.length != oversizedNow) {
+        changed = true;
+      }
     }
     return changed;
   }
@@ -144,6 +161,7 @@ class ReviewDiffStore {
     _diffJobs.clear();
     _diffStatsJobs.clear();
     _reviewDiffRequests.clear();
+    _evictedDiffUris.clear();
     _oversizedDiffUris.clear();
   }
 
@@ -199,6 +217,7 @@ class ReviewDiffStore {
     for (final diff in previousDiffs ?? const <FileDiffItem>[]) {
       if (snapshotOf(diff) == snapshots[diff.uri]) continue;
       _reviewDiffRequests.remove(diff.uri);
+      _evictedDiffUris.remove(diff.uri);
       _oversizedDiffUris.remove(diff.uri);
       _oversizedStatsSnapshots.remove(diff.uri);
     }
@@ -209,13 +228,12 @@ class ReviewDiffStore {
     });
 
     // Keep large results out of the main cache when the full set won't fit.
-    _asyncDiffsFitInCache = snapshots.length <= _diffCacheMaxEntries;
+    _asyncDiffsFitInCache = diffs.length <= _diffCacheMaxEntries;
     if (_asyncDiffsFitInCache) {
       var bytes = 0;
-      for (final entry in snapshots.entries) {
+      for (final diff in diffs) {
         bytes +=
-            _diffCache[entry.key]?.bytes ??
-            estimatedDiffBytes(entry.key, entry.value);
+            _diffCache[diff.uri]?.bytes ?? estimatedDiffBytesForItem(diff);
         if (bytes > _diffCacheMaxBytes) {
           _asyncDiffsFitInCache = false;
           break;
@@ -235,6 +253,7 @@ class ReviewDiffStore {
     _clearVisibleDiffs();
     _diffJobs.clear();
     _reviewDiffRequests.clear();
+    _evictedDiffUris.clear();
     _oversizedDiffUris.clear();
     reviewImageCache.clear();
     _diffCacheBytes = 0;
@@ -271,6 +290,28 @@ class ReviewDiffStore {
     final isLarge =
         snapshot.original.length + snapshot.modified.length >=
         asyncInspectorDiffThreshold;
+    if (isLarge && readDiffComputer() == null) {
+      final sharedHit = lookupSharedInspectorDiff(
+        snapshot.original,
+        snapshot.modified,
+      );
+      if (sharedHit != null) {
+        final entry = ReviewDiffCacheEntry(
+          snapshot,
+          estimatedDiffBytesForItem(d),
+        )..diff = sharedHit;
+        final overflow =
+            !_asyncDiffsFitInCache || entry.bytes > _diffCacheMaxBytes;
+        _storeDiff(d.uri, entry, overflow: overflow);
+        _recordDiffStats(
+          d.uri,
+          snapshot,
+          sharedHit.addedCount,
+          sharedHit.removedCount,
+        );
+        return sharedHit;
+      }
+    }
     if (isLarge &&
         (!schedule ||
             _diffJobs[d.uri]?.snapshot == snapshot ||
@@ -279,7 +320,7 @@ class ReviewDiffStore {
     }
     final entry = ReviewDiffCacheEntry(
       snapshot,
-      estimatedDiffBytes(d.uri, snapshot),
+      estimatedDiffBytesForItem(d),
     );
     if (!isLarge) {
       entry.diff = computeUnifiedDiff(snapshot.original, snapshot.modified);
@@ -316,7 +357,9 @@ class ReviewDiffStore {
           (key) => key != selectedDiffUri,
         );
         _removeVisibleDiff(oldest);
+        _evictedDiffUris.add(oldest);
       }
+      _evictedDiffUris.remove(uri);
       _visibleDiffs[uri] = entry;
       _visibleDiffBytes += entry.bytes;
       return;
@@ -324,8 +367,11 @@ class ReviewDiffStore {
     _removeCachedDiff(uri);
     while (_diffCache.length >= _diffCacheMaxEntries ||
         _diffCacheBytes + entry.bytes > _diffCacheMaxBytes) {
-      _removeCachedDiff(_diffCache.keys.first);
+      final oldest = _diffCache.keys.first;
+      _removeCachedDiff(oldest);
+      _evictedDiffUris.add(oldest);
     }
+    _evictedDiffUris.remove(uri);
     _diffCache[uri] = entry;
     _diffCacheBytes += entry.bytes;
   }
@@ -356,7 +402,9 @@ class ReviewDiffStore {
         final snapshot = entry.snapshot;
         entry.diff = await compute(snapshot.original, snapshot.modified);
       } catch (error, stack) {
-        reportCaughtError('REVIEW_DIFF', error, stack);
+        if (isMounted()) {
+          reportCaughtError('REVIEW_DIFF', error, stack);
+        }
         entry.failed = true;
       }
       if (isMounted() &&
@@ -376,7 +424,7 @@ class ReviewDiffStore {
         final overflow =
             !_asyncDiffsFitInCache || entry.bytes > _diffCacheMaxBytes;
         _storeDiff(uri, entry, overflow: overflow);
-        onChanged();
+        _notifyChanged();
       }
     } finally {
       if (identical(_diffJobs[uri], entry)) _diffJobs.remove(uri);
@@ -454,7 +502,7 @@ class ReviewDiffStore {
     if (_oversizedStatsSnapshots[d.uri] == snapshot) {
       return null;
     }
-    if (estimatedDiffBytes(d.uri, snapshot) > _visibleDiffMaxBytes) {
+    if (estimatedDiffBytesForItem(d) > _visibleDiffMaxBytes) {
       _oversizedStatsSnapshots[d.uri] = snapshot;
       return null;
     }
@@ -502,10 +550,11 @@ class ReviewDiffStore {
         final diff = await customCompute(snapshot.original, snapshot.modified);
         counts = (added: diff.addedCount, removed: diff.removedCount);
       } else {
-        counts = await Isolate.run(() {
-          final diff = computeUnifiedDiff(snapshot.original, snapshot.modified);
-          return (added: diff.addedCount, removed: diff.removedCount);
-        });
+        final diff = await computeInspectorDiff(
+          snapshot.original,
+          snapshot.modified,
+        );
+        counts = (added: diff.addedCount, removed: diff.removedCount);
       }
     } catch (error, stack) {
       reportCaughtError('REVIEW_DIFF_STATS', error, stack);
@@ -527,7 +576,7 @@ class ReviewDiffStore {
           !readController().isInTray &&
           _diffStatsJobs.isEmpty &&
           _runningDiffStatsUris.isEmpty) {
-        onChanged();
+        _notifyChanged();
       }
     }
   }

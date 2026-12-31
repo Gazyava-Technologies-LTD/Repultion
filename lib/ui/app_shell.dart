@@ -701,7 +701,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
             _inspectorHandleNotifier.value.dragging ||
             MediaQuery.disableAnimationsOf(context))
         ? Duration.zero
-        : ExpressiveMotion.durationDefault;
+        : ExpressiveMotion.durationFast;
 
     final widths = (
       sidebar: hideSidebar ? 0.0 : _sidebarWidth,

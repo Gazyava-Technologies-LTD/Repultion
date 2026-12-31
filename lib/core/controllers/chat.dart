@@ -506,7 +506,7 @@ class ChatController {
         _state.observeStepsModel(cascadeId, _state.activeStepsByIndex.values);
       }
       _state.invalidateSteps(split: false);
-      _state.optimisticUserStep = null;
+      _queue.restoreOptimisticStep(cascadeId, split: false);
       _state.stepTokenUsage.clear();
       _state.genCallUsage.clear();
       if (restoredFromCache) {
@@ -522,6 +522,8 @@ class ChatController {
           ? cached.contextUsage
           : null;
       _state.activeExecutionStatus = '';
+      _state.activeModelRequestStatus = null;
+      _state.activeHook = null;
       _state.lastWaitingStepIndex = restoredFromCache
           ? cached.lastWaitingStepIndex
           : -1;
@@ -718,6 +720,8 @@ class ChatController {
     _state.openElsewhereDismissed = false;
     _state.activeContextUsage = null;
     _state.activeExecutionStatus = '';
+    _state.activeModelRequestStatus = null;
+    _state.activeHook = null;
     _state.lastWaitingStepIndex = -1;
     final closedSplit =
         switching &&
@@ -1736,12 +1740,30 @@ class ChatController {
         return;
       }
       final raw = resp['diffs'] as List<dynamic>? ?? const [];
-      _state.activeDiffs = raw
+      final nextDiffs = raw
           .whereType<Map<String, dynamic>>()
           .map(FileDiffItem.fromJson)
           .where((d) => !d.isNoop)
           .toList();
-      _notify({ChangeSlice.workspace});
+      final prevDiffs = _state.activeDiffs;
+      var sameDiffs = prevDiffs.length == nextDiffs.length;
+      if (sameDiffs) {
+        for (var i = 0; i < nextDiffs.length; i++) {
+          final a = prevDiffs[i];
+          final b = nextDiffs[i];
+          if (a.uri != b.uri ||
+              a.isNewFile != b.isNewFile ||
+              a.originalContent != b.originalContent ||
+              a.modifiedContent != b.modifiedContent) {
+            sameDiffs = false;
+            break;
+          }
+        }
+      }
+      _state.activeDiffs = nextDiffs;
+      if (!sameDiffs) {
+        _notify({ChangeSlice.workspace});
+      }
     } catch (e) {
       _reportCaught('DIFFS', e);
     }
@@ -1793,6 +1815,11 @@ class ChatController {
     _state.activeDiffs = const [];
     _state.activeContextUsage = null;
     _state.activeExecutionStatus = '';
+    _state.activeModelRequestStatus = null;
+    _state.activeHook = null;
+    _state.splitExecutionStatus = '';
+    _state.splitModelRequestStatus = null;
+    _state.splitActiveHook = null;
     _state.lastWaitingStepIndex = -1;
   }
 }
