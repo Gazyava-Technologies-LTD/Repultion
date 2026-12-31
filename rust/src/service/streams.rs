@@ -226,7 +226,15 @@ impl AgyService {
                     .get("identityFile")
                     .or_else(|| body.get("identity_file"))
                     .and_then(Value::as_str);
-                res = match ssh_remotes.connect_remote(&hop, identity_file).await {
+                let clear_identity_file = body
+                    .get("clearIdentityFile")
+                    .or_else(|| body.get("clear_identity_file"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                res = match ssh_remotes
+                    .connect_remote(&hop, identity_file, clear_identity_file)
+                    .await
+                {
                     Ok(remote_id) => {
                         let msg = json!({
                             "remoteId": remote_id,

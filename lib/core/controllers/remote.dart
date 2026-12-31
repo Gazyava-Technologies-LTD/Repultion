@@ -340,6 +340,7 @@ class RemoteController {
         'remoteMultiHop': normalizedHop,
         if (effectiveIdentityFile.isNotEmpty)
           'identityFile': effectiveIdentityFile,
+        if (clearIdentityFile) 'clearIdentityFile': true,
       },
       (payload) {
         if (_connectingStreamId != streamId || _session.disposed) return;

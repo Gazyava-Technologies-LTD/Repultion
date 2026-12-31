@@ -114,6 +114,7 @@ void main() {
       await tester.tap(find.text('Connect'));
       await tester.pump();
       expect(backend.lastConnectBody?.containsKey('identityFile'), isFalse);
+      expect(backend.lastConnectBody?['clearIdentityFile'], isTrue);
 
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();

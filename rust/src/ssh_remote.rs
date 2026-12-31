@@ -237,10 +237,29 @@ impl SshRemoteManager {
         }
     }
 
+    pub fn resolve_effective_identity_file(
+        &self,
+        normalized_hop: &str,
+        raw_identity_file: Option<&str>,
+        clear_identity_file: bool,
+    ) -> Option<String> {
+        if let Some(explicit) = raw_identity_file.map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(explicit.to_owned());
+        }
+        if clear_identity_file {
+            return None;
+        }
+        lock_or_recover(&self.saved)
+            .get(normalized_hop)
+            .map(|d| d.identity_file.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
     pub async fn connect_remote(
         &self,
         raw_multi_hop: &str,
         raw_identity_file: Option<&str>,
+        clear_identity_file: bool,
     ) -> CoreResult<String> {
         let target = parse_ssh_target(raw_multi_hop)?;
 
@@ -248,16 +267,11 @@ impl SshRemoteManager {
             return Ok(target.remote_id);
         }
 
-        let effective_identity_raw: Option<String> = raw_identity_file
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
-            .or_else(|| {
-                lock_or_recover(&self.saved)
-                    .get(&target.normalized_hop)
-                    .map(|d| d.identity_file.trim().to_string())
-                    .filter(|s| !s.is_empty())
-            });
+        let effective_identity_raw = self.resolve_effective_identity_file(
+            &target.normalized_hop,
+            raw_identity_file,
+            clear_identity_file,
+        );
         let identity_path = validate_ssh_identity_file(effective_identity_raw.as_deref())?;
 
         let socks_port = allocate_loopback_port().await?;
@@ -1223,6 +1237,17 @@ mod tests {
         assert_eq!(
             mgr2.list_saved_json()["remotes"][0]["identityFile"],
             key_path.to_str().unwrap()
+        );
+
+        // ConnectRemote fallback resolves saved key unless clear_identity_file is true.
+        assert_eq!(
+            mgr2.resolve_effective_identity_file("ssh://ubuntu@10.0.0.5:2222", None, false)
+                .as_deref(),
+            key_path.to_str()
+        );
+        assert_eq!(
+            mgr2.resolve_effective_identity_file("ssh://ubuntu@10.0.0.5:2222", None, true),
+            None
         );
 
         mgr2.save_remote_from_body(&json!({

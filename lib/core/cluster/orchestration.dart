@@ -386,13 +386,33 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
       _phase == HarnessPhase.failover ||
       _phase == HarnessPhase.synthesizing;
 
-  /// Returns true when [profileId] is an active participant in the current
-  /// cluster/swarm run (never leaking local-activity credit to unrelated
-  /// idle accounts).
+  /// Returns true when [profileId] is actively executing in the current
+  /// cluster/swarm run (excluding skipped/unused/completed slices so idle
+  /// accounts on shared subscriptions are never credited with local burn).
   bool isProfileRunning(String profileId) {
     if (!isRunning || profileId.isEmpty) return false;
-    if (_slices.any((s) => s.profileId == profileId)) return true;
-    return selectedProfileIds.contains(profileId);
+    if (_coordinator?.profileId == profileId) return true;
+    for (final s in _slices) {
+      if (s.profileId != profileId) continue;
+      if (s.status == HarnessNodeRunStatus.booting ||
+          s.status == HarnessNodeRunStatus.queued ||
+          s.status == HarnessNodeRunStatus.running ||
+          s.status == HarnessNodeRunStatus.waiting) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @visibleForTesting
+  void debugSetActiveRunForTest({
+    required HarnessPhase phase,
+    required List<HarnessSlice> slices,
+    ({String profileId, String cascadeId})? coordinator,
+  }) {
+    _phase = phase;
+    _slices = slices;
+    _coordinator = coordinator;
   }
 
   bool get hasActiveWorktrees => _worktrees.hasActiveWorktrees;

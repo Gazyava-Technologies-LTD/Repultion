@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:agy_client/core/account_harness.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/services/quota.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -546,7 +547,7 @@ void main() {
     );
 
     test(
-      'harness.isProfileRunning isolates active cluster participants from idle accounts',
+      'harness.isProfileRunning excludes skipped accounts while active account runs',
       () async {
         final backend = FakeNativeBackend(
           serverState: 'running',
@@ -575,11 +576,54 @@ void main() {
         addTearDown(ctrl.dispose);
         await ctrl.initialize();
 
-        ctrl.harness.toggleProfileSelected('acc-b');
-        expect(ctrl.harness.isProfileRunning('acc-a'), isFalse);
+        // Account A is actively running while selected Account B has no custom
+        // task (status: skipped). Only Account A counts as a local run.
+        ctrl.harness.debugSetActiveRunForTest(
+          phase: HarnessPhase.running,
+          slices: const [
+            HarnessSlice(
+              profileId: 'acc-a',
+              accountLabel: 'a@example.com',
+              title: 'Task A',
+              prompt: 'Do A',
+              status: HarnessNodeRunStatus.running,
+            ),
+            HarnessSlice(
+              profileId: 'acc-b',
+              accountLabel: 'b@example.com',
+              title: 'No task assigned',
+              prompt: '',
+              status: HarnessNodeRunStatus.skipped,
+            ),
+          ],
+        );
+        expect(ctrl.harness.isProfileRunning('acc-a'), isTrue);
         expect(ctrl.harness.isProfileRunning('acc-b'), isFalse);
-        expect(ctrl.isSharedQuotaSubscriptionForId('acc-a'), isFalse);
-        expect(ctrl.isSharedQuotaSubscriptionForId('acc-b'), isTrue);
+
+        // During synthesizing, the coordinator profile still counts as active
+        // even after its worker slice completed, while skipped B stays false.
+        ctrl.harness.debugSetActiveRunForTest(
+          phase: HarnessPhase.synthesizing,
+          slices: const [
+            HarnessSlice(
+              profileId: 'acc-a',
+              accountLabel: 'a@example.com',
+              title: 'Task A',
+              prompt: 'Do A',
+              status: HarnessNodeRunStatus.completed,
+            ),
+            HarnessSlice(
+              profileId: 'acc-b',
+              accountLabel: 'b@example.com',
+              title: 'No task assigned',
+              prompt: '',
+              status: HarnessNodeRunStatus.skipped,
+            ),
+          ],
+          coordinator: (profileId: 'acc-a', cascadeId: 'coord-1'),
+        );
+        expect(ctrl.harness.isProfileRunning('acc-a'), isTrue);
+        expect(ctrl.harness.isProfileRunning('acc-b'), isFalse);
       },
     );
   });
