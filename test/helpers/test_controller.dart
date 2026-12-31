@@ -87,6 +87,26 @@ AgyController createHermeticController({
   readAlphaGateState: readAlphaGateState,
 );
 
+Future<void> deleteTempDirWithRetry(
+  Directory directory, {
+  int maxAttempts = 6,
+}) async {
+  for (var attempt = 1; ; attempt++) {
+    try {
+      if (directory.existsSync()) {
+        directory.deleteSync(recursive: true);
+      }
+      return;
+    } on FileSystemException catch (error) {
+      final code = error.osError?.errorCode;
+      final retryable =
+          Platform.isWindows && (code == 32 || code == 5);
+      if (!retryable || attempt >= maxAttempts) rethrow;
+      await Future<void>.delayed(Duration(milliseconds: 50 * attempt));
+    }
+  }
+}
+
 class HermeticTestController extends AgyController {
   HermeticTestController({
     AgyCoreBackend? backend,
@@ -137,7 +157,7 @@ class HermeticTestController extends AgyController {
 
   static Directory _createTempDir() {
     final directory = Directory.systemTemp.createTempSync('agy-controller-');
-    addTearDown(() => directory.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDirWithRetry(directory));
     return directory;
   }
 
