@@ -31,9 +31,9 @@ class _SettingsNavigationState extends State<SettingsNavigation> {
     (
       SettingsPageId.general, Symbols.tune_rounded,
       'General',
-      'language valoda saskarne atļaujas izkārtojums balss mikrofons ievade ziņojumi '
-          'язык интерфейс разрешения макет голос микрофон диктовка ввод сообщения очередь отправка терминал песочница интернет файлы '
-          'permissions interface layout knowledge work software engineering input box voice '
+      'language valoda saskarne atļaujas balss mikrofons ievade ziņojumi '
+          'язык интерфейс разрешения голос микрофон диктовка ввод сообщения очередь отправка терминал песочница интернет файлы '
+          'permissions input box voice '
           'microphone speech whisper stt dictation audio '
           'terminal sandbox shell command allowlist denylist auto-execution internet access policy '
           'non-workspace file access queue queued messages send message ctrl+enter',

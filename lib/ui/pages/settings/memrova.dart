@@ -297,11 +297,10 @@ class _MemrovaSettingsState extends State<MemrovaSettings> {
                         child: TextField(
                           key: const ValueKey('memrova_url_field'),
                           controller: _urlCtrl,
-                          decoration: InputDecoration(
+                          decoration: agyFieldDecoration(
+                            context,
                             hintText: 'http://127.0.0.1:4190',
-                            errorText: _urlValidationError,
-                            isDense: true,
-                          ),
+                          ).copyWith(errorText: _urlValidationError),
                           onSubmitted: (_) => unawaited(_saveEndpointAndCheck()),
                         ),
                       ),
@@ -388,10 +387,10 @@ class _MemrovaSettingsState extends State<MemrovaSettings> {
                           child: TextField(
                             key: const ValueKey('memrova_pairing_code_field'),
                             controller: _pairingCodeCtrl,
-                            decoration: InputDecoration(
+                            decoration: agyFieldDecoration(
+                              context,
                               labelText: context.tr('Pairing code'),
                               hintText: '0123456789abcdef.xxxxxxxx...',
-                              isDense: true,
                             ),
                             onSubmitted: (_) => unawaited(_pairDevice()),
                           ),
@@ -404,10 +403,10 @@ class _MemrovaSettingsState extends State<MemrovaSettings> {
                           child: TextField(
                             key: const ValueKey('memrova_device_name_field'),
                             controller: _deviceNameCtrl,
-                            decoration: InputDecoration(
+                            decoration: agyFieldDecoration(
+                              context,
                               labelText: context.tr('Device name'),
                               hintText: 'Repultion',
-                              isDense: true,
                             ),
                           ),
                         ),
@@ -452,9 +451,9 @@ class _MemrovaSettingsState extends State<MemrovaSettings> {
                             child: TextField(
                               controller: _manualTokenCtrl,
                               obscureText: true,
-                              decoration: InputDecoration(
+                              decoration: agyFieldDecoration(
+                                context,
                                 labelText: context.tr('Bearer token'),
-                                isDense: true,
                               ),
                               onSubmitted: (_) => unawaited(_saveManualToken()),
                             ),
@@ -520,10 +519,10 @@ class _MemrovaSettingsState extends State<MemrovaSettings> {
                         child: TextField(
                           key: const ValueKey('memrova_project_id_field'),
                           controller: _projectIdCtrl,
-                          decoration: InputDecoration(
+                          decoration: agyFieldDecoration(
+                            context,
                             labelText: context.tr('Memrova project ID'),
                             hintText: 'repultion',
-                            isDense: true,
                           ),
                         ),
                       ),
@@ -665,10 +664,10 @@ class _MemrovaSettingsState extends State<MemrovaSettings> {
                         child: TextField(
                           key: const ValueKey('memrova_cli_path_field'),
                           controller: _cliPathCtrl,
-                          decoration: InputDecoration(
+                          decoration: agyFieldDecoration(
+                            context,
                             labelText: context.tr('Memrova CLI path'),
                             hintText: 'apps/cli/dist/index.js',
-                            isDense: true,
                           ),
                         ),
                       ),
@@ -687,10 +686,12 @@ class _MemrovaSettingsState extends State<MemrovaSettings> {
                         child: TextField(
                           key: const ValueKey('memrova_home_path_field'),
                           controller: _homePathCtrl,
-                          decoration: InputDecoration(
-                            labelText: context.tr('Memrova home directory (optional)'),
+                          decoration: agyFieldDecoration(
+                            context,
+                            labelText: context.tr(
+                              'Memrova home directory (optional)',
+                            ),
                             hintText: '~/.memrova',
-                            isDense: true,
                           ),
                         ),
                       ),

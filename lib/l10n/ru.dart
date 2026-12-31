@@ -2192,4 +2192,18 @@ const russian = <String, String>{
   'Please verify your account to continue using Antigravity.':
       'Чтобы продолжить работу в Antigravity, пройдите проверку аккаунта.',
   'Learn more': 'Подробнее',
+
+  // KeqDroid-style updater UI & intervals
+  'App version': 'Версия приложения',
+  'New version available': 'Доступна новая версия',
+  'Check failed': 'Ошибка проверки',
+  'You are using the latest version': 'Установлена последняя версия',
+  'Update prompts': 'Напоминания об обновлениях',
+  'How often to prompt automatically when a new Repultion release is available.':
+      'Как часто автоматически предлагать установку новой версии Repultion.',
+  'Daily': 'Ежедневно',
+  'Every 3 days': 'Раз в 3 дня',
+  'Weekly': 'Еженедельно',
+  'macOS App': 'Приложение macOS',
+  'Linux AppImage': 'Linux AppImage',
 };

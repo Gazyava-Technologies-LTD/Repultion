@@ -7,6 +7,7 @@ import '../../../core/app_updater.dart' show kRepultionAppVersion;
 import '../../../core/services/github_contributors.dart';
 import '../../../l10n/strings.dart';
 import '../../design/design.dart';
+import '../../widgets/app_update_dialog.dart';
 import 'controls.dart';
 
 /// KeqDroid-inspired About page placed directly under Settings → Usage.
@@ -170,6 +171,11 @@ class _AboutSettingsState extends State<AboutSettings> {
           ],
         ),
 
+        const SizedBox(height: 12),
+
+        // KeqDroid-style version & update card
+        AppVersionUpdateCard(ctrl.appUpdater),
+
         ExpressiveSectionHeader(
           context.tr('This project wouldn\'t be possible without these people'),
         ),
@@ -188,6 +194,11 @@ class _AboutSettingsState extends State<AboutSettings> {
           ],
         ),
 
+        const SizedBox(height: 12),
+
+        // KeqDroid-style version & update card
+        AppVersionUpdateCard(ctrl.appUpdater),
+
         ExpressiveSectionHeader(context.tr('Special thanks')),
 
         // Special thanks card (e.g. Lemonochka / keqdroid inspiration)
@@ -204,6 +215,11 @@ class _AboutSettingsState extends State<AboutSettings> {
               ),
           ],
         ),
+
+        const SizedBox(height: 12),
+
+        // KeqDroid-style version & update card
+        AppVersionUpdateCard(ctrl.appUpdater),
 
         ExpressiveSectionHeader(context.tr('Organization')),
 

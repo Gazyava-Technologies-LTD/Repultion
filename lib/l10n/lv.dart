@@ -1883,4 +1883,18 @@ const latvian = <String, String>{
   'Please verify your account to continue using Antigravity.':
       'Lūdzu, verificējiet savu kontu, lai turpinātu lietot Antigravity.',
   'Learn more': 'Uzzināt vairāk',
+
+  // KeqDroid-style updater UI & intervals
+  'App version': 'Lietotnes versija',
+  'New version available': 'Pieejama jauna versija',
+  'Check failed': 'Pārbaude neizdevās',
+  'You are using the latest version': 'Jūs izmantojat jaunāko versiju',
+  'Update prompts': 'Atjauninājumu atgādinājumi',
+  'How often to prompt automatically when a new Repultion release is available.':
+      'Cik bieži automātiski piedāvāt jaunu Repultion laidienu.',
+  'Daily': 'Katru dienu',
+  'Every 3 days': 'Ik pēc 3 dienām',
+  'Weekly': 'Reizi nedēļā',
+  'macOS App': 'macOS lietotne',
+  'Linux AppImage': 'Linux AppImage',
 };

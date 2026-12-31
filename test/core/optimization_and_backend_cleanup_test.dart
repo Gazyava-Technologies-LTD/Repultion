@@ -369,13 +369,18 @@ void main() {
       expect(find.byKey(const ValueKey('btn_delete_backend_version')), findsNothing);
 
       // Select an old version in the dropdown -> single delete icon appears.
-      await tester.tap(find.byType(DropdownButton<String>));
+      final dropdown = find.byType(DropdownButton<String>);
+      await tester.ensureVisible(dropdown);
+      await tester.pumpAndSettle();
+      await tester.tap(dropdown);
       await tester.pumpAndSettle();
       await tester.tap(find.textContaining('v2.40.0').last);
       await tester.pumpAndSettle();
       final deleteOneBtn = find.byKey(const ValueKey('btn_delete_backend_version'));
       expect(deleteOneBtn, findsOneWidget);
 
+      await tester.ensureVisible(deleteOneBtn);
+      await tester.pumpAndSettle();
       await tester.tap(deleteOneBtn);
       await tester.pumpAndSettle();
       expect(find.text('Delete language_server v2.40.0?'), findsOneWidget);
@@ -390,6 +395,8 @@ void main() {
       expect(vOld2.existsSync(), isTrue);
 
       // Tap Clean up -> confirmation dialog appears -> confirm bulk deletion.
+      await tester.ensureVisible(cleanupBtn);
+      await tester.pumpAndSettle();
       await tester.tap(cleanupBtn);
       await tester.pumpAndSettle();
       expect(find.text('Delete old backend versions'), findsOneWidget);

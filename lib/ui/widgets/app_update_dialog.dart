@@ -79,6 +79,10 @@ Future<void> showAppUpdateDialog(
 ) async {
   if (_appUpdateDialogOpen) return;
   _appUpdateDialogOpen = true;
+  final latest = updater.state.result?.latestVersion ?? '';
+  if (latest.isNotEmpty) {
+    unawaited(updater.markAutoPromptShown(latest));
+  }
   try {
     await showManagedDialog<void>(
       context: context,
@@ -87,6 +91,258 @@ Future<void> showAppUpdateDialog(
     );
   } finally {
     _appUpdateDialogOpen = false;
+  }
+}
+
+/// KeqDroid-style version & update card with live status badge, circular
+/// tonal refresh button, snackbar feedback, and inline update callout.
+class AppVersionUpdateCard extends StatefulWidget {
+  const AppVersionUpdateCard(this.updater, {super.key});
+
+  final AppUpdateController updater;
+
+  @override
+  State<AppVersionUpdateCard> createState() => _AppVersionUpdateCardState();
+}
+
+class _AppVersionUpdateCardState extends State<AppVersionUpdateCard> {
+  bool _manualChecking = false;
+
+  Future<void> _forceCheck() async {
+    if (_manualChecking) return;
+    setState(() => _manualChecking = true);
+    try {
+      final result = await widget.updater.checkForUpdates(force: true);
+      if (!mounted) return;
+      final scheme = Theme.of(context).colorScheme;
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      if (result != null && result.updateAvailable) {
+        await showAppUpdateDialog(context, widget.updater);
+      } else if (widget.updater.state.phase == AppUpdatePhase.error) {
+        messenger?.showSnackBar(
+          SnackBar(
+            content: Text(
+              widget.updater.state.errorMessage ??
+                  context.tr('Update check failed'),
+            ),
+            backgroundColor: scheme.error,
+            behavior: SnackBarBehavior.floating,
+            shape: ExpressiveShape.border(ExpressiveShape.medium),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      } else if (result != null) {
+        messenger?.showSnackBar(
+          SnackBar(
+            content: Text(context.tr('You are using the latest version')),
+            behavior: SnackBarBehavior.floating,
+            shape: ExpressiveShape.border(ExpressiveShape.medium),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _manualChecking = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.updater,
+      builder: (context, _) {
+        final theme = Theme.of(context);
+        final scheme = theme.colorScheme;
+        final textTheme = theme.textTheme;
+        final reduceMotion = MediaQuery.disableAnimationsOf(context);
+        final state = widget.updater.state;
+        final result = state.result;
+        final version = state.currentVersion.trim().isNotEmpty
+            ? state.currentVersion.trim()
+            : kRepultionAppVersion;
+        final checking = state.isChecking || _manualChecking;
+        final error = state.phase == AppUpdatePhase.error;
+        final updateAvailable = state.hasUpdate && result != null;
+
+        final Color statusColor;
+        final IconData statusIcon;
+        final String statusLabel;
+        if (checking) {
+          statusColor = scheme.onSurfaceVariant;
+          statusIcon = Symbols.hourglass_empty_rounded;
+          statusLabel = context.tr('Checking…');
+        } else if (error) {
+          statusColor = scheme.error;
+          statusIcon = Symbols.error_outline_rounded;
+          statusLabel = context.tr('Check failed');
+        } else if (updateAvailable) {
+          statusColor = scheme.primary;
+          statusIcon = Symbols.system_update_rounded;
+          statusLabel = context.tr('Update available');
+        } else if (state.phase == AppUpdatePhase.upToDate) {
+          statusColor = AgyStatusColors.positive(context);
+          statusIcon = Symbols.check_circle_outline_rounded;
+          statusLabel = context.tr('Up to date');
+        } else {
+          statusColor = scheme.onSurfaceVariant;
+          statusIcon = Symbols.check_circle_outline_rounded;
+          statusLabel = context.tr('Up to date');
+        }
+
+        final Widget statusIndicator = checking && !reduceMotion
+            ? AgyExpressiveLoadingIndicator(
+                size: ExpressiveIconSize.inline,
+                contained: false,
+                color: statusColor,
+              )
+            : Icon(
+                statusIcon,
+                size: ExpressiveIconSize.inline,
+                color: statusColor,
+              );
+
+        final checkButton = IconButton.filledTonal(
+          key: const ValueKey('about_check_updates_button'),
+          onPressed: (checking || state.isBusy) ? null : _forceCheck,
+          tooltip: context.tr('Check for updates'),
+          icon: checking && !reduceMotion
+              ? AgyExpressiveLoadingIndicator(
+                  size: ExpressiveIconSize.large,
+                  contained: false,
+                  color: scheme.primary,
+                )
+              : const Icon(Symbols.refresh_rounded, size: 20),
+        );
+
+        final onContainer = scheme.onSecondaryContainer;
+        final subtitleParts = <String>[
+          if (updateAvailable && result.latestVersion.isNotEmpty)
+            'v${result.latestVersion}',
+          if (updateAvailable && result.formattedSize.isNotEmpty)
+            '(${result.formattedSize})',
+        ];
+
+        return ExpressiveCard(
+          key: const ValueKey('about_app_version_card'),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          context.tr('App version'),
+                          style: textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: scheme.onSurface,
+                          ),
+                        ),
+                        const SizedBox(height: ExpressiveSpacing.hairline),
+                        Wrap(
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: ExpressiveSpacing.small,
+                          runSpacing: ExpressiveSpacing.hairline,
+                          children: [
+                            Text(
+                              'v$version',
+                              style: textTheme.bodyMedium?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                statusIndicator,
+                                const SizedBox(
+                                  width: ExpressiveSpacing.extraSmall,
+                                ),
+                                Flexible(
+                                  child: Text(
+                                    statusLabel,
+                                    style: textTheme.labelLarge?.copyWith(
+                                      color: statusColor,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: ExpressiveSpacing.small),
+                  checkButton,
+                ],
+              ),
+              if (updateAvailable) ...[
+                const SizedBox(height: ExpressiveSpacing.large),
+                Container(
+                  key: const ValueKey('about_update_available_callout'),
+                  padding: const EdgeInsets.all(ExpressiveSpacing.large),
+                  decoration: BoxDecoration(
+                    color: scheme.secondaryContainer,
+                    borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              context.tr('New version available'),
+                              style: textTheme.titleSmall?.copyWith(
+                                color: onContainer,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: ExpressiveSpacing.hairline),
+                            Text(
+                              subtitleParts.join(' '),
+                              style: textTheme.bodySmall?.copyWith(
+                                color: onContainer.withValues(alpha: 0.75),
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: ExpressiveSpacing.medium),
+                      FilledButton.icon(
+                        key: const ValueKey('about_open_update_dialog_button'),
+                        onPressed: () =>
+                            showAppUpdateDialog(context, widget.updater),
+                        icon: Icon(
+                          result.openInBrowser
+                              ? Symbols.open_in_new_rounded
+                              : Symbols.download_rounded,
+                          size: 16,
+                        ),
+                        label: Text(
+                          result.openInBrowser
+                              ? context.tr('Open release')
+                              : context.tr('Update'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
   }
 }
 

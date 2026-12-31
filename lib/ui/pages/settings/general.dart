@@ -47,7 +47,6 @@ class GeneralSettings extends StatelessWidget {
             ),
           ),
         ),
-        ..._buildInterfaceLayout(context),
         SettingsHeading(
           context.tr('Permissions'),
           subtitle:
@@ -77,54 +76,6 @@ class GeneralSettings extends StatelessWidget {
         _VoiceSettingsSection(ctrl),
       ],
     );
-  }
-
-  List<Widget> _buildInterfaceLayout(BuildContext context) {
-    final settings = ctrl.settings;
-    return [
-      SettingsHeading(context.tr('Interface Layout')),
-      LayoutBuilder(
-        builder: (context, constraints) {
-          final cards = [
-            _layoutOptionCard(
-              context,
-              icon: Symbols.work_outline_rounded,
-              title: context.tr('Knowledge Work'),
-              description: context.tr('Simplified interface for research, writing, and everyday tasks.'),
-              selected: settings.interfaceLayout == 'knowledge',
-              onTap: () => ctrl.updateClientSettings(
-                settings.copyWith(interfaceLayout: 'knowledge'),
-              ),
-            ),
-            _layoutOptionCard(
-              context,
-              icon: Symbols.construction_rounded,
-              title: context.tr('Software Engineering'),
-              description: context.tr('Full interface for coding, developer tools, and managing agents.'),
-              selected: settings.interfaceLayout != 'knowledge',
-              onTap: () => ctrl.updateClientSettings(
-                settings.copyWith(interfaceLayout: 'engineering'),
-              ),
-            ),
-          ];
-          if (constraints.maxWidth <
-              MediaQuery.textScalerOf(context).scale(440)) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 8,
-              children: cards,
-            );
-          }
-          return IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 8,
-              children: [for (final card in cards) Expanded(child: card)],
-            ),
-          );
-        },
-      ),
-    ];
   }
 
   List<Widget> _buildPermissionPolicies(BuildContext context) {
@@ -271,88 +222,6 @@ class GeneralSettings extends StatelessWidget {
         ],
       ),
     ];
-  }
-
-  Widget _layoutOptionCard(
-    BuildContext context, {
-    required IconData icon,
-    required String title,
-    required String description,
-    required bool selected,
-    required VoidCallback onTap,
-  }) {
-    final scheme = Theme.of(context).colorScheme;
-    final text = Theme.of(context).textTheme;
-    final duration = MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : ExpressiveMotion.durationFast;
-    return Semantics(
-      button: true,
-      selected: selected,
-      child: Material(
-        color: selected
-            ? scheme.primaryContainer.withValues(alpha: 0.4)
-            : scheme.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
-          side: BorderSide(
-            color: selected ? scheme.primary : Theme.of(context).dividerColor,
-          ),
-        ),
-        animationDuration: duration,
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Icon(icon, size: 20, color: scheme.primary),
-                    AnimatedSwitcher(
-                      duration: duration,
-                      switchInCurve: ExpressiveMotion.emphasizedDecelerate,
-                      transitionBuilder: (child, animation) =>
-                          ScaleTransition(scale: animation, child: child),
-                      child: Icon(
-                        selected
-                            ? Symbols.check_circle_rounded
-                            : Symbols.circle_rounded,
-                        key: ValueKey(selected),
-                        color: selected ? scheme.primary : scheme.outline,
-                        size: 20,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  title,
-                  style: text.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: selected
-                        ? scheme.onPrimaryContainer
-                        : scheme.onSurface,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  description,
-                  style: text.bodySmall?.copyWith(
-                    color: selected
-                        ? scheme.onPrimaryContainer
-                        : scheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
   }
 
   Widget _permissionDropdown(

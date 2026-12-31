@@ -561,8 +561,7 @@ class AgyController extends ControllerNotifications
     }
   }
 
-  bool get isKnowledgeLayout =>
-      _session.settings.interfaceLayout == 'knowledge';
+  bool get isKnowledgeLayout => false;
 
   bool get cloudAvailable => true;
 

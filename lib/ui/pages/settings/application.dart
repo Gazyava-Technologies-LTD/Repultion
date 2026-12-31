@@ -824,7 +824,16 @@ class _AppUpdateVersionGroup extends StatelessWidget {
                   key: const ValueKey('settings_check_app_updates_button'),
                   onPressed: (state.isChecking || state.isBusy)
                       ? null
-                      : () => unawaited(updater.checkForUpdates(force: true)),
+                      : () async {
+                          final res = await updater.checkForUpdates(
+                            force: true,
+                          );
+                          if (context.mounted &&
+                              res != null &&
+                              res.updateAvailable) {
+                            await showAppUpdateDialog(context, updater);
+                          }
+                        },
                   icon: state.isChecking
                       ? (reduceMotion
                             ? const Icon(Symbols.hourglass_top_rounded, size: 16)
@@ -840,6 +849,26 @@ class _AppUpdateVersionGroup extends StatelessWidget {
                     state.isChecking ? context.tr('Checking…') : context.tr('Check for updates'),
                     textAlign: TextAlign.center,
                   ),
+                ),
+              ),
+            ),
+            settingTile(
+              context,
+              title: context.tr('Update prompts'),
+              subtitle: context.tr(
+                'How often to prompt automatically when a new Repultion release is available.',
+              ),
+              action: choiceGroup(
+                context,
+                options: [
+                  ('1', context.tr('Daily')),
+                  ('3', context.tr('Every 3 days')),
+                  ('7', context.tr('Weekly')),
+                  ('0', context.tr('Off')),
+                ],
+                selected: '${state.promptIntervalDays}',
+                onSelected: (days) => unawaited(
+                  updater.setPromptIntervalDays(int.tryParse(days) ?? 1),
                 ),
               ),
             ),

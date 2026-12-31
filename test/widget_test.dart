@@ -44,7 +44,9 @@ void main() {
     await tester.tap(find.text('Settings'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
-    expect(find.text('Interface Layout'), findsOneWidget);
+    expect(find.text('Interface Layout'), findsNothing);
+    expect(find.text('Knowledge Work'), findsNothing);
+    expect(find.text('Permissions'), findsOneWidget);
     expect(find.text('Application'), findsOneWidget);
 
     await tester.tap(find.text('Application'));

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -13,6 +14,7 @@ import 'pages/inspector/review_cache.dart' show warmSharedInspectorDiffs;
 import 'pages/inspector_panel.dart';
 import 'pages/settings_page.dart';
 import 'theme.dart' show agyFieldDecoration;
+import 'widgets/app_update_dialog.dart';
 import 'widgets/command_palette_dialog.dart';
 import 'widgets/create_project_dialog.dart';
 import 'widgets/dialog_lifecycle.dart';
@@ -30,12 +32,16 @@ class AgyAppShell extends StatefulWidget {
     super.key,
     required this.controller,
     this.onRootShellBuild,
+    this.debugAllowAutoUpdatePrompt = false,
   });
 
   final AgyController controller;
 
   @visibleForTesting
   final VoidCallback? onRootShellBuild;
+
+  @visibleForTesting
+  final bool debugAllowAutoUpdatePrompt;
 
   @override
   State<AgyAppShell> createState() => _AgyAppShellState();
@@ -81,6 +87,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
   bool? _inspectorExpandedBeforeDrag;
   int _lastConversationSwitchEpoch = 0;
   List<FileDiffItem>? _lastWarmedDiffs;
+  bool _autoUpdatePromptScheduled = false;
 
   @override
   void initState() {
@@ -91,7 +98,9 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
       _onMainConversationChanged,
     );
     widget.controller.workspaceChanges.addListener(_maybeWarmActiveDiffs);
+    widget.controller.appUpdater.addListener(_maybeAutoPromptUpdate);
     _maybeWarmActiveDiffs();
+    _maybeAutoPromptUpdate();
   }
 
   @override
@@ -105,16 +114,37 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
       oldWidget.controller.workspaceChanges.removeListener(
         _maybeWarmActiveDiffs,
       );
+      oldWidget.controller.appUpdater.removeListener(_maybeAutoPromptUpdate);
       widget.controller.settingsChanges.addListener(_syncInspectorWidth);
       widget.controller.mainConversationChanges.addListener(
         _onMainConversationChanged,
       );
       widget.controller.workspaceChanges.addListener(_maybeWarmActiveDiffs);
+      widget.controller.appUpdater.addListener(_maybeAutoPromptUpdate);
       _lastConversationSwitchEpoch = widget.controller.conversationSwitchEpoch;
       _lastWarmedDiffs = null;
       _syncInspectorWidth();
       _maybeWarmActiveDiffs();
+      _maybeAutoPromptUpdate();
     }
+  }
+
+  void _maybeAutoPromptUpdate() {
+    if (!widget.debugAllowAutoUpdatePrompt &&
+        Platform.environment.containsKey('FLUTTER_TEST')) {
+      return;
+    }
+    if (_autoUpdatePromptScheduled || !mounted || settingsOpen) return;
+    final ctrl = widget.controller;
+    if (ctrl.isInTray) return;
+    if (!ctrl.appUpdater.shouldAutoPrompt) return;
+    _autoUpdatePromptScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _autoUpdatePromptScheduled = false;
+      if (!mounted || settingsOpen || ctrl.isInTray) return;
+      if (!ctrl.appUpdater.shouldAutoPrompt) return;
+      unawaited(showAppUpdateDialog(context, ctrl.appUpdater));
+    });
   }
 
   void _maybeWarmActiveDiffs() {
@@ -318,6 +348,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
       _onMainConversationChanged,
     );
     widget.controller.workspaceChanges.removeListener(_maybeWarmActiveDiffs);
+    widget.controller.appUpdater.removeListener(_maybeAutoPromptUpdate);
     searchCtrl.dispose();
     sidebarSearchFocus.dispose();
     _inspectorWidthNotifier.dispose();

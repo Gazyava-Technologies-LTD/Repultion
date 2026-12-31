@@ -223,12 +223,111 @@ class AppUpdateLastResult {
   }
 }
 
+/// Resolves the running macOS `.app` bundle path when it is a regular installed
+/// bundle that can safely be replaced in place (excludes mounted `/Volumes/`
+/// images, Gatekeeper `/AppTranslocation/`, and symlinked bundles).
+String? currentMacosAppBundlePath({
+  String? executablePath,
+  bool Function(String path)? fileExists,
+  bool Function(String path)? linkExists,
+}) {
+  final rawExe = executablePath ?? Platform.resolvedExecutable;
+  final exe = p.posix.normalize(rawExe.replaceAll('\\', '/'));
+  final macosDir = p.posix.dirname(exe);
+  if (p.posix.basename(macosDir) != 'MacOS') return null;
+  final contentsDir = p.posix.dirname(macosDir);
+  if (p.posix.basename(contentsDir) != 'Contents') return null;
+  final appBundle = p.posix.dirname(contentsDir);
+  if (!appBundle.toLowerCase().endsWith('.app')) return null;
+
+  if (appBundle.startsWith('/Volumes/') ||
+      appBundle.contains('/AppTranslocation/')) {
+    return null;
+  }
+  final checkLink = linkExists ?? (String path) => Link(path).existsSync();
+  if (checkLink(appBundle)) return null;
+  final checkFile = fileExists ?? (String path) => File(path).existsSync();
+  if (!checkFile(p.posix.join(contentsDir, 'Info.plist'))) return null;
+  return appBundle;
+}
+
+/// Classifies a macOS installation as an in-place updatable `.app` bundle or
+/// manual download when running from a read-only/translocated volume.
+Future<AppInstallKind> detectMacosInstallKind({
+  String? executablePath,
+  bool Function(String path)? fileExists,
+  bool Function(String path)? linkExists,
+  Future<bool> Function(String dir)? isWritableDir,
+}) async {
+  final bundle = currentMacosAppBundlePath(
+    executablePath: executablePath,
+    fileExists: fileExists,
+    linkExists: linkExists,
+  );
+  if (bundle == null) return AppInstallKind.unsupported;
+  final checkWritable = isWritableDir ?? probeWritableDir;
+  final parentDir = p.posix.dirname(bundle);
+  final contentsDir = p.posix.join(bundle, 'Contents');
+  if (!await checkWritable(parentDir) || !await checkWritable(contentsDir)) {
+    return AppInstallKind.unsupported;
+  }
+  return AppInstallKind.macosBundle;
+}
+
+/// Finds the valid `.app` bundle inside a mounted macOS `.dmg` directory.
+String? findMacosAppBundleInMount(
+  Directory mountDir, {
+  String appBundleName = 'Repultion.app',
+  String executableName = 'repultion',
+}) {
+  bool isValid(Directory bundle) {
+    if (!bundle.existsSync() || Link(bundle.path).existsSync()) return false;
+    final plist = File(p.join(bundle.path, 'Contents', 'Info.plist'));
+    if (!plist.existsSync()) return false;
+    final macosDir = Directory(p.join(bundle.path, 'Contents', 'MacOS'));
+    if (!macosDir.existsSync()) return false;
+    if (File(p.join(macosDir.path, executableName)).existsSync()) return true;
+    final capitalized = executableName.isEmpty
+        ? executableName
+        : '${executableName[0].toUpperCase()}${executableName.substring(1)}';
+    return File(p.join(macosDir.path, capitalized)).existsSync();
+  }
+
+  final preferred = Directory(p.join(mountDir.path, appBundleName));
+  if (isValid(preferred)) return preferred.path;
+
+  final candidates = <Directory>[];
+  for (final entity in mountDir.listSync(followLinks: false)) {
+    if (entity is Directory &&
+        entity.path.toLowerCase().endsWith('.app') &&
+        !p.basename(entity.path).startsWith('.') &&
+        isValid(entity)) {
+      candidates.add(entity);
+    }
+  }
+  if (candidates.length == 1) return candidates.single.path;
+  return null;
+}
+
 /// Classifies a Linux installation to pick the matching update mechanism.
 Future<AppInstallKind> detectLinuxInstallKind({
   String? executablePath,
+  Map<String, String>? environment,
   Future<bool> Function(String tool, List<String> args)? ownsPackage,
   Future<bool> Function(String dir)? isWritableDir,
+  Future<bool> Function(String path)? fileExists,
 }) async {
+  final env = environment ?? Platform.environment;
+  final appImage = env['APPIMAGE']?.trim() ?? '';
+  if (appImage.isNotEmpty) {
+    final checkFile = fileExists ?? (String path) => File(path).exists();
+    final checkWritable = isWritableDir ?? probeWritableDir;
+    if (await checkFile(appImage) &&
+        await checkWritable(p.posix.dirname(appImage))) {
+      return AppInstallKind.linuxAppImage;
+    }
+  }
+
   final exe = executablePath ?? Platform.resolvedExecutable;
   final checkOwner = ownsPackage ?? _defaultLinuxPackageOwner;
   if (await checkOwner('pacman', ['-Qo', exe])) {
@@ -869,6 +968,119 @@ esac
 rm -rf -- "$STAGING_DIR" "$DOWNLOAD_DIR" 2>/dev/null || true
 write_result "$RESULT_OK" "$RESULT_CODE" "$RESULT_MSG" "$TARGET_VERSION"
 relaunch_detached "$APP_EXE"
+''';
+
+/// Builds the POSIX shell script that atomically replaces a macOS `.app` bundle
+/// after the running process exits, rolling back if replacement or relaunch fails.
+String buildMacosDmgUpdaterScript({bool relaunch = true}) =>
+    '$_kPosixWaitPreamble'
+    '''
+STAGED="\$1"
+TARGET="\$2"
+DMG="\${3:-}"
+DOWNLOAD_DIR="\${4:-}"
+RESULT_FILE="\${5:-}"
+TARGET_VERSION="\${6:-}"
+BACKUP="\${TARGET}.old.\$\$"
+
+launch_app() {
+  /usr/bin/touch "\$TARGET" 2>/dev/null || true
+  ${relaunch ? '/usr/bin/open -n "\$TARGET" >/dev/null 2>&1' : ':'}
+}
+
+restore_previous() {
+  if [ ! -e "\$BACKUP" ]; then return 1; fi
+  if [ -e "\$TARGET" ]; then
+    if [ -e "\$STAGED" ] || ! mv "\$TARGET" "\$STAGED" 2>/dev/null; then
+      log_msg "Could not move failed update; previous bundle kept at \$BACKUP"
+      return 1
+    fi
+  fi
+  if ! mv "\$BACKUP" "\$TARGET" 2>/dev/null; then
+    log_msg "Could not restore previous bundle; kept at \$BACKUP"
+    return 1
+  fi
+  rm -rf -- "\$STAGED" 2>/dev/null || true
+  log_msg "Restored previous bundle at \$TARGET"
+  launch_app || log_msg "Could not relaunch previous app"
+}
+
+log_msg "Applying macOS DMG update: staged=\$STAGED target=\$TARGET"
+RESULT_OK=false
+RESULT_CODE=1
+RESULT_MSG="macOS update did not complete"
+
+if [ ! -d "\$STAGED" ]; then
+  RESULT_MSG="Staged app bundle missing: \$STAGED"
+  log_msg "\$RESULT_MSG"
+elif [ -e "\$TARGET" ] && { [ -e "\$BACKUP" ] || ! mv "\$TARGET" "\$BACKUP"; }; then
+  RESULT_MSG="Failed to move current bundle to backup"
+  log_msg "\$RESULT_MSG"
+  rm -rf -- "\$STAGED" 2>/dev/null || true
+  launch_app || true
+elif ! mv "\$STAGED" "\$TARGET"; then
+  RESULT_MSG="Failed to move staged bundle into \$TARGET; rolled back"
+  log_msg "\$RESULT_MSG"
+  restore_previous || true
+elif ! launch_app; then
+  RESULT_MSG="Relaunch failed after swap; rolled back"
+  log_msg "\$RESULT_MSG"
+  restore_previous || true
+else
+  RESULT_OK=true
+  RESULT_CODE=0
+  RESULT_MSG="Updated macOS bundle successfully"
+  log_msg "\$RESULT_MSG"
+  rm -rf -- "\$BACKUP" 2>/dev/null || true
+fi
+
+if [ -n "\$DMG" ]; then rm -f -- "\$DMG" 2>/dev/null || true; fi
+if [ -n "\$DOWNLOAD_DIR" ]; then rm -rf -- "\$DOWNLOAD_DIR" 2>/dev/null || true; fi
+write_result "\$RESULT_OK" "\$RESULT_CODE" "\$RESULT_MSG" "\$TARGET_VERSION"
+''';
+
+/// Builds the POSIX shell script that replaces a Linux `.AppImage` in place
+/// and relaunches the updated AppImage.
+String buildLinuxAppImageUpdaterScript() =>
+    '$_kPosixWaitPreamble'
+    r'''
+NEW_APPIMAGE="$1"
+TARGET_APPIMAGE="$2"
+DOWNLOAD_DIR="${3:-}"
+RESULT_FILE="${4:-}"
+TARGET_VERSION="${5:-}"
+log_msg "Applying Linux AppImage update: $NEW_APPIMAGE -> $TARGET_APPIMAGE"
+RESULT_OK=false
+RESULT_CODE=1
+RESULT_MSG="AppImage replacement failed"
+
+if [ ! -f "$NEW_APPIMAGE" ]; then
+  RESULT_MSG="Downloaded AppImage missing: $NEW_APPIMAGE"
+  log_msg "$RESULT_MSG"
+else
+  chmod +x -- "$NEW_APPIMAGE" 2>/dev/null || true
+  if mv -f -- "$NEW_APPIMAGE" "$TARGET_APPIMAGE" 2>/dev/null; then
+    chmod +x -- "$TARGET_APPIMAGE" 2>/dev/null || true
+    RESULT_OK=true
+    RESULT_CODE=0
+    RESULT_MSG="AppImage replaced successfully"
+    log_msg "$RESULT_MSG"
+  elif cp -f -- "$NEW_APPIMAGE" "$TARGET_APPIMAGE" 2>/dev/null; then
+    rm -f -- "$NEW_APPIMAGE" 2>/dev/null || true
+    chmod +x -- "$TARGET_APPIMAGE" 2>/dev/null || true
+    RESULT_OK=true
+    RESULT_CODE=0
+    RESULT_MSG="AppImage replaced successfully"
+    log_msg "$RESULT_MSG"
+  else
+    RESULT_MSG="Failed to replace AppImage at $TARGET_APPIMAGE"
+    log_msg "$RESULT_MSG"
+  fi
+fi
+
+if [ -n "$DOWNLOAD_DIR" ]; then rm -rf -- "$DOWNLOAD_DIR" 2>/dev/null || true; fi
+write_result "$RESULT_OK" "$RESULT_CODE" "$RESULT_MSG" "$TARGET_VERSION"
+relaunch_detached "$TARGET_APPIMAGE"
 ''';
 
 /// Builds the POSIX shell script that relaunches Repultion after package upgrade.
