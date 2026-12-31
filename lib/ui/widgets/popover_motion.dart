@@ -5,8 +5,9 @@ import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// Smooth Material 3 Expressive entrance animation (fade + subtle scale + slide)
-/// for anchored overlay popovers and side flyouts.
-class PopoverMotion extends StatelessWidget {
+/// for anchored overlay popovers and side flyouts, driven purely by GPU
+/// transition widgets inside a [RepaintBoundary] (zero per-frame rebuilds).
+class PopoverMotion extends StatefulWidget {
   const PopoverMotion({
     super.key,
     required this.child,
@@ -21,33 +22,70 @@ class PopoverMotion extends StatelessWidget {
   final Duration duration;
 
   @override
+  State<PopoverMotion> createState() => _PopoverMotionState();
+}
+
+class _PopoverMotionState extends State<PopoverMotion>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: widget.duration,
+  );
+  late final Animation<double> _curved = CurvedAnimation(
+    parent: _controller,
+    curve: ExpressiveMotion.spatialFastCurve,
+  );
+  bool _started = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _controller.value = 1.0;
+    } else {
+      _controller.forward();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final opensAbove = AnchoredPopover.opensAboveOf(context);
     final origin = opensAbove
-        ? alignment
-        : Alignment(alignment.x, -alignment.y);
-    return TweenAnimationBuilder<double>(
-      tween: Tween<double>(begin: reduceMotion ? 1.0 : 0.0, end: 1.0),
-      duration: reduceMotion ? Duration.zero : duration,
-      curve: ExpressiveMotion.emphasizedDecelerate,
-      builder: (context, t, inner) {
-        final scale = 0.96 + (0.04 * t);
-        final dx = slideOffset.dx * (1.0 - t);
-        final dy = slideOffset.dy * (1.0 - t) * (opensAbove ? 1 : -1);
-        return Opacity(
-          opacity: t.clamp(0.0, 1.0),
-          child: Transform.translate(
-            offset: Offset(dx, dy),
-            child: Transform.scale(
-              scale: scale,
-              alignment: origin,
-              child: inner,
-            ),
-          ),
-        );
-      },
-      child: child,
+        ? widget.alignment
+        : Alignment(widget.alignment.x, -widget.alignment.y);
+    final scale = Tween<double>(begin: 0.96, end: 1.0).animate(_curved);
+    final dx = widget.slideOffset.dx;
+    final dy = widget.slideOffset.dy * (opensAbove ? 1 : -1);
+
+    return RepaintBoundary(
+      child: FadeTransition(
+        opacity: _curved,
+        child: ScaleTransition(
+          scale: scale,
+          alignment: origin,
+          child: dx == 0 && dy == 0
+              ? widget.child
+              : AnimatedBuilder(
+                  animation: _curved,
+                  child: widget.child,
+                  builder: (context, child) {
+                    final inv = 1.0 - _curved.value;
+                    return Transform.translate(
+                      offset: Offset(dx * inv, dy * inv),
+                      child: child,
+                    );
+                  },
+                ),
+        ),
+      ),
     );
   }
 }

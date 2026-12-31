@@ -232,6 +232,7 @@ impl AgyService {
             let mut data_dir = lock_or_recover(&self.data_dir);
             let mut settings = lock_or_recover(&self.settings);
             apply_prevent_sleep(loaded.prevent_sleep);
+            self.ssh_remotes.configure_storage(dir.as_deref());
             *data_dir = dir;
             *settings = loaded.clone();
             self.settings_epoch.fetch_add(1, Ordering::Relaxed);

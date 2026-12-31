@@ -253,114 +253,120 @@ Widget buildAutomationList(
           children: [
             for (final s in sidecarItems)
               ExpressiveGroupTile(
+                key: ValueKey('sidecar_card_${s.sidecarId}'),
                 color: scheme.surfaceContainerLow,
                 padding: const EdgeInsets.symmetric(
                   horizontal: 12,
                   vertical: 8,
                 ),
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            Text(
-                              s.effectiveDisplayName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: textTheme.titleSmall?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: s.isRunning
-                                    ? scheme.primaryContainer
-                                    : (s.isErrored
-                                          ? scheme.errorContainer
-                                          : scheme.surfaceContainerHigh),
-                                borderRadius: BorderRadius.circular(5),
-                              ),
-                              child: Text(
-                                context.tr(s.shortStatus),
-                                style: textTheme.labelSmall?.copyWith(
-                                  color: s.isRunning
-                                      ? scheme.onPrimaryContainer
-                                      : (s.isErrored
-                                            ? scheme.onErrorContainer
-                                            : scheme.onSurfaceVariant),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                s.effectiveDisplayName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w600,
                                 ),
                               ),
-                            ),
-                          ],
-                        ),
-                        if (s.description.isNotEmpty)
-                          Text(
-                            s.description,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                      ],
-                    ),
-                    Wrap(
-                      spacing: 4,
-                      children: [
-                        if (onOpenSidecar != null && s.hasWebUi)
-                          FilledButton.tonal(
-                            onPressed: () {
-                              final view =
-                                  s.views
-                                      .where((v) => v.isAuxPane)
-                                      .firstOrNull
-                                      ?.path ??
-                                  '/';
-                              onOpenSidecar(s.sidecarId, view);
-                            },
-                            child: Text(context.tr('Open Panel')),
-                          ),
-                        if (s.resolvedViewUrl() != null)
-                          TextButton(
-                            onPressed: () => unawaited(
-                              ctrl.openExternalPluginUrl(s.resolvedViewUrl()!),
-                            ),
-                            child: Text(context.tr('Web UI')),
-                          ),
-                        TextButton(
-                          onPressed:
-                              !ctrl.serverStatus.isRunning ||
-                                  ctrl.isSidecarBusy(s.sidecarId)
-                              ? null
-                              : () => unawaited(
-                                  ctrl.manageSidecar(
-                                    s.sidecarId,
-                                    'SIDECAR_ACTION_RESTART',
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: s.isRunning
+                                      ? scheme.primaryContainer
+                                      : (s.isErrored
+                                            ? scheme.errorContainer
+                                            : scheme.surfaceContainerHigh),
+                                  borderRadius: BorderRadius.circular(5),
+                                ),
+                                child: Text(
+                                  context.tr(s.shortStatus),
+                                  style: textTheme.labelSmall?.copyWith(
+                                    color: s.isRunning
+                                        ? scheme.onPrimaryContainer
+                                        : (s.isErrored
+                                              ? scheme.onErrorContainer
+                                              : scheme.onSurfaceVariant),
                                   ),
                                 ),
-                          child: Text(context.tr('Restart')),
-                        ),
-                        TextButton(
-                          onPressed: () => _showSidecarLogs(context, ctrl, s),
-                          child: Text(context.tr('Logs')),
-                        ),
-                      ],
-                    ),
-                  ],
+                              ),
+                            ],
+                          ),
+                          if (s.description.isNotEmpty)
+                            Text(
+                              s.description,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                        ],
+                      ),
+                      Wrap(
+                        spacing: 4,
+                        children: [
+                          if (onOpenSidecar != null && s.hasWebUi)
+                            FilledButton.tonal(
+                              onPressed: () {
+                                final view =
+                                    s.views
+                                        .where((v) => v.isAuxPane)
+                                        .firstOrNull
+                                        ?.path ??
+                                    '/';
+                                onOpenSidecar(s.sidecarId, view);
+                              },
+                              child: Text(context.tr('Open Panel')),
+                            ),
+                          if (s.resolvedViewUrl() != null)
+                            TextButton(
+                              onPressed: () => unawaited(
+                                ctrl.openExternalPluginUrl(
+                                  s.resolvedViewUrl()!,
+                                ),
+                              ),
+                              child: Text(context.tr('Web UI')),
+                            ),
+                          TextButton(
+                            onPressed:
+                                !ctrl.serverStatus.isRunning ||
+                                    ctrl.isSidecarBusy(s.sidecarId)
+                                ? null
+                                : () => unawaited(
+                                    ctrl.manageSidecar(
+                                      s.sidecarId,
+                                      'SIDECAR_ACTION_RESTART',
+                                    ),
+                                  ),
+                            child: Text(context.tr('Restart')),
+                          ),
+                          TextButton(
+                            onPressed: () => _showSidecarLogs(context, ctrl, s),
+                            child: Text(context.tr('Logs')),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
           ],

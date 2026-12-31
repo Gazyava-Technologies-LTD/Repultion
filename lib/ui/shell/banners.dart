@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/strings.dart';
 import '../../core/agy_controller.dart';
+import '../../core/models/verification.dart';
 import '../design/design.dart';
 import '../widgets/agy_animated_size.dart';
 import '../widgets/app_update_dialog.dart';
@@ -47,6 +48,9 @@ class ShellBanner extends StatelessWidget {
         final appUpdateState = ctrl.appUpdater.state;
         final appUpdateLatest = appUpdateState.result?.latestVersion ?? '';
         final error = visibleError(ctrl);
+        final verification = error != null
+            ? parseAccountVerificationRequired(fallbackText: error)
+            : null;
         final openSettings = appUpdateState.showErrorBanner
             ? _resolveOpenSettings(context)
             : null;
@@ -71,9 +75,38 @@ class ShellBanner extends StatelessWidget {
               : error != null
               ? _ShellMessageBanner(
                   color: scheme.error,
-                  icon: Symbols.error_rounded,
-                  message: context.tr(error),
-                  title: context.tr('Error details'),
+                  icon: verification != null
+                      ? Symbols.verified_user_rounded
+                      : Symbols.error_rounded,
+                  message: verification != null
+                      ? context.tr(
+                          'Please verify your account to continue using Antigravity.',
+                        )
+                      : context.tr(error),
+                  detailsText: verification != null ? error : null,
+                  title: verification != null
+                      ? context.tr('Verification required')
+                      : context.tr('Error details'),
+                  extraAction: verification != null
+                      ? FilledButton.tonalIcon(
+                          key: const ValueKey(
+                            'shell_complete_verification_button',
+                          ),
+                          onPressed: () {
+                            final uri = Uri.tryParse(
+                              verification.validationUrl,
+                            );
+                            if (uri != null) {
+                              unawaited(launchSafeExternalUri(uri));
+                            }
+                          },
+                          icon: const Icon(
+                            Symbols.open_in_new_rounded,
+                            size: 15,
+                          ),
+                          label: Text(context.tr('Complete verification')),
+                        )
+                      : null,
                   onDismiss: ctrl.clearError,
                 )
               : appUpdateState.showErrorBanner
@@ -100,7 +133,7 @@ class ShellBanner extends StatelessWidget {
                   padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
                   child: ExpressiveNotice(
                     color: scheme.primary,
-                    icon: Symbols.system_update_rounded,
+                    icon: Symbols.system_update_alt_rounded,
                     text: context.tr('Repultion v{0} is available', [appUpdateLatest]),
                     action: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -176,6 +209,7 @@ class _ShellMessageBanner extends StatelessWidget {
     required this.icon,
     required this.message,
     required this.title,
+    this.detailsText,
     this.extraAction,
     this.onDismiss,
     this.progress,
@@ -185,12 +219,15 @@ class _ShellMessageBanner extends StatelessWidget {
   final IconData icon;
   final String message;
   final String title;
+  final String? detailsText;
   final Widget? extraAction;
   final VoidCallback? onDismiss;
   final Widget? progress;
 
   @override
-  Widget build(BuildContext context) => Padding(
+  Widget build(BuildContext context) {
+    final fullText = detailsText ?? message;
+    return Padding(
     padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
     child: ExpressiveNotice(
       color: color,
@@ -205,7 +242,7 @@ class _ShellMessageBanner extends StatelessWidget {
           ?progress,
           ?extraAction,
           TextButton(
-            onPressed: () => Clipboard.setData(ClipboardData(text: message)),
+            onPressed: () => Clipboard.setData(ClipboardData(text: fullText)),
             child: Text(context.tr('Copy')),
           ),
           TextButton(
@@ -214,7 +251,7 @@ class _ShellMessageBanner extends StatelessWidget {
               builder: (context) => AlertDialog(
                 scrollable: true,
                 title: Text(title),
-                content: SelectableText(message),
+                content: SelectableText(fullText),
                 actions: [
                   TextButton(
                     onPressed: () => Navigator.of(context).pop(),
@@ -231,6 +268,7 @@ class _ShellMessageBanner extends StatelessWidget {
       ),
     ),
   );
+  }
 }
 
 /// Floating bottom-right toast matching Antigravity 2.0's compact notification

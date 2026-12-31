@@ -1,38 +1,36 @@
 import '../../l10n/strings.dart';
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// Shared ~30 FPS clock for continuous background activity spinners
+import 'paced_clock.dart';
+
+/// Shared vsync-aligned clock for continuous background activity spinners
 /// ([AgyLoadingIndicator], [AgyExpressiveLoadingIndicator], [AgyFourDotSpinner]).
 ///
-/// Running unbounded 180Hz+ `AnimationController.repeat()` loops for small
-/// background spinners forces Flutter's Windows ANGLE/D3D11 rasterizer to
-/// composite and swap the full window surface 180 times per second. Sharing a
-/// single 30 FPS timer cuts idle/working CPU and GPU load by ~6x while keeping
-/// interactive animations (scrolling, toggles, panels) at native refresh rate.
+/// Backed by [PacedClock]: runs at ~60/72 FPS aligned
+/// to real display vsyncs (e.g. every 3rd vsync on 180Hz, every 2nd on
+/// 120/144Hz), automatically backs off to 30 FPS under frame pressure via
+/// [FramePaceGovernor], and completely stops when no spinner is visible.
 class _SharedSpinnerClock extends ChangeNotifier {
-  static const Duration _frameInterval = Duration(milliseconds: 33);
+  _SharedSpinnerClock() {
+    _clock.addListener(_onTick);
+  }
 
-  Timer? _timer;
-  final Stopwatch _watch = Stopwatch();
+  final PacedClock _clock = PacedClock();
   int _activeCount = 0;
-  int _elapsedMs = 0;
 
-  int get elapsedMs => _elapsedMs;
-  bool get isActive => _timer != null;
+  int get elapsedMs => _clock.elapsedMs;
+  bool get isActive => _clock.isAnimating;
   int get activeCount => _activeCount;
+
+  void _onTick() => notifyListeners();
 
   void attach() {
     _activeCount++;
     if (_activeCount == 1) {
-      _watch.start();
-      _timer ??= Timer.periodic(_frameInterval, (_) {
-        _elapsedMs = _watch.elapsedMilliseconds;
-        notifyListeners();
-      });
+      _clock.repeat();
     }
   }
 
@@ -40,9 +38,7 @@ class _SharedSpinnerClock extends ChangeNotifier {
     if (_activeCount <= 0) return;
     _activeCount--;
     if (_activeCount == 0) {
-      _timer?.cancel();
-      _timer = null;
-      _watch.stop();
+      _clock.stop();
     }
   }
 }

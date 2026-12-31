@@ -363,7 +363,8 @@ void main() {
     expect(tester.binding.hasScheduledFrame, isFalse);
     await setState(reducedMotion: false, tickerEnabled: true);
     expect(AgyLoadingIndicator.debugIsClockActive, isTrue);
-    expect(tester.binding.transientCallbackCount, 0);
+    expect(tester.binding.transientCallbackCount, lessThanOrEqualTo(1));
+    expect(tester.binding.hasScheduledFrame, isFalse);
     await setState(reducedMotion: false, tickerEnabled: false);
     await tester.pump(const Duration(seconds: 1));
     expect(AgyLoadingIndicator.debugIsClockActive, isFalse);

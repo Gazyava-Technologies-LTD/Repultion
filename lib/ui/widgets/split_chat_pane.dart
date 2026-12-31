@@ -711,12 +711,12 @@ class _SplitHistoryState extends State<_SplitHistory> {
       builder: (context, constraints) => ChatTimelineView(
         scopeId: (ctrl, cascadeId, _showInheritedContext),
         scrollController: _scrollController,
-        padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
+        padding: const EdgeInsets.fromLTRB(12, 12, 18, 16),
         entryIds: _entryIds,
         estimateExtent: (index) {
           final entry = entries[index];
           return entry.estimateExtent(
-            width: constraints.maxWidth - 24,
+            width: constraints.maxWidth - 30,
             textScale: textScale,
             isActiveTurn: isActive(index, entry),
             showActionBar: isReply(entry),
@@ -1046,7 +1046,10 @@ class _SplitComposerState extends State<_SplitComposer> {
   String? _cascadeId;
   bool _syncingDraft = false;
   bool _pasteInFlight = false;
+  DateTime? _lastKeyPasteAt;
+  DateTime? _lastNativePasteAt;
   VoidCallback? _unregisterVoiceHandler;
+  VoidCallback? _unregisterNativePaste;
 
   @override
   void initState() {
@@ -1058,6 +1061,7 @@ class _SplitComposerState extends State<_SplitComposer> {
       'split',
       _insertVoiceTranscript,
     );
+    _unregisterNativePaste = NativePasteBridge.register(_handleNativePaste);
     _syncDraft();
   }
 
@@ -1438,6 +1442,30 @@ class _SplitComposerState extends State<_SplitComposer> {
     if (hasInput != _hasInput) setState(() => _hasInput = hasInput);
   }
 
+  bool _handleNativePaste() {
+    if (!mounted || !_inputFocusNode.hasFocus) return false;
+    _triggerPaste(fromNativeBridge: true);
+    return true;
+  }
+
+  void _triggerPaste({bool fromNativeBridge = false}) {
+    final now = DateTime.now();
+    const dedupeWindow = Duration(milliseconds: 120);
+    if (fromNativeBridge) {
+      if (_pasteInFlight) return;
+      final lastKey = _lastKeyPasteAt;
+      if (lastKey != null && now.difference(lastKey) < dedupeWindow) return;
+      _lastNativePasteAt = now;
+    } else {
+      final lastNative = _lastNativePasteAt;
+      if (lastNative != null && now.difference(lastNative) < dedupeWindow) {
+        return;
+      }
+      _lastKeyPasteAt = now;
+    }
+    unawaited(_handlePasteShortcut());
+  }
+
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     final isKeyDown = event is KeyDownEvent;
     if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
@@ -1462,7 +1490,7 @@ class _SplitComposerState extends State<_SplitComposer> {
         !HardwareKeyboard.instance.isControlPressed &&
         !HardwareKeyboard.instance.isAltPressed;
     if (isCtrlV || isShiftInsert) {
-      unawaited(_handlePasteShortcut());
+      _triggerPaste();
       return KeyEventResult.handled;
     }
     if (isChatSendKeyRepeat(
@@ -1485,6 +1513,8 @@ class _SplitComposerState extends State<_SplitComposer> {
 
   @override
   void dispose() {
+    _unregisterNativePaste?.call();
+    _unregisterNativePaste = null;
     _unregisterVoiceHandler?.call();
     _unregisterVoiceHandler = null;
     _stopListeningToDraft(widget.controller);
@@ -1664,26 +1694,36 @@ class _SplitComposerState extends State<_SplitComposer> {
                         ),
                       ),
               ),
-              TextField(
-                controller: _inputCtrl,
-                focusNode: _inputFocusNode,
-                minLines: 1,
-                maxLines: 5,
-                enabled: true,
-                style: style,
-                decoration: InputDecoration(
-                  hintText: ctrl.splitIsSideQuestion
-                      ? context.tr('Ask a side question…')
-                      : context.tr('Reply in split view…'),
-                  hintStyle: style?.copyWith(color: scheme.onSurfaceVariant),
-                  hintMaxLines: 2,
-                  filled: false,
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                  disabledBorder: InputBorder.none,
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(vertical: 4),
+              Actions(
+                actions: <Type, Action<Intent>>{
+                  PasteTextIntent: CallbackAction<PasteTextIntent>(
+                    onInvoke: (intent) {
+                      _triggerPaste();
+                      return null;
+                    },
+                  ),
+                },
+                child: TextField(
+                  controller: _inputCtrl,
+                  focusNode: _inputFocusNode,
+                  minLines: 1,
+                  maxLines: 5,
+                  enabled: true,
+                  style: style,
+                  decoration: InputDecoration(
+                    hintText: ctrl.splitIsSideQuestion
+                        ? context.tr('Ask a side question…')
+                        : context.tr('Reply in split view…'),
+                    hintStyle: style?.copyWith(color: scheme.onSurfaceVariant),
+                    hintMaxLines: 2,
+                    filled: false,
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    disabledBorder: InputBorder.none,
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 4),
+                  ),
                 ),
               ),
               const SizedBox(height: 8),

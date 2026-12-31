@@ -616,17 +616,24 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
     if (mounted) setState(() => _sshHosts = hosts);
   }
 
-  Future<void> _launchSshSession(BuildContext context, String host) async {
+  Future<void> _launchSshSession(
+    BuildContext context,
+    String host, {
+    String? identityFile,
+  }) async {
     final trimmed = host.trim();
     if (trimmed.isEmpty) return;
     final candidates = buildSshLaunchCandidates(
       trimmed,
+      identityFile: identityFile,
       environment: Platform.environment,
     );
     if (candidates.isEmpty) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(context.tr('Invalid SSH host or destination.'))),
+          SnackBar(
+            content: Text(context.tr('Invalid SSH host or key path.')),
+          ),
         );
       }
       return;
@@ -690,33 +697,127 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
             action: FilledButton.tonalIcon(
               onPressed: () async {
                 final hostCtrl = TextEditingController();
-                final target = await showManagedDialog<String>(
+                String? pickedKey;
+                final home =
+                    Platform.environment['USERPROFILE'] ??
+                    Platform.environment['HOME'] ??
+                    '';
+                final result = await showManagedDialog<({String host, String? key})>(
                   context: context,
-                  builder: (ctx) => AlertDialog(
-                    title: Text(ctx.tr('Connect over SSH')),
-                    content: TextField(
-                      controller: hostCtrl,
-                      autofocus: true,
-                      decoration: agyFieldDecoration(ctx, hintText: 'dev@192.168.1.10').copyWith(
-                        labelText: ctx.tr('Host or user@hostname'),
+                  builder: (ctx) => StatefulBuilder(
+                    builder: (ctx, setDialogState) => AlertDialog(
+                      title: Text(ctx.tr('Connect over SSH')),
+                      content: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          TextField(
+                            controller: hostCtrl,
+                            autofocus: true,
+                            decoration: agyFieldDecoration(
+                              ctx,
+                              hintText: 'dev@192.168.1.10',
+                            ).copyWith(
+                              labelText: ctx.tr('Host or user@hostname'),
+                            ),
+                            onSubmitted: (v) => Navigator.of(ctx).pop((
+                              host: v.trim(),
+                              key: pickedKey,
+                            )),
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Icon(
+                                Symbols.key_rounded,
+                                size: 16,
+                                color: pickedKey != null
+                                    ? Theme.of(ctx).colorScheme.primary
+                                    : Theme.of(ctx).colorScheme.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  pickedKey != null
+                                      ? sshIdentityFileLabel(pickedKey!)
+                                      : ctx.tr('SSH key (optional)'),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(ctx).textTheme.bodySmall,
+                                ),
+                              ),
+                              if (pickedKey != null)
+                                IconButton(
+                                  tooltip: ctx.tr('Clear SSH key'),
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: () =>
+                                      setDialogState(() => pickedKey = null),
+                                  icon: const Icon(
+                                    Symbols.close_rounded,
+                                    size: 16,
+                                  ),
+                                ),
+                              TextButton.icon(
+                                onPressed: () async {
+                                  String? sshInitDir;
+                                  if (home.isNotEmpty) {
+                                    final candidate =
+                                        '$home${Platform.pathSeparator}.ssh';
+                                    if (await Directory(candidate).exists()) {
+                                      sshInitDir = candidate;
+                                    }
+                                  }
+                                  if (!ctx.mounted) return;
+                                  final files = await FilePicker.pickFiles(
+                                    dialogTitle: ctx.tr(
+                                      'Select SSH private key',
+                                    ),
+                                    initialDirectory: sshInitDir,
+                                  );
+                                  final path = files.isNotEmpty
+                                      ? files.first.path?.trim()
+                                      : null;
+                                  if (path != null &&
+                                      path.isNotEmpty &&
+                                      ctx.mounted) {
+                                    setDialogState(() => pickedKey = path);
+                                  }
+                                },
+                                icon: const Icon(
+                                  Symbols.folder_open_rounded,
+                                  size: 15,
+                                ),
+                                label: Text(ctx.tr('Choose key…')),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
-                      onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.of(ctx).pop(),
+                          child: Text(ctx.tr('Cancel')),
+                        ),
+                        FilledButton(
+                          onPressed: () => Navigator.of(ctx).pop((
+                            host: hostCtrl.text.trim(),
+                            key: pickedKey,
+                          )),
+                          child: Text(ctx.tr('Connect')),
+                        ),
+                      ],
                     ),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.of(ctx).pop(),
-                        child: Text(ctx.tr('Cancel')),
-                      ),
-                      FilledButton(
-                        onPressed: () => Navigator.of(ctx).pop(hostCtrl.text.trim()),
-                        child: Text(ctx.tr('Connect')),
-                      ),
-                    ],
                   ),
                 );
                 hostCtrl.dispose();
-                if (target != null && target.isNotEmpty && context.mounted) {
-                  await _launchSshSession(context, target);
+                if (result != null &&
+                    result.host.isNotEmpty &&
+                    context.mounted) {
+                  await _launchSshSession(
+                    context,
+                    result.host,
+                    identityFile: result.key,
+                  );
                 }
               },
               icon: const Icon(Symbols.terminal_rounded, size: 15),
@@ -824,7 +925,16 @@ class _AppUpdateVersionGroup extends StatelessWidget {
                   key: const ValueKey('settings_check_app_updates_button'),
                   onPressed: (state.isChecking || state.isBusy)
                       ? null
-                      : () => unawaited(updater.checkForUpdates(force: true)),
+                      : () async {
+                          final res = await updater.checkForUpdates(
+                            force: true,
+                          );
+                          if (context.mounted &&
+                              res != null &&
+                              res.updateAvailable) {
+                            await showAppUpdateDialog(context, updater);
+                          }
+                        },
                   icon: state.isChecking
                       ? (reduceMotion
                             ? const Icon(Symbols.hourglass_top_rounded, size: 16)
@@ -840,6 +950,26 @@ class _AppUpdateVersionGroup extends StatelessWidget {
                     state.isChecking ? context.tr('Checking…') : context.tr('Check for updates'),
                     textAlign: TextAlign.center,
                   ),
+                ),
+              ),
+            ),
+            settingTile(
+              context,
+              title: context.tr('Update prompts'),
+              subtitle: context.tr(
+                'How often to prompt automatically when a new Repultion release is available.',
+              ),
+              action: choiceGroup(
+                context,
+                options: [
+                  ('1', context.tr('Daily')),
+                  ('3', context.tr('Every 3 days')),
+                  ('7', context.tr('Weekly')),
+                  ('0', context.tr('Off')),
+                ],
+                selected: '${state.promptIntervalDays}',
+                onSelected: (days) => unawaited(
+                  updater.setPromptIntervalDays(int.tryParse(days) ?? 1),
                 ),
               ),
             ),

@@ -32,6 +32,7 @@ class ClientSettings {
     this.conversationWidth = 'standard',
     this.showContextWindow = true,
     this.loadRemoteImages = false,
+    this.sharedQuotaSubscription = false,
     this.voiceEngine = 'antigravity',
     this.voiceModelId = 'giga-am-v4-ru-en',
     this.voiceLanguage = 'auto',
@@ -84,6 +85,7 @@ class ClientSettings {
   final String conversationWidth; // compact | standard | wide | full
   final bool showContextWindow;
   final bool loadRemoteImages;
+  final bool sharedQuotaSubscription;
   final String voiceEngine; // local | openai_compatible
   final String voiceModelId;
   final String voiceLanguage; // auto | ru | en | ...
@@ -147,6 +149,7 @@ class ClientSettings {
     String? conversationWidth,
     bool? showContextWindow,
     bool? loadRemoteImages,
+    bool? sharedQuotaSubscription,
     String? voiceEngine,
     String? voiceModelId,
     String? voiceLanguage,
@@ -211,6 +214,8 @@ class ClientSettings {
       conversationWidth: conversationWidth ?? this.conversationWidth,
       showContextWindow: showContextWindow ?? this.showContextWindow,
       loadRemoteImages: loadRemoteImages ?? this.loadRemoteImages,
+      sharedQuotaSubscription:
+          sharedQuotaSubscription ?? this.sharedQuotaSubscription,
       voiceEngine: voiceEngine ?? this.voiceEngine,
       voiceModelId: voiceModelId ?? this.voiceModelId,
       voiceLanguage: voiceLanguage ?? this.voiceLanguage,
@@ -283,6 +288,7 @@ class ClientSettings {
         conversationWidth: json['conversationWidth'] as String? ?? 'standard',
         showContextWindow: json['showContextWindow'] as bool? ?? true,
         loadRemoteImages: json['loadRemoteImages'] == true,
+        sharedQuotaSubscription: json['sharedQuotaSubscription'] == true,
         voiceEngine: 'antigravity',
         voiceModelId: json['voiceModelId'] as String? ?? 'giga-am-v4-ru-en',
         voiceLanguage: json['voiceLanguage'] as String? ?? 'auto',
@@ -351,6 +357,7 @@ class ClientSettings {
         'conversationWidth': conversationWidth,
         'showContextWindow': showContextWindow,
         'loadRemoteImages': loadRemoteImages,
+        'sharedQuotaSubscription': sharedQuotaSubscription,
         'voiceEngine': voiceEngine,
         'voiceModelId': voiceModelId,
         'voiceLanguage': voiceLanguage,

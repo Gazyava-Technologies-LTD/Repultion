@@ -54,6 +54,8 @@ const String kRepultionOtaTempPrefix = 'repultion-ota-';
 enum AppInstallKind {
   windowsInstaller,
   windowsPortable,
+  macosBundle,
+  linuxAppImage,
   linuxPacman,
   linuxPortable,
   linuxReadOnly,
@@ -62,6 +64,8 @@ enum AppInstallKind {
   String get displayLabel => switch (this) {
     AppInstallKind.windowsInstaller => 'Windows Installer',
     AppInstallKind.windowsPortable => 'Windows Portable',
+    AppInstallKind.macosBundle => 'macOS App',
+    AppInstallKind.linuxAppImage => 'Linux AppImage',
     AppInstallKind.linuxPacman => 'Arch Package',
     AppInstallKind.linuxPortable => 'Linux Portable',
     AppInstallKind.linuxReadOnly => 'Read-Only',
@@ -71,6 +75,8 @@ enum AppInstallKind {
   bool get supportsInAppInstall => switch (this) {
     AppInstallKind.windowsInstaller ||
     AppInstallKind.windowsPortable ||
+    AppInstallKind.macosBundle ||
+    AppInstallKind.linuxAppImage ||
     AppInstallKind.linuxPortable => true,
     AppInstallKind.linuxPacman ||
     AppInstallKind.linuxReadOnly ||
@@ -409,8 +415,9 @@ List<AppUpdateRelease> parseGitHubReleases(Object? payload) {
 /// asset filenames.
 AppUpdateAsset? selectReleaseAsset(
   List<AppUpdateAsset> assets,
-  AppInstallKind kind,
-) {
+  AppInstallKind kind, {
+  bool? macosArm64,
+}) {
   if (assets.isEmpty) return null;
 
   AppUpdateAsset? firstMatch(bool Function(String lowerName) predicate) {
@@ -434,7 +441,53 @@ AppUpdateAsset? selectReleaseAsset(
         (n) => n.endsWith('.zip') && n.contains('windows') && n.contains('x64'),
       ) ??
       firstMatch((n) => n.endsWith('.zip') && n.contains('windows')) ??
-      firstMatch((n) => n.endsWith('.zip') && n != 'repultion-gentoo.zip');
+      firstMatch(
+        (n) =>
+            n.endsWith('.zip') &&
+            !n.contains('macos') &&
+            !n.contains('darwin') &&
+            n != 'repultion-gentoo.zip',
+      );
+
+  bool isArm64Name(String n) =>
+      n.contains('arm64') || n.contains('aarch64') || n.contains('apple-silicon');
+  bool isX64Name(String n) =>
+      n.contains('x86_64') ||
+      n.contains('x64') ||
+      n.contains('amd64') ||
+      n.contains('intel');
+  bool isUniversalName(String n) => n.contains('universal');
+
+  AppUpdateAsset? matchMacosDmg() {
+    final preferArm64 = macosArm64 ?? true;
+    final dmgs = assets
+        .where((a) => a.name.toLowerCase().endsWith('.dmg'))
+        .toList();
+    if (dmgs.isEmpty) return null;
+    AppUpdateAsset? pick(bool Function(String lower) pred) {
+      for (final a in dmgs) {
+        if (pred(a.name.toLowerCase())) return a;
+      }
+      return null;
+    }
+
+    if (preferArm64) {
+      return pick(isArm64Name) ??
+          pick(isUniversalName) ??
+          pick((n) => !isX64Name(n));
+    }
+    return pick(isX64Name) ??
+        pick(isUniversalName) ??
+        pick((n) => !isArm64Name(n));
+  }
+
+  AppUpdateAsset? matchLinuxAppImage() =>
+      firstMatch(
+        (n) =>
+            n.endsWith('.appimage') &&
+            (n.contains('x86_64') || n.contains('x64') || n.contains('amd64')),
+      ) ??
+      firstMatch((n) => n.endsWith('.appimage'));
 
   AppUpdateAsset? matchLinuxTarball() =>
       firstMatch(
@@ -447,6 +500,8 @@ AppUpdateAsset? selectReleaseAsset(
   return switch (kind) {
     AppInstallKind.windowsInstaller => matchWindowsSetup() ?? matchWindowsZip(),
     AppInstallKind.windowsPortable => matchWindowsZip(),
+    AppInstallKind.macosBundle => matchMacosDmg(),
+    AppInstallKind.linuxAppImage => matchLinuxAppImage(),
     AppInstallKind.linuxPortable ||
     AppInstallKind.linuxPacman ||
     AppInstallKind.linuxReadOnly => matchLinuxTarball(),

@@ -42,6 +42,7 @@ class AppUpdateController extends ChangeNotifier {
     String currentGitRev = kRepultionGitRev,
     DateTime? currentCommitTimestamp,
     String? operatingSystem,
+    bool? macosArm64,
     this._executablePath,
     this._environment,
     HttpClient Function()? httpClientFactory,
@@ -68,6 +69,7 @@ class AppUpdateController extends ChangeNotifier {
                    parseBuildCommitTimestamp(kRepultionCommitTimestampRaw))
                ?.toUtc(),
        _operatingSystem = operatingSystem ?? Platform.operatingSystem,
+       _macosArm64Override = macosArm64,
        _httpClientFactory = httpClientFactory ?? createUpdateHttpClient,
        _processRunner = processRunner ?? Process.run,
        _processStarter = processStarter ?? _defaultProcessStart,
@@ -83,6 +85,7 @@ class AppUpdateController extends ChangeNotifier {
   final String _currentGitRev;
   final DateTime? _currentCommitTimestamp;
   final String _operatingSystem;
+  final bool? _macosArm64Override;
   final String? _executablePath;
   final Map<String, String>? _environment;
   final HttpClient Function() _httpClientFactory;
@@ -107,6 +110,25 @@ class AppUpdateController extends ChangeNotifier {
   AppUpdateState get state => _state;
   bool get shouldShowBanner => _state.showBanner;
 
+  /// Returns `true` when the update dialog should be prompted automatically
+  /// (at most once per session and once per
+  /// [AppUpdateState.promptIntervalDays] days, respecting [skippedVersion]).
+  bool get shouldAutoPrompt {
+    if (!_state.hasUpdate || _state.isSkipped || _state.isBusy) return false;
+    final days = _state.promptIntervalDays;
+    if (days <= 0) return false;
+    final latest = _state.result?.latestVersion ?? '';
+    if (latest.isEmpty) return false;
+    if (_sessionAutoPromptedVersion != null &&
+        compareSemver(_sessionAutoPromptedVersion!, latest) == 0) {
+      return false;
+    }
+    final last = _state.lastAutoPromptedAt;
+    if (last == null) return true;
+    final since = _now().difference(last);
+    return since.isNegative || since >= Duration(days: days);
+  }
+
   bool _disposed = false;
   Future<void>? _persistedLoadFuture;
   Future<void> _persistQueue = Future<void>.value();
@@ -114,6 +136,7 @@ class AppUpdateController extends ChangeNotifier {
   String? _persistedResolvedGitRev;
   String? _persistedResolvedVersion;
   bool _resolvedVersionSaved = false;
+  String? _sessionAutoPromptedVersion;
   Timer? _autoCheckTimer;
   Future<AppUpdateCheckResult?>? _inFlightCheck;
   bool _inFlightCheckForced = false;
@@ -265,6 +288,17 @@ class AppUpdateController extends ChangeNotifier {
       final savedVersion = savedVersionRaw.isNotEmpty
           ? normalizeReleaseVersion(savedVersionRaw)
           : '';
+      final rawInterval = (decoded['promptIntervalDays'] as num?)?.toInt();
+      final intervalDays =
+          (rawInterval != null &&
+              kAppUpdatePromptIntervals.contains(rawInterval))
+          ? rawInterval
+          : _state.promptIntervalDays;
+      final lastPromptRaw = decoded['lastAutoPromptedAt']?.toString().trim();
+      final lastPromptAt =
+          (lastPromptRaw != null && lastPromptRaw.isNotEmpty)
+          ? DateTime.tryParse(lastPromptRaw)
+          : null;
       if (_disposed) return;
       String? resolvedCurrentVersion;
       if (_currentGitRev.isNotEmpty &&
@@ -283,6 +317,8 @@ class AppUpdateController extends ChangeNotifier {
               ? normalizeReleaseVersion(skipped)
               : null,
           clearSkippedVersion: skipped == null || skipped.isEmpty,
+          promptIntervalDays: intervalDays,
+          lastAutoPromptedAt: lastPromptAt,
         ),
       );
     } catch (e, st) {
@@ -303,6 +339,11 @@ class AppUpdateController extends ChangeNotifier {
       final payload = jsonEncode({
         if (_state.skippedVersion != null && _state.skippedVersion!.isNotEmpty)
           'skippedVersion': _state.skippedVersion,
+        'promptIntervalDays': _state.promptIntervalDays,
+        if (_state.lastAutoPromptedAt != null)
+          'lastAutoPromptedAt': _state.lastAutoPromptedAt!
+              .toUtc()
+              .toIso8601String(),
         if (_persistedResolvedGitRev != null &&
             _persistedResolvedGitRev!.isNotEmpty &&
             _persistedResolvedVersion != null &&
@@ -378,6 +419,24 @@ class AppUpdateController extends ChangeNotifier {
     await skipVersion(latest);
   }
 
+  /// Updates how frequently automatic update dialogs may be shown (`1`, `3`, `7`, or `0` = off).
+  Future<void> setPromptIntervalDays(int days) async {
+    if (!kAppUpdatePromptIntervals.contains(days)) return;
+    if (_state.promptIntervalDays == days) return;
+    _emit(_state.copyWith(promptIntervalDays: days));
+    await _persistState();
+  }
+
+  /// Records that an update dialog for [version] was shown so it is not
+  /// auto-prompted again during this session or within [promptIntervalDays].
+  Future<void> markAutoPromptShown(String version) async {
+    final normalized = normalizeReleaseVersion(version);
+    if (normalized.isEmpty) return;
+    _sessionAutoPromptedVersion = normalized;
+    _emit(_state.copyWith(lastAutoPromptedAt: _now()));
+    await _persistState();
+  }
+
   /// Dismisses the top shell update banner for this session.
   void dismissBanner() {
     if (_state.bannerDismissed) return;
@@ -441,8 +500,14 @@ class AppUpdateController extends ChangeNotifier {
     if (_operatingSystem == 'windows') {
       return detectWindowsInstallKind(executablePath: _effectiveExecutablePath);
     }
+    if (_operatingSystem == 'macos') {
+      return detectMacosInstallKind(executablePath: _effectiveExecutablePath);
+    }
     if (_operatingSystem == 'linux') {
-      return detectLinuxInstallKind(executablePath: _effectiveExecutablePath);
+      return detectLinuxInstallKind(
+        executablePath: _effectiveExecutablePath,
+        environment: _effectiveEnvironment,
+      );
     }
     return AppInstallKind.unsupported;
   }
@@ -544,7 +609,13 @@ class AppUpdateController extends ChangeNotifier {
       final effectiveCurrentVersion = resolved.version;
       final isNewer = resolved.updateAvailable;
       final asset = isNewer
-          ? selectReleaseAsset(latest.assets, installKind)
+          ? selectReleaseAsset(
+              latest.assets,
+              installKind,
+              macosArm64:
+                  _macosArm64Override ??
+                  Platform.version.toLowerCase().contains('arm64'),
+            )
           : null;
       final openInBrowser =
           isNewer && (!installKind.supportsInAppInstall || asset == null);
@@ -775,14 +846,45 @@ class AppUpdateController extends ChangeNotifier {
         ),
       );
 
-      await _transfer.download(
-        asset.downloadUrl,
-        downloadedFile,
-        expectedSize: asset.size,
-        onProgress: (received, total) =>
-            _emit(_state.copyWith(receivedBytes: received, totalBytes: total)),
-        generation: gen,
-      );
+      final isPortableZip =
+          check.installKind == AppInstallKind.windowsPortable &&
+          asset.name.toLowerCase().endsWith('.zip');
+      var usedDelta = false;
+      if (isPortableZip) {
+        final cacheFile = await _portableZipCacheFile();
+        if (await cacheFile.exists()) {
+          try {
+            final delta = await _transfer.downloadDeltaZip(
+              asset.downloadUrl,
+              baseZip: cacheFile,
+              target: downloadedFile,
+              generation: gen,
+              onProgress: (received, total) => _emit(
+                _state.copyWith(receivedBytes: received, totalBytes: total),
+              ),
+            );
+            if (delta != null) {
+              usedDelta = true;
+            }
+          } on AppUpdateCancelledException {
+            rethrow;
+          } catch (e, st) {
+            if (_isCancelled(gen)) throw const AppUpdateCancelledException();
+            reportCaughtError('APP_UPDATER_DELTA_FALLBACK', e, st, 'DEBUG');
+          }
+        }
+      }
+
+      if (!usedDelta) {
+        await _transfer.download(
+          asset.downloadUrl,
+          downloadedFile,
+          expectedSize: asset.size,
+          onProgress: (received, total) =>
+              _emit(_state.copyWith(receivedBytes: received, totalBytes: total)),
+          generation: gen,
+        );
+      }
       if (_isCancelled(gen)) throw const AppUpdateCancelledException();
 
       _emit(
@@ -855,13 +957,57 @@ class AppUpdateController extends ChangeNotifier {
         );
       }
 
-      final actualHash = await _fileSha256(downloadedFile.path);
+      var actualHash = await _fileSha256(downloadedFile.path);
       if (_isCancelled(gen)) throw const AppUpdateCancelledException();
+      if (actualHash.toLowerCase() != expectedHash.toLowerCase() && usedDelta) {
+        reportCaughtError(
+          'APP_UPDATER_DELTA_CHECKSUM',
+          'Delta-assembled ${asset.name} failed SHA-256 check; retrying full download.',
+          null,
+          'WARN',
+        );
+        try {
+          if (await downloadedFile.exists()) await downloadedFile.delete();
+        } catch (e, st) {
+          reportCaughtError('APP_UPDATER_DELTA_DELETE', e, st, 'DEBUG');
+        }
+        _emit(
+          _state.copyWith(
+            phase: AppUpdatePhase.downloading,
+            receivedBytes: 0,
+            totalBytes: asset.size,
+            stageMessage: 'Downloading Repultion v${release.version}…',
+            clearError: true,
+          ),
+        );
+        await _transfer.download(
+          asset.downloadUrl,
+          downloadedFile,
+          expectedSize: asset.size,
+          onProgress: (received, total) =>
+              _emit(_state.copyWith(receivedBytes: received, totalBytes: total)),
+          generation: gen,
+        );
+        if (_isCancelled(gen)) throw const AppUpdateCancelledException();
+        _emit(
+          _state.copyWith(
+            phase: AppUpdatePhase.verifying,
+            stageMessage: 'Verifying SHA-256 checksum…',
+            clearError: true,
+          ),
+        );
+        actualHash = await _fileSha256(downloadedFile.path);
+        if (_isCancelled(gen)) throw const AppUpdateCancelledException();
+      }
       if (actualHash.toLowerCase() != expectedHash.toLowerCase()) {
         throw AppUpdateIntegrityException(
           'Checksum mismatch for ${asset.name} '
           '(expected $expectedHash, got $actualHash).',
         );
+      }
+
+      if (isPortableZip) {
+        await _savePortableZipCache(downloadedFile);
       }
 
       _emit(
@@ -972,6 +1118,38 @@ class AppUpdateController extends ChangeNotifier {
       }
     } catch (e, st) {
       reportCaughtError('APP_UPDATER_SWEEP', e, st, 'DEBUG');
+    }
+  }
+
+  Future<File> _portableZipCacheFile() async => File(
+    p.join((await _dataDir()).path, 'portable-update', 'latest.zip'),
+  );
+
+  Future<void> _savePortableZipCache(File verifiedZip) async {
+    try {
+      final cacheFile = await _portableZipCacheFile();
+      await cacheFile.parent.create(recursive: true);
+      final tmp = File(
+        '${cacheFile.path}.tmp.${DateTime.now().microsecondsSinceEpoch}',
+      );
+      try {
+        await verifiedZip.copy(tmp.path);
+        try {
+          if (await cacheFile.exists()) await cacheFile.delete();
+          await tmp.rename(cacheFile.path);
+        } catch (e, st) {
+          reportCaughtError('APP_UPDATER_CACHE_RENAME', e, st, 'DEBUG');
+          await verifiedZip.copy(cacheFile.path);
+        }
+      } finally {
+        try {
+          if (await tmp.exists()) await tmp.delete();
+        } catch (e, st) {
+          reportCaughtError('APP_UPDATER_CACHE_CLEANUP', e, st, 'DEBUG');
+        }
+      }
+    } catch (e, st) {
+      reportCaughtError('APP_UPDATER_CACHE_SAVE', e, st, 'DEBUG');
     }
   }
 

@@ -105,7 +105,25 @@ class AppUpdateHandoff {
       throw StateError('Unsupported Windows update asset: ${asset.name}');
     }
 
+    if (_operatingSystem == 'macos') {
+      if (lowerName.endsWith('.dmg')) {
+        return _applyMacosDmg(
+          assetFile,
+          downloadDir: downloadDir,
+          targetVersion: targetVersion,
+        );
+      }
+      throw StateError('Unsupported macOS update asset: ${asset.name}');
+    }
+
     if (_operatingSystem == 'linux') {
+      if (lowerName.endsWith('.appimage')) {
+        return _applyLinuxAppImage(
+          assetFile,
+          downloadDir: downloadDir,
+          targetVersion: targetVersion,
+        );
+      }
       if (lowerName.endsWith('.tar.gz')) {
         return _applyLinuxPortableTarball(
           assetFile,
@@ -255,6 +273,185 @@ class AppUpdateHandoff {
     await _beforeRestart?.call();
     await _exitProcess();
     return true;
+  }
+
+  Future<bool> _applyMacosDmg(
+    File dmgFile, {
+    required Directory downloadDir,
+    required String targetVersion,
+  }) async {
+    final targetApp = currentMacosAppBundlePath(
+      executablePath: _effectiveExecutablePath,
+    );
+    if (targetApp == null ||
+        !await probeWritableDir(p.posix.dirname(targetApp)) ||
+        !await probeWritableDir(p.posix.join(targetApp, 'Contents'))) {
+      final opened = await _processRunner('/usr/bin/open', [dmgFile.path]);
+      if (opened.exitCode != 0) {
+        await _openReleasePage();
+      }
+      return false;
+    }
+
+    final parentDir = p.posix.dirname(targetApp);
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final stagedApp = p.posix.join(parentDir, '.repultion_ota_$stamp.app');
+    final mountDir = await (await _tempDir()).createTemp(
+      '${kRepultionOtaTempPrefix}mnt_',
+    );
+    var mounted = false;
+    File? scriptFile;
+
+    try {
+      final attach = await _processRunner('/usr/bin/hdiutil', [
+        'attach',
+        '-nobrowse',
+        '-readonly',
+        '-noverify',
+        '-noautoopen',
+        '-mountpoint',
+        mountDir.path,
+        dmgFile.path,
+      ]);
+      if (attach.exitCode != 0) {
+        final msg = '${attach.stderr}'.trim();
+        throw StateError(
+          msg.isEmpty
+              ? 'Failed to mount update disk image (exit ${attach.exitCode}).'
+              : msg,
+        );
+      }
+      mounted = true;
+
+      final sourceApp = findMacosAppBundleInMount(mountDir);
+      if (sourceApp == null) {
+        throw StateError(
+          'Update disk image does not contain a valid Repultion.app bundle.',
+        );
+      }
+
+      final copy = await _processRunner('/usr/bin/ditto', [
+        sourceApp,
+        stagedApp,
+      ]);
+      if (copy.exitCode != 0) {
+        final msg = '${copy.stderr}'.trim();
+        throw StateError(
+          msg.isEmpty
+              ? 'Failed to copy updated macOS app bundle (exit ${copy.exitCode}).'
+              : msg,
+        );
+      }
+
+      final signature = await _processRunner('/usr/bin/codesign', [
+        '--verify',
+        '--deep',
+        '--strict',
+        '--verbose=2',
+        stagedApp,
+      ]);
+      if (signature.exitCode != 0) {
+        final msg = '${signature.stderr}'.trim();
+        throw StateError(
+          msg.isEmpty
+              ? 'Updated app bundle failed code signature verification (exit ${signature.exitCode}).'
+              : msg,
+        );
+      }
+
+      await _processRunner('/usr/bin/xattr', [
+        '-dr',
+        'com.apple.quarantine',
+        stagedApp,
+      ]);
+    } catch (_) {
+      await deleteUpdateDirectory(Directory(stagedApp));
+      rethrow;
+    } finally {
+      if (mounted) {
+        final detach = await _processRunner('/usr/bin/hdiutil', [
+          'detach',
+          mountDir.path,
+          '-quiet',
+        ]);
+        if (detach.exitCode != 0) {
+          await _processRunner('/usr/bin/hdiutil', [
+            'detach',
+            mountDir.path,
+            '-force',
+            '-quiet',
+          ]);
+        }
+      }
+      await deleteUpdateDirectory(mountDir);
+    }
+
+    try {
+      final resultFilePath = await _resultFilePath();
+      scriptFile = await _writePosixUpdaterScript(buildMacosDmgUpdaterScript());
+      await _ensureNoStaleMarker(scriptFile.parent);
+      final proc = await _processStarter('/bin/sh', [
+        scriptFile.path,
+        '$pid',
+        stagedApp,
+        targetApp,
+        dmgFile.path,
+        downloadDir.path,
+        resultFilePath,
+        targetVersion,
+      ], mode: ProcessStartMode.detached);
+      await _waitForHelperStarted(
+        scriptFile.parent,
+        proc,
+        isWindows: false,
+        trackExitCode: false,
+      );
+      await _beforeRestart?.call();
+      await _exitProcess();
+      return true;
+    } catch (_) {
+      await deleteUpdateDirectory(Directory(stagedApp));
+      await deleteUpdateDirectory(scriptFile?.parent);
+      rethrow;
+    }
+  }
+
+  Future<bool> _applyLinuxAppImage(
+    File appImageFile, {
+    required Directory downloadDir,
+    required String targetVersion,
+  }) async {
+    final targetAppImage = _effectiveEnvironment['APPIMAGE']?.trim() ?? '';
+    if (targetAppImage.isEmpty) {
+      throw StateError('APPIMAGE environment variable is not set.');
+    }
+    File? scriptFile;
+    try {
+      final resultFilePath = await _resultFilePath();
+      scriptFile = await _writePosixUpdaterScript(
+        buildLinuxAppImageUpdaterScript(),
+      );
+      await _ensureNoStaleMarker(scriptFile.parent);
+      final proc = await _startPosixUpdaterScript(scriptFile, [
+        appImageFile.path,
+        targetAppImage,
+        downloadDir.path,
+        resultFilePath,
+        targetVersion,
+      ]);
+      await _waitForHelperStarted(
+        scriptFile.parent,
+        proc,
+        isWindows: false,
+        trackExitCode: false,
+      );
+      await _beforeRestart?.call();
+      await _exitProcess();
+      return true;
+    } catch (_) {
+      await deleteUpdateDirectory(scriptFile?.parent);
+      rethrow;
+    }
   }
 
   Future<bool> _applyLinuxPortableTarball(

@@ -561,8 +561,7 @@ class AgyController extends ControllerNotifications
     }
   }
 
-  bool get isKnowledgeLayout =>
-      _session.settings.interfaceLayout == 'knowledge';
+  bool get isKnowledgeLayout => false;
 
   bool get cloudAvailable => true;
 
@@ -1176,6 +1175,13 @@ class AgyController extends ControllerNotifications
     scheduleNextPoll: _scheduleNextPoll,
     callQuotaForAccount: quotaForAccount,
     resolveCacheFile: _resolveQuotaCacheFile,
+    readSharedQuotaSubscription: isSharedQuotaSubscriptionForId,
+    readHasActiveLocalRun: (profileId) =>
+        (profileId == activeAccount.id &&
+            (activeIsRunning ||
+                splitIsRunning ||
+                conversationState.conversations.any((c) => c.isRunning))) ||
+        harness.isProfileRunning(profileId),
   );
 
   @override

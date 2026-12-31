@@ -1,12 +1,16 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart';
 import '../../l10n/strings.dart';
 import '../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
+import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
 import '../../core/services/notifications.dart' show formatHomeGreeting;
 import '../theme.dart' show agyFieldDecoration;
@@ -71,34 +75,66 @@ class ChatPage extends StatefulWidget {
   State<ChatPage> createState() => _ChatPageHostState();
 }
 
+typedef _ChatChromeState = ({
+  bool sidebarCollapsed,
+  bool inspectorOpen,
+  InspectorTab inspectorTab,
+  bool overviewOpen,
+});
+
 class _ChatPageHostState extends State<ChatPage> {
-  // The shell still listens to the shared conversation slice.
+  // The shell still listens to the shared conversation slice. Keeping
+  // `_content` stable and routing shell chrome flags through `_chromeState`
+  // ensures toggling Sidebar, Review, Inspector, or Overview only rebuilds the
+  // 44px top bar instead of re-building and re-laying out the full timeline.
+  late final ValueNotifier<_ChatChromeState> _chromeState = ValueNotifier(
+    _snapshot(),
+  );
   _ChatPageContent? _content;
+
+  _ChatChromeState _snapshot() => (
+    sidebarCollapsed: widget.sidebarCollapsed,
+    inspectorOpen: widget.inspectorOpen,
+    inspectorTab: widget.inspectorTab,
+    overviewOpen: widget.overviewOpen,
+  );
 
   @override
   void didUpdateWidget(covariant ChatPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.controller != widget.controller ||
-        oldWidget.sidebarCollapsed != widget.sidebarCollapsed ||
-        oldWidget.inspectorOpen != widget.inspectorOpen ||
-        oldWidget.inspectorTab != widget.inspectorTab ||
-        oldWidget.overviewOpen != widget.overviewOpen) {
+    if (oldWidget.controller != widget.controller) {
       _content = null;
     }
+    final next = _snapshot();
+    if (_chromeState.value != next) {
+      _chromeState.value = next;
+    }
+  }
+
+  @override
+  void dispose() {
+    _chromeState.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) => _content ??= _ChatPageContent(
     controller: widget.controller,
     currentPage: () => widget,
+    chromeState: _chromeState,
   );
 }
 
 class _ChatPageContent extends StatefulWidget {
-  const _ChatPageContent({required this.controller, required this.currentPage});
+  const _ChatPageContent({
+    required this.controller,
+    required this.currentPage,
+    required this.chromeState,
+  });
 
   final AgyController controller;
   final ChatPage Function() currentPage;
+  final ValueListenable<_ChatChromeState> chromeState;
 
   @override
   State<_ChatPageContent> createState() => _ChatPageState();
@@ -125,7 +161,7 @@ class _ChatPageState extends State<_ChatPageContent> {
   final Set<int> _expandedTurnChangeSteps = {};
   int _layoutBuildToken = 0;
   double _currentMaxWidth = 0;
-  (int, double, bool, double)? _cachedLayoutKey;
+  (int, double, bool, double, double, double)? _cachedLayoutKey;
   Widget? _cachedLayoutChild;
   @override
   void initState() {
@@ -328,11 +364,14 @@ class _ChatPageState extends State<_ChatPageContent> {
           final widthBucket = fitsFullContent
               ? -1.0
               : (constraints.maxWidth / 8).floorToDouble();
+          final windowSize = MediaQuery.sizeOf(context);
           final layoutKey = (
             layoutBuildToken,
             widthBucket,
             horizontalInset == ExpressiveSpacing.medium,
             constraints.maxHeight,
+            windowSize.width,
+            windowSize.height,
           );
           if (_cachedLayoutKey == layoutKey && _cachedLayoutChild != null) {
             return _cachedLayoutChild!;
@@ -341,17 +380,28 @@ class _ChatPageState extends State<_ChatPageContent> {
           final child = Stack(
             fit: StackFit.expand,
             children: [
+              // Anchor the ambient GLSL backdrop to windowSize inside a
+              // ClipRect + OverflowBox so sliding Sidebar or Inspector never
+              // resizes its RepaintBoundary FBO or re-executes the fragment
+              // shader across millions of pixels every animation frame.
               Positioned.fill(
-                child: IgnorePointer(
-                  child: ListenableBuilder(
-                    listenable: ctrl.mainConversationChanges,
-                    builder: (context, _) => CustomPaint(
-                      key: const ValueKey('chat_ambient_backdrop'),
-                      painter: _ChatAmbientBackdropPainter(
-                        brightness: scheme.brightness,
-                        primary: scheme.primary,
-                        tertiary: scheme.tertiary,
-                        isEmptyDraft: _isEmptyDraft(ctrl),
+                child: ClipRect(
+                  child: OverflowBox(
+                    alignment: Alignment.topLeft,
+                    minWidth: windowSize.width,
+                    maxWidth: windowSize.width,
+                    minHeight: windowSize.height,
+                    maxHeight: windowSize.height,
+                    child: IgnorePointer(
+                      child: ListenableBuilder(
+                        listenable: ctrl.mainConversationChanges,
+                        builder: (context, _) => _ChatAmbientBackdrop(
+                          brightness: scheme.brightness,
+                          surface: scheme.surface,
+                          primary: scheme.primary,
+                          tertiary: scheme.tertiary,
+                          isEmptyDraft: _isEmptyDraft(ctrl),
+                        ),
                       ),
                     ),
                   ),
@@ -406,7 +456,7 @@ class _ChatPageState extends State<_ChatPageContent> {
         final contentWidth = ctrl.settings.conversationMaxWidth;
         final hasInlineRunningTaskLink =
             !ctrl.activeGenerating &&
-            ctrl.activeBackgroundTaskCount > 0 &&
+            (ctrl.activeBackgroundTaskCount > 0 || ctrl.activeGoalCount > 0) &&
             ctrl.activeVisibleSteps.any(
               (s) => s.kind == ChatStepKind.plannerResponse,
             );
@@ -418,16 +468,18 @@ class _ChatPageState extends State<_ChatPageContent> {
                 maxWidth: isEmptyDraft ? 780 : contentWidth,
                 maxHeight: constraints.maxHeight * 0.72,
               ),
-              child: ChatComposer(
-                key: _composer,
-                controller: ctrl,
-                onSend: _sendMessage,
-                onSendImmediately: (text, staged) =>
-                    _sendMessage(text, staged, forceImmediate: true),
-                onOpenPlugins: () => _page.onOpenPlugins?.call(),
-                onOpenBackgroundTask: _page.onOpenBackgroundTask,
-                hasInlineRunningTaskLink: hasInlineRunningTaskLink,
-                isEmptyDraft: isEmptyDraft,
+              child: RepaintBoundary(
+                child: ChatComposer(
+                  key: _composer,
+                  controller: ctrl,
+                  onSend: _sendMessage,
+                  onSendImmediately: (text, staged) =>
+                      _sendMessage(text, staged, forceImmediate: true),
+                  onOpenPlugins: () => _page.onOpenPlugins?.call(),
+                  onOpenBackgroundTask: _page.onOpenBackgroundTask,
+                  hasInlineRunningTaskLink: hasInlineRunningTaskLink,
+                  isEmptyDraft: isEmptyDraft,
+                ),
               ),
             ),
           ),
@@ -581,8 +633,25 @@ class _ChatPageState extends State<_ChatPageContent> {
     AgyController ctrl, {
     required bool isEmptyDraft,
   }) {
+    return ValueListenableBuilder<_ChatChromeState>(
+      valueListenable: widget.chromeState,
+      builder: (context, chrome, _) => _buildTopBarContent(
+        context,
+        ctrl,
+        chrome,
+        isEmptyDraft: isEmptyDraft,
+      ),
+    );
+  }
+
+  Widget _buildTopBarContent(
+    BuildContext context,
+    AgyController ctrl,
+    _ChatChromeState chrome, {
+    required bool isEmptyDraft,
+  }) {
     if (isEmptyDraft) {
-      if (!_page.sidebarCollapsed) {
+      if (!chrome.sidebarCollapsed) {
         return const SizedBox(height: 8);
       }
       return Padding(
@@ -643,7 +712,7 @@ class _ChatPageState extends State<_ChatPageContent> {
               constraints.maxWidth >= 450 + 380 * labelScale;
           return Row(
             children: [
-              if (_page.sidebarCollapsed)
+              if (chrome.sidebarCollapsed)
                 IconButton(
                   tooltip: context.tr('Expand sidebar (Ctrl+B)'),
                   onPressed: () => _page.onToggleSidebar(),
@@ -690,7 +759,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                   showTools: showTools,
                   hasConversation: cascadeId != null,
                   tools: tools,
-                  activeTab: _page.inspectorOpen ? _page.inspectorTab : null,
+                  activeTab: chrome.inspectorOpen ? chrome.inspectorTab : null,
                   onSelected: (action) async {
                     if (action is InspectorTab) {
                       _page.onOpenInspectorTab(action);
@@ -737,9 +806,9 @@ class _ChatPageState extends State<_ChatPageContent> {
                     icon: Symbols.dashboard_rounded,
                     tooltip: context.tr('Overview'),
                     active:
-                        _page.overviewOpen ||
-                        (_page.inspectorOpen &&
-                            _page.inspectorTab == InspectorTab.overview),
+                        chrome.overviewOpen ||
+                        (chrome.inspectorOpen &&
+                            chrome.inspectorTab == InspectorTab.overview),
                     onTap: () => _page.onOpenInspectorTab(InspectorTab.overview),
                   ),
                 ),
@@ -749,12 +818,12 @@ class _ChatPageState extends State<_ChatPageContent> {
                   icon: Symbols.vertical_split_rounded,
                   tooltip: context.tr('Toggle inspector'),
                   active:
-                      _page.inspectorOpen &&
-                      _page.inspectorTab != InspectorTab.overview,
+                      chrome.inspectorOpen &&
+                      chrome.inspectorTab != InspectorTab.overview,
                   onTap: () => _page.onOpenInspectorTab(
-                    _page.inspectorTab == InspectorTab.overview
+                    chrome.inspectorTab == InspectorTab.overview
                         ? InspectorTab.files
-                        : _page.inspectorTab,
+                        : chrome.inspectorTab,
                   ),
                 ),
               ],
@@ -936,9 +1005,10 @@ class _ChatPageState extends State<_ChatPageContent> {
       }
     }
     final bgRunningCount = ctrl.activeBackgroundTaskCount;
+    final activeGoalCount = ctrl.activeGoalCount;
     final showInlineRunningTaskLink =
         !ctrl.activeGenerating &&
-        bgRunningCount > 0 &&
+        (bgRunningCount > 0 || activeGoalCount > 0) &&
         latestFinalResponseEntryIndex != null;
     return Stack(
       children: [
@@ -1014,6 +1084,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                                   showInlineRunningTaskLink &&
                                   entryIndex == latestFinalResponseEntryIndex,
                               runningTaskCount: bgRunningCount,
+                              activeGoalCount: activeGoalCount,
                             ),
                             onOpenFile: openFile,
                             onOpenCustomization: _page.onOpenCustomization,
@@ -1289,20 +1360,24 @@ class _ChatPageState extends State<_ChatPageContent> {
     required TurnChanges? turnChanges,
     required bool showRunningTasks,
     required int runningTaskCount,
+    int activeGoalCount = 0,
   }) {
     final hasFiles = turnChanges != null && turnChanges.files > 0;
-    if (!hasFiles && !showRunningTasks) return null;
+    final hasLiveStatus =
+        showRunningTasks && (runningTaskCount > 0 || activeGoalCount > 0);
+    if (!hasFiles && !hasLiveStatus) return null;
     final filesCard = hasFiles
         ? _buildTurnFilesChangedCard(
             stepIndex: stepIndex,
             turnChanges: turnChanges,
           )
         : null;
-    final runningLink = showRunningTasks
+    final runningLink = hasLiveStatus
         ? _buildInlineRunningTaskLink(
             context,
             ctrl,
             runningTaskCount: runningTaskCount,
+            activeGoalCount: activeGoalCount,
           )
         : null;
     if (filesCard != null && runningLink != null) {
@@ -1319,18 +1394,179 @@ class _ChatPageState extends State<_ChatPageContent> {
     return filesCard ?? runningLink;
   }
 
+  String _formatRunningTasksLabel(BuildContext context, int count) => context.tr(
+    count == 1 ? '{0} task running' : '{0} tasks running',
+    [count],
+  );
+
+  String _formatActiveGoalsLabel(BuildContext context, int count) => context.tr(
+    count == 1 ? '{0} active goal' : '{0} active goals',
+    [count],
+  );
+
   Widget _buildInlineRunningTaskLink(
     BuildContext context,
     AgyController ctrl, {
     required int runningTaskCount,
+    int activeGoalCount = 0,
   }) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final label = context.tr(
-      runningTaskCount == 1 ? '{0} task running' : '{0} tasks running',
-      [runningTaskCount],
-    );
-    final firstTask = ctrl.activeRunningBackgroundTasks.firstOrNull;
+    final hasTasks = runningTaskCount > 0;
+    final hasGoals = activeGoalCount > 0;
+    final firstTask = hasTasks
+        ? ctrl.activeRunningBackgroundTasks.firstOrNull
+        : null;
+
+    void openTasks() {
+      final taskId = firstTask?.id;
+      final openTask = _page.onOpenBackgroundTask;
+      if (openTask != null) {
+        openTask(taskId);
+      } else {
+        _page.onOpenInspectorTab(InspectorTab.backgroundTasks);
+      }
+    }
+
+    void openGoals() => _page.onOpenInspectorTab(InspectorTab.overview);
+
+    // Combined Antigravity 2.0 status line: `1 task running, 1 active goal`.
+    if (hasTasks && hasGoals) {
+      final taskLabel = _formatRunningTasksLabel(context, runningTaskCount);
+      final goalLabel = _formatActiveGoalsLabel(context, activeGoalCount);
+      return Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: Material(
+          color: scheme.secondaryContainer.withValues(alpha: 0.45),
+          shape: StadiumBorder(
+            side: BorderSide(color: scheme.primary.withValues(alpha: 0.25)),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AgyFourDotSpinner(
+                  key: const ValueKey('inline_running_tasks_spinner'),
+                  size: 14,
+                  color: scheme.primary,
+                ),
+                const SizedBox(width: 7),
+                InkWell(
+                  key: const ValueKey('inline_running_tasks_link'),
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: openTasks,
+                  child: Text(
+                    taskLabel,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: scheme.onSecondaryContainer,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                Text(
+                  ', ',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                InkWell(
+                  key: const ValueKey('inline_active_goals_link'),
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: openGoals,
+                  child: Text(
+                    goalLabel,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (hasGoals) {
+      final goalLabel = _formatActiveGoalsLabel(context, activeGoalCount);
+      final firstGoalTitle = ctrl.activeGoals
+          .where((g) => g.isActive)
+          .firstOrNull
+          ?.title
+          .trim() ??
+          '';
+      final showGoalPreview =
+          firstGoalTitle.isNotEmpty &&
+          firstGoalTitle.toLowerCase() != 'goal' &&
+          firstGoalTitle != goalLabel;
+      return Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: Material(
+          color: scheme.secondaryContainer.withValues(alpha: 0.45),
+          shape: StadiumBorder(
+            side: BorderSide(color: scheme.primary.withValues(alpha: 0.25)),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            key: const ValueKey('inline_active_goals_link'),
+            onTap: openGoals,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Symbols.flag_rounded,
+                    size: 14,
+                    color: scheme.primary,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    goalLabel,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: scheme.onSecondaryContainer,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  if (showGoalPreview) ...[
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      child: Text(
+                        '·',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    Flexible(
+                      child: Text(
+                        firstGoalTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(width: 4),
+                  Icon(
+                    Symbols.chevron_right_rounded,
+                    size: 15,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final label = _formatRunningTasksLabel(context, runningTaskCount);
     final taskPreview = firstTask?.displayTitle.trim() ?? '';
     final showPreview = taskPreview.isNotEmpty && taskPreview != label;
 
@@ -1344,15 +1580,7 @@ class _ChatPageState extends State<_ChatPageContent> {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           key: const ValueKey('inline_running_tasks_link'),
-          onTap: () {
-            final taskId = firstTask?.id;
-            final openTask = _page.onOpenBackgroundTask;
-            if (openTask != null) {
-              openTask(taskId);
-            } else {
-              _page.onOpenInspectorTab(InspectorTab.backgroundTasks);
-            }
-          },
+          onTap: openTasks,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
             child: Row(
@@ -1434,85 +1662,322 @@ class _ChatPageState extends State<_ChatPageContent> {
   }
 }
 
-/// Soft semantic Material 3 tonal gradient backdrop for the main conversation
-/// canvas. Keeps text contrast intact while giving the empty welcome screen
-/// and active conversation area gentle atmospheric depth.
-class _ChatAmbientBackdropPainter extends CustomPainter {
-  const _ChatAmbientBackdropPainter({
+/// Lazily loads and caches the float32 TPDF-dithered GLSL fragment shader for
+/// the ambient chat backdrop so 8-bit desktop displays show zero color banding.
+class _AmbientBackdropShaderCache {
+  static const String assetPath = 'shaders/ambient_backdrop.frag';
+
+  static ui.FragmentProgram? _program;
+  static Future<ui.FragmentProgram?>? _pending;
+
+  static ui.FragmentProgram? get current => _program;
+
+  static Future<ui.FragmentProgram?> ensureLoaded() async {
+    if (_program != null) return _program;
+    if (Platform.environment.containsKey('FLUTTER_TEST')) return null;
+    final inFlight = _pending;
+    if (inFlight != null) return inFlight;
+
+    final future = () async {
+      try {
+        final loaded = await ui.FragmentProgram.fromAsset(assetPath);
+        _program = loaded;
+        return loaded;
+      } catch (e, st) {
+        reportCaughtError('AMBIENT_SHADER', e, st, 'DEBUG');
+        return null;
+      }
+    }();
+    _pending = future;
+    return future;
+  }
+}
+
+class _ChatAmbientBackdrop extends StatefulWidget {
+  const _ChatAmbientBackdrop({
     required this.brightness,
+    required this.surface,
     required this.primary,
     required this.tertiary,
     required this.isEmptyDraft,
   });
 
   final Brightness brightness;
+  final Color surface;
   final Color primary;
   final Color tertiary;
   final bool isEmptyDraft;
 
   @override
+  State<_ChatAmbientBackdrop> createState() => _ChatAmbientBackdropState();
+}
+
+class _ChatAmbientBackdropState extends State<_ChatAmbientBackdrop> {
+  ui.FragmentProgram? _program;
+  ui.FragmentShader? _shader;
+  ui.Image? _bakedImage;
+  Object? _bakedKey;
+  Object? _bakingKey;
+  int _bakeGeneration = 0;
+
+  void _initShader(ui.FragmentProgram? program) {
+    if (identical(_program, program)) return;
+    _shader?.dispose();
+    _program = program;
+    _shader = program?.fragmentShader();
+  }
+
+  void _scheduleBake(Size logicalSize, double dpr) {
+    final shader = _shader;
+    if (shader == null || logicalSize.isEmpty) return;
+    final pw = (logicalSize.width * dpr).round().clamp(1, 4096);
+    final ph = (logicalSize.height * dpr).round().clamp(1, 4096);
+    final key = (
+      pw,
+      ph,
+      widget.brightness,
+      widget.surface,
+      widget.primary,
+      widget.tertiary,
+      widget.isEmptyDraft,
+    );
+    if (_bakedKey == key || _bakingKey == key) return;
+    _bakingKey = key;
+    final gen = ++_bakeGeneration;
+
+    final isDark = widget.brightness == Brightness.dark;
+    final topMix = isDark
+        ? (widget.isEmptyDraft ? 0.055 : 0.03)
+        : (widget.isEmptyDraft ? 0.045 : 0.025);
+    final bottomMix = isDark
+        ? (widget.isEmptyDraft ? 0.035 : 0.02)
+        : (widget.isEmptyDraft ? 0.03 : 0.018);
+    final glowAlpha = widget.isEmptyDraft ? (isDark ? 0.055 : 0.045) : 0.0;
+
+    final w = pw.toDouble();
+    final h = ph.toDouble();
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder, Rect.fromLTWH(0, 0, w, h));
+    _ChatAmbientBackdropPainter.writeShaderUniforms(
+      shader,
+      width: w,
+      height: h,
+      surface: widget.surface,
+      primary: widget.primary,
+      tertiary: widget.tertiary,
+      topMix: topMix,
+      bottomMix: bottomMix,
+      glowAlpha: glowAlpha,
+    );
+    canvas.drawRect(Rect.fromLTWH(0, 0, w, h), Paint()..shader = shader);
+    final picture = recorder.endRecording();
+    unawaited(
+      picture
+          .toImage(pw, ph)
+          .then(
+            (img) {
+              picture.dispose();
+              if (!mounted || gen != _bakeGeneration) {
+                img.dispose();
+                return;
+              }
+              final prev = _bakedImage;
+              setState(() {
+                _bakedImage = img;
+                _bakedKey = key;
+                _bakingKey = null;
+              });
+              if (prev != null) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  prev.dispose();
+                });
+              }
+            },
+            onError: (_) {
+              picture.dispose();
+              if (gen == _bakeGeneration) _bakingKey = null;
+            },
+          ),
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _initShader(_AmbientBackdropShaderCache.current);
+    if (_program == null) {
+      unawaited(
+        _AmbientBackdropShaderCache.ensureLoaded().then((loaded) {
+          if (mounted && loaded != null && !identical(_program, loaded)) {
+            setState(() => _initShader(loaded));
+          }
+        }),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _bakeGeneration++;
+    final img = _bakedImage;
+    _bakedImage = null;
+    if (img != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => img.dispose());
+    }
+    _shader?.dispose();
+    _shader = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final size = constraints.biggest;
+        if (_shader != null && size.isFinite && !size.isEmpty) {
+          _scheduleBake(size, dpr);
+        }
+        return CustomPaint(
+          key: const ValueKey('chat_ambient_backdrop'),
+          painter: _ChatAmbientBackdropPainter(
+            brightness: widget.brightness,
+            surface: widget.surface,
+            primary: widget.primary,
+            tertiary: widget.tertiary,
+            isEmptyDraft: widget.isEmptyDraft,
+            shader: _shader,
+            bakedImage: _bakedImage,
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Soft semantic Material 3 tonal gradient backdrop for the main conversation
+/// canvas rendered in float32 with pre-quantization TPDF dithering (GLSL
+/// `shaders/ambient_backdrop.frag`) to prevent 8-bit color banding on desktop.
+/// The shader output is baked once into a cached GPU `ui.Image` per size/theme
+/// so scrolling Review or animating side panels blits a single texture instead
+/// of re-running a full-screen fragment shader at 180Hz.
+class _ChatAmbientBackdropPainter extends CustomPainter {
+  const _ChatAmbientBackdropPainter({
+    required this.brightness,
+    required this.surface,
+    required this.primary,
+    required this.tertiary,
+    required this.isEmptyDraft,
+    this.shader,
+    this.bakedImage,
+  });
+
+  final Brightness brightness;
+  final Color surface;
+  final Color primary;
+  final Color tertiary;
+  final bool isEmptyDraft;
+  final ui.FragmentShader? shader;
+  final ui.Image? bakedImage;
+
+  static void writeShaderUniforms(
+    ui.FragmentShader s, {
+    required double width,
+    required double height,
+    required Color surface,
+    required Color primary,
+    required Color tertiary,
+    required double topMix,
+    required double bottomMix,
+    required double glowAlpha,
+  }) {
+    var i = 0;
+    s.setFloat(i++, width);
+    s.setFloat(i++, height);
+    s.setFloat(i++, surface.r);
+    s.setFloat(i++, surface.g);
+    s.setFloat(i++, surface.b);
+    s.setFloat(i++, 1.0);
+    s.setFloat(i++, primary.r);
+    s.setFloat(i++, primary.g);
+    s.setFloat(i++, primary.b);
+    s.setFloat(i++, 1.0);
+    s.setFloat(i++, tertiary.r);
+    s.setFloat(i++, tertiary.g);
+    s.setFloat(i++, tertiary.b);
+    s.setFloat(i++, 1.0);
+    s.setFloat(i++, topMix);
+    s.setFloat(i++, bottomMix);
+    s.setFloat(i++, glowAlpha);
+  }
+
+  @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
     final rect = Offset.zero & size;
-    final isDark = brightness == Brightness.dark;
+    final img = bakedImage;
+    if (img != null) {
+      final src = Rect.fromLTWH(
+        0,
+        0,
+        img.width.toDouble(),
+        img.height.toDouble(),
+      );
+      canvas.drawImageRect(
+        img,
+        src,
+        rect,
+        Paint()..filterQuality = FilterQuality.low,
+      );
+      return;
+    }
 
-    // 1. Subtle top-to-bottom ambient tonal wash.
-    final topAlpha = isDark
-        ? (isEmptyDraft ? 0.10 : 0.06)
-        : (isEmptyDraft ? 0.07 : 0.04);
-    final bottomAlpha = isDark
-        ? (isEmptyDraft ? 0.07 : 0.04)
-        : (isEmptyDraft ? 0.05 : 0.03);
+    final isDark = brightness == Brightness.dark;
+    final topMix = isDark
+        ? (isEmptyDraft ? 0.055 : 0.03)
+        : (isEmptyDraft ? 0.045 : 0.025);
+    final bottomMix = isDark
+        ? (isEmptyDraft ? 0.035 : 0.02)
+        : (isEmptyDraft ? 0.03 : 0.018);
+    final glowAlpha = isEmptyDraft ? (isDark ? 0.055 : 0.045) : 0.0;
+
+    final s = shader;
+    if (s != null) {
+      writeShaderUniforms(
+        s,
+        width: size.width,
+        height: size.height,
+        surface: surface,
+        primary: primary,
+        tertiary: tertiary,
+        topMix: topMix,
+        bottomMix: bottomMix,
+        glowAlpha: glowAlpha,
+      );
+      canvas.drawRect(rect, Paint()..shader = s);
+      return;
+    }
+
+    // Fallback while shader loads (or inside FLUTTER_TEST).
+    final topColor = Color.lerp(surface, primary, topMix)!;
+    final bottomColor = Color.lerp(surface, tertiary, bottomMix)!;
     final linearPaint = Paint()
       ..shader = LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
-        colors: [
-          primary.withValues(alpha: topAlpha),
-          primary.withValues(alpha: 0.0),
-          tertiary.withValues(alpha: bottomAlpha),
-        ],
-        stops: const [0.0, 0.52, 1.0],
+        colors: [topColor, surface, bottomColor],
+        stops: const [0.0, 0.54, 1.0],
       ).createShader(rect);
     canvas.drawRect(rect, linearPaint);
-
-    if (!isEmptyDraft) return;
-
-    // 2. Soft upper radial tint anchored near the hero.
-    final primaryGlowAlpha = isDark ? 0.12 : 0.08;
-    final primaryGlowPaint = Paint()
-      ..shader = RadialGradient(
-        center: const Alignment(-0.22, -0.78),
-        radius: 1.05,
-        colors: [
-          primary.withValues(alpha: primaryGlowAlpha),
-          primary.withValues(alpha: primaryGlowAlpha * 0.35),
-          primary.withValues(alpha: 0.0),
-        ],
-        stops: const [0.0, 0.45, 1.0],
-      ).createShader(rect);
-    canvas.drawRect(rect, primaryGlowPaint);
-
-    // 3. Secondary warm/tertiary radial tint near the lower-right composer edge.
-    final tertiaryGlowAlpha = isDark ? 0.09 : 0.06;
-    final tertiaryGlowPaint = Paint()
-      ..shader = RadialGradient(
-        center: const Alignment(0.72, 0.88),
-        radius: 0.95,
-        colors: [
-          tertiary.withValues(alpha: tertiaryGlowAlpha),
-          tertiary.withValues(alpha: tertiaryGlowAlpha * 0.3),
-          tertiary.withValues(alpha: 0.0),
-        ],
-        stops: const [0.0, 0.45, 1.0],
-      ).createShader(rect);
-    canvas.drawRect(rect, tertiaryGlowPaint);
   }
 
   @override
   bool shouldRepaint(covariant _ChatAmbientBackdropPainter oldDelegate) =>
+      !identical(oldDelegate.bakedImage, bakedImage) ||
       oldDelegate.brightness != brightness ||
+      oldDelegate.surface != surface ||
       oldDelegate.primary != primary ||
       oldDelegate.tertiary != tertiary ||
-      oldDelegate.isEmptyDraft != isEmptyDraft;
+      oldDelegate.isEmptyDraft != isEmptyDraft ||
+      !identical(oldDelegate.shader, shader);
 }

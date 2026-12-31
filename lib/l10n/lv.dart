@@ -1872,5 +1872,52 @@ const latvian = <String, String>{
       'Repultion darbvirsmas klients Antigravity.',
   'This project wouldn\'t be possible without these people':
       'Šis projekts nebūtu iespējams bez šiem cilvēkiem',
+  'Special thanks': 'Īpaša pateicība',
   'Organization': 'Organizācija',
+
+  // Active goals & account verification
+  '{0} active goal': '{0} aktīvs mērķis',
+  '{0} active goals': '{0} aktīvi mērķi',
+  'Verification required': 'Nepieciešama verifikācija',
+  'Complete verification': 'Pabeigt verifikāciju',
+  'Please verify your account to continue using Antigravity.':
+      'Lūdzu, verificējiet savu kontu, lai turpinātu lietot Antigravity.',
+  'Learn more': 'Uzzināt vairāk',
+
+  // Updater UI & prompt intervals
+  'App version': 'Lietotnes versija',
+  'New version available': 'Pieejama jauna versija',
+  'Check failed': 'Pārbaude neizdevās',
+  'You are using the latest version': 'Jūs izmantojat jaunāko versiju',
+  'Update prompts': 'Atjauninājumu atgādinājumi',
+  'How often to prompt automatically when a new Repultion release is available.':
+      'Cik bieži automātiski piedāvāt jaunu Repultion laidienu.',
+  'Daily': 'Katru dienu',
+  'Every 3 days': 'Ik pēc 3 dienām',
+  'Weekly': 'Reizi nedēļā',
+  'macOS App': 'macOS lietotne',
+  'Linux AppImage': 'Linux AppImage',
+
+  // SSH key picker
+  'Select SSH private key': 'Izvēlieties SSH privāto atslēgu',
+  'SSH key (optional)': 'SSH atslēga (neobligāti)',
+  'Choose key…': 'Izvēlēties atslēgu…',
+  'Clear SSH key': 'Notīrīt SSH atslēgu',
+  'Save host': 'Saglabāt resursdatoru',
+  'Could not save SSH host.': 'Neizdevās saglabāt SSH resursdatoru.',
+  'Invalid SSH key path.': 'Nederīgs SSH atslēgas ceļš.',
+  'Invalid SSH host or key path.': 'Nederīgs SSH resursdators vai atslēgas ceļš.',
+  'Key: {0}': 'Atslēga: {0}',
+
+  // Family / shared quota tracking
+  'Tracking accuracy': 'Uzskaites precizitāte',
+  'Filter out quota spent on other devices or by family group members.':
+      'Filtrēt kvotas patēriņu citās ierīcēs vai ģimenes grupas dalībniekiem.',
+  'Shared / family subscription': 'Koplietots / ģimenes abonements',
+  'Count limit burn only during local activity and skip initial cold-start seeding.':
+      'Skaitīt limita patēriņu tikai lokālās aktivitātes laikā un izlaist sākotnējo atlikumu palaišanā.',
+  'External': 'Ārējais',
+  'Active conversation tokens': 'Aktīvās sarunas tokeni',
+  'Exact local token count (unaffected by shared quota).':
+      'Precīzs lokālais tokenu skaits (neietekmē koplietotā kvota).',
 };

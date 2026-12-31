@@ -2,6 +2,12 @@ import 'version.dart' show compareSemver;
 
 import 'releases.dart';
 
+/// Allowed values for automatic update prompt interval in days (`0` = never).
+const List<int> kAppUpdatePromptIntervals = [1, 3, 7, 0];
+
+/// Default automatic update prompt interval in days.
+const int kDefaultAppUpdatePromptIntervalDays = 1;
+
 /// Lifecycle phase of the in-app OTA update state machine.
 enum AppUpdatePhase {
   idle,
@@ -27,6 +33,8 @@ class AppUpdateState {
     this.skippedVersion,
     this.lastCheckedAt,
     this.bannerDismissed = false,
+    this.promptIntervalDays = kDefaultAppUpdatePromptIntervalDays,
+    this.lastAutoPromptedAt,
   });
 
   final AppUpdatePhase phase;
@@ -39,6 +47,8 @@ class AppUpdateState {
   final String? skippedVersion;
   final DateTime? lastCheckedAt;
   final bool bannerDismissed;
+  final int promptIntervalDays;
+  final DateTime? lastAutoPromptedAt;
 
   bool get isChecking => phase == AppUpdatePhase.checking;
   bool get isDownloading => phase == AppUpdatePhase.downloading;
@@ -77,6 +87,9 @@ class AppUpdateState {
     bool clearSkippedVersion = false,
     DateTime? lastCheckedAt,
     bool? bannerDismissed,
+    int? promptIntervalDays,
+    DateTime? lastAutoPromptedAt,
+    bool clearLastAutoPromptedAt = false,
   }) => AppUpdateState(
     phase: phase ?? this.phase,
     currentVersion: currentVersion ?? this.currentVersion,
@@ -90,5 +103,9 @@ class AppUpdateState {
         : (skippedVersion ?? this.skippedVersion),
     lastCheckedAt: lastCheckedAt ?? this.lastCheckedAt,
     bannerDismissed: bannerDismissed ?? this.bannerDismissed,
+    promptIntervalDays: promptIntervalDays ?? this.promptIntervalDays,
+    lastAutoPromptedAt: clearLastAutoPromptedAt
+        ? null
+        : (lastAutoPromptedAt ?? this.lastAutoPromptedAt),
   );
 }

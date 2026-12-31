@@ -1155,11 +1155,13 @@ class InspectorFilesTab extends StatelessWidget {
       }
       return Center(child: _directoryStatus(context, tree, tree.rootUri));
     }
-    return ListView.builder(
-      key: PageStorageKey((tree.rootUri, tree._generation)),
-      padding: const EdgeInsets.symmetric(vertical: 2),
-      itemCount: rows.length,
-      itemBuilder: (context, index) {
+    return SmoothScroll(
+      builder: (context, treeScrollCtrl) => ListView.builder(
+        key: PageStorageKey((tree.rootUri, tree._generation)),
+        controller: treeScrollCtrl,
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        itemCount: rows.length,
+        itemBuilder: (context, index) {
         final row = rows[index];
         final depth = row.depth.clamp(0, 12);
         final indent = _treeIndent * depth;
@@ -1191,6 +1193,7 @@ class InspectorFilesTab extends StatelessWidget {
           ],
         );
       },
+      ),
     );
   }
 

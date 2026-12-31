@@ -19,6 +19,7 @@ import 'file_icon.dart';
 import 'image_lightbox.dart';
 import 'markdown_view.dart';
 import 'plugin_chat_widgets.dart';
+import 'verification_required_card.dart';
 import 'work_steps_group.dart' show VirtualizedStepCodeBox;
 
 @visibleForTesting
@@ -1211,21 +1212,40 @@ class _ChatStepCardState extends State<ChatStepCard> {
   Widget _buildErrorCard(BuildContext context, ChatStep step) {
     final scheme = Theme.of(context).colorScheme;
     final hasDetails = step.codeOrOutput.trim().isNotEmpty;
+    final verification =
+        step.verificationRequired ??
+        parseAccountVerificationRequired(
+          rawMap: step.raw,
+          fallbackText: '${step.text}\n${step.codeOrOutput}',
+        );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ExpressiveNotice(
-          color: scheme.error,
-          icon: Symbols.error_rounded,
-          text: step.text,
-          action: hasDetails
-              ? TextButton(
-                  onPressed: () =>
-                      setState(() => _detailsExpanded = !_detailsExpanded),
-                  child: Text(_detailsExpanded ? context.tr('Hide details') : context.tr('Details')),
-                )
-              : null,
-        ),
+        if (verification != null)
+          VerificationRequiredCard(
+            info: verification,
+            detailsExpanded: _detailsExpanded,
+            onToggleDetails: hasDetails
+                ? () => setState(() => _detailsExpanded = !_detailsExpanded)
+                : null,
+          )
+        else
+          ExpressiveNotice(
+            color: scheme.error,
+            icon: Symbols.error_rounded,
+            text: step.text,
+            action: hasDetails
+                ? TextButton(
+                    onPressed: () =>
+                        setState(() => _detailsExpanded = !_detailsExpanded),
+                    child: Text(
+                      _detailsExpanded
+                          ? context.tr('Hide details')
+                          : context.tr('Details'),
+                    ),
+                  )
+                : null,
+          ),
         if (hasDetails && _detailsExpanded)
           Padding(
             padding: const EdgeInsets.only(top: 6),

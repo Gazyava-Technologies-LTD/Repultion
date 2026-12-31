@@ -6,6 +6,7 @@ import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/chat/attachments.dart';
 import 'package:agy_client/ui/pages/chat/input.dart';
 import 'package:agy_client/ui/theme.dart';
+import 'package:agy_client/ui/widgets/chat_composer_shortcuts.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -306,6 +307,158 @@ void main() {
       await tester.pump();
 
       expect(ctrl.getDraftAttachments(null), isEmpty);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'native Win+V paste bridge attaches clipboard image immediately and deduplicates Ctrl+V',
+    (tester) async {
+      final pngBytes = Uint8List.fromList([
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+      ]);
+      final backend = _PasteAuditBackend()
+        ..clipboard = {
+          'kind': 'image',
+          'mimeType': 'image/png',
+          'base64Data': base64Encode(pngBytes),
+        };
+      final ctrl = _PasteTestController(backend: backend);
+      addTearDown(ctrl.dispose);
+
+      await ctrl.initialize();
+      await tester.pumpWidget(_wrapComposer(ctrl));
+      await tester.pump();
+
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final codec = const StandardMethodCodec();
+
+      // Unfocused composer ignores native paste triggers.
+      await messenger.handlePlatformMessage(
+        NativePasteBridge.channel.name,
+        codec.encodeMethodCall(const MethodCall('onNativePaste')),
+        (_) {},
+      );
+      await tester.pump();
+      expect(backend.asyncClipboardCalls, 0);
+      expect(ctrl.getDraftAttachments(null), isEmpty);
+
+      // Focus input and simulate Win+V native paste followed immediately by
+      // synthetic Ctrl+V within the dedupe window.
+      await tester.tap(find.byType(EditableText));
+      await tester.pump();
+
+      await messenger.handlePlatformMessage(
+        NativePasteBridge.channel.name,
+        codec.encodeMethodCall(const MethodCall('onNativePaste')),
+        (_) {},
+      );
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      try {
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+      } finally {
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      }
+      await tester.pump();
+      await tester.pump();
+
+      expect(backend.asyncClipboardCalls, 1);
+      expect(ctrl.getDraftAttachments(null), hasLength(1));
+      expect(ctrl.getDraftAttachments(null).single.mimeType, 'image/png');
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'PasteTextIntent action attaches clipboard image instead of dropping it',
+    (tester) async {
+      final pngBytes = Uint8List.fromList([
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x01, 0x02, 0x03, 0x04,
+      ]);
+      final backend = _PasteAuditBackend()
+        ..clipboard = {
+          'kind': 'image',
+          'mimeType': 'image/png',
+          'base64Data': base64Encode(pngBytes),
+        };
+      final ctrl = _PasteTestController(backend: backend);
+      addTearDown(ctrl.dispose);
+
+      await ctrl.initialize();
+      await tester.pumpWidget(_wrapComposer(ctrl));
+      await tester.pump();
+
+      await tester.tap(find.byType(EditableText));
+      await tester.pump();
+
+      final editableContext = tester.element(find.byType(EditableText));
+      Actions.invoke(
+        editableContext,
+        const PasteTextIntent(SelectionChangedCause.toolbar),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(backend.asyncClipboardCalls, 1);
+      expect(ctrl.getDraftAttachments(null), hasLength(1));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'replacing ChatComposer controller preserves NativePasteBridge handling when focused',
+    (tester) async {
+      final pngBytes = Uint8List.fromList([
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x05, 0x06, 0x07, 0x08,
+      ]);
+      final backend1 = _PasteAuditBackend();
+      final ctrl1 = _PasteTestController(backend: backend1);
+      addTearDown(ctrl1.dispose);
+      await ctrl1.initialize();
+
+      final backend2 = _PasteAuditBackend()
+        ..clipboard = {
+          'kind': 'image',
+          'mimeType': 'image/png',
+          'base64Data': base64Encode(pngBytes),
+        };
+      final ctrl2 = _PasteTestController(backend: backend2);
+      addTearDown(ctrl2.dispose);
+      await ctrl2.initialize();
+
+      await tester.pumpWidget(_wrapComposer(ctrl1));
+      await tester.pump();
+
+      // Swap controller while keeping the same ChatComposerState mounted.
+      await tester.pumpWidget(_wrapComposer(ctrl2));
+      await tester.pump();
+
+      await tester.tap(find.byType(EditableText));
+      await tester.pump();
+
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const codec = StandardMethodCodec();
+      await messenger.handlePlatformMessage(
+        NativePasteBridge.channel.name,
+        codec.encodeMethodCall(const MethodCall('onNativePaste')),
+        (_) {},
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(backend2.asyncClipboardCalls, 1);
+      expect(ctrl2.getDraftAttachments(null), hasLength(1));
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();

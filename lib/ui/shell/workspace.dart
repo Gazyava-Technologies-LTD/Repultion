@@ -9,9 +9,9 @@ import '../pages/chat_page.dart';
 import '../pages/extensions_page.dart';
 import '../pages/inspector/overview.dart';
 import '../pages/inspector_panel.dart';
+import '../widgets/popover_motion.dart';
 
 import 'navigation.dart';
-import 'layout.dart';
 
 class MainWorkspace extends StatelessWidget {
   const MainWorkspace(
@@ -38,198 +38,320 @@ class MainWorkspace extends StatelessWidget {
       borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
       clipBehavior: Clip.hardEdge,
       child: Stack(
-          fit: StackFit.expand,
-          children: [
-            AnimatedSwitcher(
-              duration: motionDuration(context),
-              switchInCurve: ExpressiveMotion.emphasizedDecelerate,
-              switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
-              layoutBuilder: (current, previous) {
-                Widget section(Widget child, {required bool isOutgoing}) =>
-                    ExcludeFocus(
-                      key: child.key,
-                      excluding: isOutgoing,
-                      child: ExcludeSemantics(
-                        excluding: isOutgoing,
-                        child: IgnorePointer(
-                          ignoring: isOutgoing,
-                          child: child,
-                        ),
-                      ),
-                    );
-                return Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    for (final child in previous)
-                      section(child, isOutgoing: true),
-                    if (current != null) section(current, isOutgoing: false),
-                  ],
-                );
-              },
-              transitionBuilder: (child, anim) {
-                final slide = Tween<Offset>(
-                  begin: const Offset(0, 0.015),
-                  end: Offset.zero,
-                ).animate(anim);
-                return FadeTransition(
-                  opacity: anim,
-                  child: SlideTransition(position: slide, child: child),
-                );
-              },
-              child: switch (shell.section) {
-                ShellSection.chat => KeyedSubtree(
-                  key: const ValueKey('section-chat'),
-                  child: ChatPage(
-                    controller: ctrl,
-                    sidebarCollapsed: showSidebarExpand,
-                    onToggleSidebar: shell.toggleSidebar,
-                    inspectorOpen: showInspector,
-                    inspectorTab: shell.inspectorTab,
-                    overviewOpen: shell.overviewOpen,
-                    onOpenInspectorTab: shell.openInspectorTab,
-                    onOpenBackgroundTask: shell.openBackgroundTask,
-                    onOpenReviewFile: shell.openReviewForFile,
-                    onOpenPlugins: () => shell.updateShell(() {
-                      shell.overviewOpen = false;
-                      shell.section = ShellSection.tools;
-                      shell.extensionsTab = 1;
-                      shell.focusedPluginId = null;
-                    }),
-                    onOpenCustomization: shell.openCustomization,
-                    onOpenSidecar: shell.openSidecarPanel,
-                    onOpenConversation: shell.openConversationById,
-                    onOpenMcpAppInSidePane: shell.openMcpAppInSidePane,
-                  ),
-                ),
-                ShellSection.tools => KeyedSubtree(
-                  key: const ValueKey('section-tools'),
-                  child: ListenableBuilder(
-                    listenable: ctrl.extensionsChanges,
-                    builder: (context, _) => ExtensionsPage(
-                      controller: ctrl,
-                      sidebarCollapsed: showSidebarExpand,
-                      initialTab: shell.extensionsTab,
-                      initialPluginId: shell.focusedPluginId,
-                      onPluginSelected: (id) =>
-                          shell.updateShell(() => shell.focusedPluginId = id),
-                      onTabChanged: (tab) => shell.updateShell(() {
-                        shell.extensionsTab = tab;
-                        if (tab != 1) shell.focusedPluginId = null;
-                      }),
-                      onOpenFile: (uri) {
-                        ctrl.openFile(uri);
-                        shell.updateShell(() {
-                          shell.overviewOpen = false;
-                          shell.section = ShellSection.chat;
-                          shell.inspectorOpen = true;
-                          shell.inspectorPreferredSplitId = ctrl.splitCascadeId;
-                          shell.inspectorTab = InspectorTab.files;
-                        });
-                      },
-                      onOpenSidecar: shell.openSidecarPanel,
-                      onRunSuggestedPrompt: shell.runSuggestedPrompt,
-                      onToggleSidebar: shell.toggleSidebar,
-                      onBackToChat: () => shell.updateShell(
-                        () => shell.section = ShellSection.chat,
-                      ),
-                    ),
-                  ),
-                ),
-              },
+        fit: StackFit.expand,
+        children: [
+          _KeepAliveSectionDeck(
+            section: shell.section,
+            chatPropsKey: (
+              ctrl,
+              showSidebarExpand,
+              showInspector,
+              shell.inspectorTab,
+              shell.overviewOpen,
             ),
-            if (showOverviewOverlay)
-              Positioned.fill(
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final narrow = constraints.maxWidth < 760;
-                    final cardWidth = math.min(
-                      320.0,
-                      math.max(220.0, constraints.maxWidth - 20.0),
-                    );
-                    final cardMaxHeight = math.max(
-                      120.0,
-                      constraints.maxHeight - 56.0,
-                    );
-                    return Stack(
-                      children: [
-                        if (narrow)
-                          Positioned.fill(
-                            child: GestureDetector(
-                              behavior: HitTestBehavior.translucent,
-                              onTap: () => shell.updateShell(
+            toolsPropsKey: (
+              ctrl,
+              showSidebarExpand,
+              shell.extensionsTab,
+              shell.focusedPluginId,
+            ),
+            chatBuilder: () => ChatPage(
+              controller: ctrl,
+              sidebarCollapsed: showSidebarExpand,
+              onToggleSidebar: shell.toggleSidebar,
+              inspectorOpen: showInspector,
+              inspectorTab: shell.inspectorTab,
+              overviewOpen: shell.overviewOpen,
+              onOpenInspectorTab: shell.openInspectorTab,
+              onOpenBackgroundTask: shell.openBackgroundTask,
+              onOpenReviewFile: shell.openReviewForFile,
+              onOpenPlugins: () => shell.updateShell(() {
+                shell.overviewOpen = false;
+                shell.section = ShellSection.tools;
+                shell.extensionsTab = 1;
+                shell.focusedPluginId = null;
+              }),
+              onOpenCustomization: shell.openCustomization,
+              onOpenSidecar: shell.openSidecarPanel,
+              onOpenConversation: shell.openConversationById,
+              onOpenMcpAppInSidePane: shell.openMcpAppInSidePane,
+            ),
+            toolsBuilder: () => ListenableBuilder(
+              listenable: ctrl.extensionsChanges,
+              builder: (context, _) => ExtensionsPage(
+                controller: ctrl,
+                sidebarCollapsed: showSidebarExpand,
+                initialTab: shell.extensionsTab,
+                initialPluginId: shell.focusedPluginId,
+                onPluginSelected: (id) =>
+                    shell.updateShell(() => shell.focusedPluginId = id),
+                onTabChanged: (tab) => shell.updateShell(() {
+                  shell.extensionsTab = tab;
+                  if (tab != 1) shell.focusedPluginId = null;
+                }),
+                onOpenFile: (uri) {
+                  ctrl.openFile(uri);
+                  shell.updateShell(() {
+                    shell.overviewOpen = false;
+                    shell.section = ShellSection.chat;
+                    shell.inspectorOpen = true;
+                    shell.inspectorPreferredSplitId = ctrl.splitCascadeId;
+                    shell.inspectorTab = InspectorTab.files;
+                  });
+                },
+                onOpenSidecar: shell.openSidecarPanel,
+                onRunSuggestedPrompt: shell.runSuggestedPrompt,
+                onToggleSidebar: shell.toggleSidebar,
+                onBackToChat: () =>
+                    shell.updateShell(() => shell.section = ShellSection.chat),
+              ),
+            ),
+          ),
+          if (showOverviewOverlay)
+            Positioned.fill(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final narrow = constraints.maxWidth < 760;
+                  final cardWidth = math.min(
+                    320.0,
+                    math.max(220.0, constraints.maxWidth - 20.0),
+                  );
+                  final cardMaxHeight = math.max(
+                    120.0,
+                    constraints.maxHeight - 56.0,
+                  );
+                  return Stack(
+                    children: [
+                      if (narrow)
+                        Positioned.fill(
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.translucent,
+                            onTap: () => shell.updateShell(
+                              () => shell.overviewOpen = false,
+                            ),
+                          ),
+                        ),
+                      Positioned(
+                        top: 46,
+                        right: 10,
+                        width: cardWidth,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: cardMaxHeight,
+                          ),
+                          child: PopoverMotion(
+                            alignment: Alignment.topRight,
+                            slideOffset: const Offset(0, -6),
+                            child: OverviewFloatingOverlay(
+                              controller: ctrl,
+                              onOpenTab: (tab) {
+                                shell.updateShell(
+                                  () => shell.overviewOpen = false,
+                                );
+                                shell.openInspectorTab(tab);
+                              },
+                              onOpenBackgroundTask: shell.openBackgroundTask,
+                              onClose: () => shell.updateShell(
                                 () => shell.overviewOpen = false,
                               ),
-                            ),
-                          ),
-                        Positioned(
-                          top: 46,
-                          right: 10,
-                          width: cardWidth,
-                          child: ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxHeight: cardMaxHeight,
-                            ),
-                            child: TweenAnimationBuilder<double>(
-                              tween: Tween(begin: 0.0, end: 1.0),
-                              duration: MediaQuery.disableAnimationsOf(context)
-                                  ? Duration.zero
-                                  : ExpressiveMotion.durationFast,
-                              curve: ExpressiveMotion.emphasizedDecelerate,
-                              builder: (context, t, child) => Opacity(
-                                opacity: t,
-                                child: Transform.scale(
-                                  scale: 0.96 + 0.04 * t,
-                                  alignment: Alignment.topRight,
-                                  child: child,
-                                ),
-                              ),
-                              child: OverviewFloatingOverlay(
-                                controller: ctrl,
-                                onOpenTab: (tab) {
-                                  shell.updateShell(
-                                    () => shell.overviewOpen = false,
-                                  );
-                                  shell.openInspectorTab(tab);
-                                },
-                                onOpenBackgroundTask: shell.openBackgroundTask,
-                                onClose: () => shell.updateShell(
+                              onOpenPlugins: () => shell.updateShell(() {
+                                shell.overviewOpen = false;
+                                shell.section = ShellSection.tools;
+                                shell.extensionsTab = 1;
+                                shell.focusedPluginId = null;
+                              }),
+                              onOpenSideQuestion: (cascadeId) {
+                                shell.updateShell(
                                   () => shell.overviewOpen = false,
-                                ),
-                                onOpenPlugins: () => shell.updateShell(() {
+                                );
+                                shell.openSplitConversation(
+                                  ctrl,
+                                  cascadeId,
+                                  isSideQuestion: true,
+                                );
+                              },
+                              onNewSideQuestion: () {
+                                shell.updateShell(() {
                                   shell.overviewOpen = false;
-                                  shell.section = ShellSection.tools;
-                                  shell.extensionsTab = 1;
-                                  shell.focusedPluginId = null;
-                                }),
-                                onOpenSideQuestion: (cascadeId) {
-                                  shell.updateShell(
-                                    () => shell.overviewOpen = false,
-                                  );
-                                  shell.openSplitConversation(
-                                    ctrl,
-                                    cascadeId,
-                                    isSideQuestion: true,
-                                  );
-                                },
-                                onNewSideQuestion: () {
-                                  shell.updateShell(() {
-                                    shell.overviewOpen = false;
-                                    shell.section = ShellSection.chat;
-                                    shell.inspectorPreferredSplitId = null;
-                                  });
-                                  ctrl.askSideQuestion('');
-                                },
-                              ),
+                                  shell.section = ShellSection.chat;
+                                  shell.inspectorPreferredSplitId = null;
+                                });
+                                ctrl.askSideQuestion('');
+                              },
                             ),
                           ),
                         ),
-                      ],
-                    );
-                  },
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Keep-alive section deck: keeps `ChatPage` mounted offstage with tickers
+/// disabled while browsing `Extensions` (and vice versa once visited) so
+/// switching sections incurs zero widget re-inflation and avoids saveLayer
+/// crossfades.
+class _KeepAliveSectionDeck extends StatefulWidget {
+  const _KeepAliveSectionDeck({
+    required this.section,
+    required this.chatPropsKey,
+    required this.toolsPropsKey,
+    required this.chatBuilder,
+    required this.toolsBuilder,
+  });
+
+  final ShellSection section;
+  final Object chatPropsKey;
+  final Object toolsPropsKey;
+  final Widget Function() chatBuilder;
+  final Widget Function() toolsBuilder;
+
+  @override
+  State<_KeepAliveSectionDeck> createState() => _KeepAliveSectionDeckState();
+}
+
+class _KeepAliveSectionDeckState extends State<_KeepAliveSectionDeck>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _anim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 140),
+    value: 1.0,
+  );
+  late final Animation<double> _curved = CurvedAnimation(
+    parent: _anim,
+    curve: ExpressiveMotion.spatialFastCurve,
+  );
+  final Set<ShellSection> _visited = {};
+  final Map<ShellSection, Widget> _cachedWidgets = {};
+  final Map<ShellSection, Object> _cachedKeys = {};
+  ShellSection? _outgoing;
+
+  Object _propsKeyFor(ShellSection s) => switch (s) {
+    ShellSection.chat => widget.chatPropsKey,
+    ShellSection.tools => widget.toolsPropsKey,
+  };
+
+  Widget _widgetFor(ShellSection s) {
+    final key = _propsKeyFor(s);
+    final existing = _cachedWidgets[s];
+    if (existing != null && _cachedKeys[s] == key) return existing;
+    final built = switch (s) {
+      ShellSection.chat => widget.chatBuilder(),
+      ShellSection.tools => widget.toolsBuilder(),
+    };
+    _cachedWidgets[s] = built;
+    _cachedKeys[s] = key;
+    return built;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _visited.add(widget.section);
+    _widgetFor(widget.section);
+  }
+
+  @override
+  void didUpdateWidget(covariant _KeepAliveSectionDeck oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _visited.add(widget.section);
+    _widgetFor(widget.section);
+    if (oldWidget.section == widget.section) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _outgoing = null;
+      _anim.value = 1.0;
+      return;
+    }
+    _outgoing = oldWidget.section;
+    _anim.forward(from: 0.0).whenComplete(() {
+      if (mounted && _outgoing != null) {
+        setState(() => _outgoing = null);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _anim.dispose();
+    super.dispose();
+  }
+
+  Widget _buildSlot({
+    required ShellSection s,
+    required bool isActive,
+    required bool isVisible,
+    required bool animateIn,
+    required Animation<Offset> slide,
+    required Color surface,
+  }) => KeyedSubtree(
+    key: ValueKey('section-${s.name}'),
+    child: Offstage(
+      offstage: !isVisible,
+      child: TickerMode(
+        enabled: isActive,
+        child: ExcludeFocus(
+          excluding: !isActive,
+          child: ExcludeSemantics(
+            excluding: !isActive,
+            child: IgnorePointer(
+              ignoring: !isActive,
+              child: SlideTransition(
+                position: animateIn
+                    ? slide
+                    : const AlwaysStoppedAnimation<Offset>(Offset.zero),
+                child: ColoredBox(
+                  color: surface,
+                  child: _widgetFor(s),
                 ),
               ),
-          ],
+            ),
+          ),
         ),
+      ),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final surface = Theme.of(context).colorScheme.surface;
+    final animating = _outgoing != null && _anim.isAnimating;
+    final slide = Tween<Offset>(
+      begin: const Offset(0, 0.012),
+      end: Offset.zero,
+    ).animate(_curved);
+
+    final background = <ShellSection>[
+      for (final s in _visited)
+        if (s != widget.section) s,
+    ];
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        for (final s in background)
+          _buildSlot(
+            s: s,
+            isActive: false,
+            isVisible: animating && s == _outgoing,
+            animateIn: false,
+            slide: slide,
+            surface: surface,
+          ),
+        _buildSlot(
+          s: widget.section,
+          isActive: true,
+          isVisible: true,
+          animateIn: animating,
+          slide: slide,
+          surface: surface,
+        ),
+      ],
     );
   }
 }

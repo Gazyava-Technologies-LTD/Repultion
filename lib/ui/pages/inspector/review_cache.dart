@@ -17,8 +17,8 @@ ReviewDiffSnapshot snapshotOf(FileDiffItem diff) =>
 
 const asyncInspectorDiffThreshold = 4096;
 
-const _sharedDiffCacheMaxEntries = 48;
-const _sharedDiffCacheMaxBytes = 8 * 1024 * 1024;
+const _sharedDiffCacheMaxEntries = 128;
+const _sharedDiffCacheMaxBytes = 16 * 1024 * 1024;
 final _sharedDiffCache =
     <
       (int, int, int, int),
@@ -26,6 +26,9 @@ final _sharedDiffCache =
     >{};
 var _sharedDiffCacheBytes = 0;
 var _sharedDiffCacheGeneration = 0;
+const _maxWarmDiffChars = 400 * 1024;
+Future<void>? _warmDiffsInFlight;
+var _warmDiffsGeneration = 0;
 
 (int, int, int, int) _sharedDiffKey(String original, String modified) => (
   original.length,
@@ -50,11 +53,59 @@ ComputedDiff? lookupSharedInspectorDiff(String original, String modified) {
   return null;
 }
 
+const _sharedDiffStatsMaxEntries = 512;
+final _sharedDiffStatsCache =
+    <(int, int, int, int), ({String original, String modified, int added, int removed})>{};
+
+({int added, int removed})? lookupSharedInspectorDiffStats(
+  String original,
+  String modified,
+) {
+  final hit = _sharedDiffStatsCache.remove(_sharedDiffKey(original, modified));
+  if (hit != null) {
+    if (hit.original == original && hit.modified == modified) {
+      _sharedDiffStatsCache[_sharedDiffKey(original, modified)] = hit;
+      return (added: hit.added, removed: hit.removed);
+    }
+  }
+  final diff = lookupSharedInspectorDiff(original, modified);
+  if (diff != null) {
+    storeSharedInspectorDiffStats(original, modified, diff.addedCount, diff.removedCount);
+    return (added: diff.addedCount, removed: diff.removedCount);
+  }
+  return null;
+}
+
+void storeSharedInspectorDiffStats(
+  String original,
+  String modified,
+  int added,
+  int removed,
+) {
+  final key = _sharedDiffKey(original, modified);
+  _sharedDiffStatsCache.remove(key);
+  while (_sharedDiffStatsCache.length >= _sharedDiffStatsMaxEntries) {
+    _sharedDiffStatsCache.remove(_sharedDiffStatsCache.keys.first);
+  }
+  _sharedDiffStatsCache[key] = (
+    original: original,
+    modified: modified,
+    added: added,
+    removed: removed,
+  );
+}
+
 void storeSharedInspectorDiff(
   String original,
   String modified,
   ComputedDiff diff,
 ) {
+  storeSharedInspectorDiffStats(
+    original,
+    modified,
+    diff.addedCount,
+    diff.removedCount,
+  );
   final bytes = estimatedDiffBytes(
     '',
     (original: original, modified: modified),
@@ -79,7 +130,9 @@ void storeSharedInspectorDiff(
 
 void clearReviewDiffSharedCache() {
   _sharedDiffCacheGeneration++;
+  _warmDiffsGeneration++;
   _sharedDiffCache.clear();
+  _sharedDiffStatsCache.clear();
   _sharedDiffCacheBytes = 0;
 }
 
@@ -266,7 +319,65 @@ class _ReviewDiffWorkerPool {
 
 final _reviewDiffWorkerPool = _ReviewDiffWorkerPool();
 
-void disposeReviewDiffWorkers() => _reviewDiffWorkerPool.disposeAll();
+void disposeReviewDiffWorkers() {
+  _warmDiffsGeneration++;
+  _reviewDiffWorkerPool.disposeAll();
+}
+
+/// Proactively computes and caches the first [maxFiles] non-image text diffs in
+/// the background worker pool so opening Review renders immediately without a
+/// "Computing diff..." placeholder or mid-slide layout jump.
+Future<void> warmSharedInspectorDiffs(
+  List<FileDiffItem> diffs, {
+  int maxFiles = 12,
+}) {
+  if (diffs.isEmpty || maxFiles <= 0) return Future<void>.value();
+  final cacheGen = _sharedDiffCacheGeneration;
+  final warmGen = ++_warmDiffsGeneration;
+  final candidates = <({String original, String modified})>[];
+  for (final d in diffs) {
+    if (candidates.length >= maxFiles) break;
+    if (d.isNoop) continue;
+    final totalLen = d.originalContent.length + d.modifiedContent.length;
+    if (totalLen == 0 || totalLen > _maxWarmDiffChars) continue;
+    if (AgyController.classifyFilePreviewKind(fileUriToPath(d.uri)) ==
+        FilePreviewKind.image) {
+      continue;
+    }
+    if (lookupSharedInspectorDiff(d.originalContent, d.modifiedContent) !=
+        null) {
+      continue;
+    }
+    candidates.add((original: d.originalContent, modified: d.modifiedContent));
+  }
+  if (candidates.isEmpty) return Future<void>.value();
+
+  final prev = _warmDiffsInFlight ?? Future<void>.value();
+  final task = prev.then((_) async {
+    for (final item in candidates) {
+      if (cacheGen != _sharedDiffCacheGeneration ||
+          warmGen != _warmDiffsGeneration) {
+        return;
+      }
+      if (lookupSharedInspectorDiff(item.original, item.modified) != null) {
+        continue;
+      }
+      try {
+        await computeInspectorDiff(item.original, item.modified);
+      } catch (_) {
+        // Worker pool disposed or aborted during background warm-up.
+        return;
+      }
+    }
+  });
+  _warmDiffsInFlight = task;
+  unawaited(
+    task.whenComplete(() {
+      if (identical(_warmDiffsInFlight, task)) _warmDiffsInFlight = null;
+    }),
+  );
+  return task;
+}
 
 Future<ComputedDiff> computeInspectorDiff(String original, String modified) {
   final cached = lookupSharedInspectorDiff(original, modified);

@@ -4,6 +4,7 @@ import 'package:agy_client/l10n/strings.dart';
 import 'package:agy_client/ui/pages/settings/about.dart';
 import 'package:agy_client/ui/pages/settings_page.dart';
 import 'package:agy_client/ui/theme.dart';
+import 'package:agy_client/ui/widgets/app_update_dialog.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -23,9 +24,18 @@ class _StubContributorsService extends GitHubContributorsService {
       kRepultionOrganization;
 
   @override
+  List<RepultionContributor> get currentSpecialThanksSnapshot =>
+      kRepultionSpecialThanks;
+
+  @override
   Future<List<RepultionContributor>> fetchCoreContributors({
     bool forceRefresh = false,
   }) async => _list;
+
+  @override
+  Future<List<RepultionContributor>> fetchSpecialThanks({
+    bool forceRefresh = false,
+  }) async => kRepultionSpecialThanks;
 
   @override
   Future<RepultionContributor> fetchOrganization({
@@ -79,6 +89,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(AboutSettings), findsOneWidget);
+      expect(find.byType(AppVersionUpdateCard), findsOneWidget);
       expect(
         find.text('Этот проект не был бы возможен без этих людей'),
         findsOneWidget,
@@ -97,7 +108,23 @@ void main() {
       await tester.pump();
       expect(opened, contains(Uri.parse('https://github.com/Cybertveu')));
 
-      // Organization card appears below contributors and opens its GitHub page.
+      // Special thanks card for Lemonochka opens her GitHub profile.
+      final specialThanksTile = find.byKey(
+        const ValueKey('about_special_thanks_219522771'),
+      );
+      expect(find.text('Особая благодарность'), findsOneWidget);
+      expect(find.text('Alice'), findsOneWidget);
+      expect(find.text('@Lemonochka'), findsOneWidget);
+      await Scrollable.ensureVisible(
+        tester.element(specialThanksTile),
+        alignment: 0.5,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(specialThanksTile);
+      await tester.pump();
+      expect(opened, contains(Uri.parse('https://github.com/Lemonochka')));
+
+      // Organization card appears below special thanks and opens its GitHub page.
       final orgTile = find.byKey(const ValueKey('about_organization_369405578'));
       expect(find.text('Организация'), findsOneWidget);
       expect(find.text('Gazyava Technologies LTD.'), findsOneWidget);

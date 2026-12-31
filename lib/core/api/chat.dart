@@ -206,6 +206,10 @@ mixin ChatApi {
   int get activeBackgroundTaskCount =>
       conversationState.activeBackgroundTaskCount;
 
+  int get activeGoalCount => conversationState.activeGoalCount;
+
+  List<ActiveGoalItem> get activeGoals => conversationState.activeGoals;
+
   List<BackgroundTaskItem> get activeBackgroundTasks =>
       conversationState.activeBackgroundTasks;
 

@@ -1,10 +1,21 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
-const double _kSmoothTau = 0.022;
+const _desktopPlatforms = {
+  TargetPlatform.windows,
+  TargetPlatform.linux,
+  TargetPlatform.macOS,
+};
+
+bool get _isDesktopPlatform =>
+    !kIsWeb && _desktopPlatforms.contains(defaultTargetPlatform);
+
+// Smooth exponential glide tuned for desktop 144/180Hz displays.
+const double _kSmoothTau = 0.08;
 
 class SmoothScrollController extends ScrollController {
   SmoothScrollController({
@@ -168,7 +179,7 @@ class _SmoothWheelActivity extends ScrollActivity {
               Duration.microsecondsPerSecond;
     if (dt <= 0) return;
 
-    if (_remaining.abs() < 0.85) {
+    if (_remaining.abs() < 0.5) {
       _velocity = 0.0;
       delegate.goBallistic(0.0);
       return;
@@ -200,5 +211,34 @@ class _SmoothWheelActivity extends ScrollActivity {
     _lastElapsed = null;
     _ticker.dispose();
     super.dispose();
+  }
+}
+
+/// Convenience wrapper providing an owned [SmoothScrollController] on desktop
+/// platforms.
+class SmoothScroll extends StatefulWidget {
+  const SmoothScroll({super.key, required this.builder});
+
+  final Widget Function(BuildContext context, ScrollController? controller)
+  builder;
+
+  @override
+  State<SmoothScroll> createState() => _SmoothScrollState();
+}
+
+class _SmoothScrollState extends State<SmoothScroll> {
+  SmoothScrollController? _controller;
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_isDesktopPlatform) return widget.builder(context, null);
+    _controller ??= SmoothScrollController();
+    return widget.builder(context, _controller);
   }
 }

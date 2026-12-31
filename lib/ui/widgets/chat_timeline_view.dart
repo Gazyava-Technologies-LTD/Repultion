@@ -438,92 +438,131 @@ class ChatTimelineViewState extends State<ChatTimelineView> {
         }
 
         final controller = widget.scrollController;
-        final built = Stack(
-          fit: StackFit.expand,
-          children: [
-            NotificationListener<ScrollMetricsNotification>(
-              onNotification: (notification) {
-                if (notification.depth == 0) _metricsChanges.value++;
-                return false;
-              },
-              child: NotificationListener<ScrollStartNotification>(
+        final columnMaxWidth = widget.maxContentWidth.isFinite
+            ? widget.maxContentWidth + widget.padding.horizontal
+            : double.infinity;
+        final built = Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerSignal: (event) {
+            final keys = HardwareKeyboard.instance.logicalKeysPressed;
+            final isCtrl =
+                keys.contains(LogicalKeyboardKey.controlLeft) ||
+                keys.contains(LogicalKeyboardKey.controlRight);
+            if (event is PointerScrollEvent &&
+                event.scrollDelta.dy != 0 &&
+                !isCtrl) {
+              widget.onUserScrollGesture?.call();
+              // Forward wheel scrolling from the empty left/right margins to
+              // the centered timeline column. When the pointer is over the
+              // column itself, Scrollable registers first with the resolver
+              // and handles the event without double-scrolling.
+              GestureBinding.instance.pointerSignalResolver.register(event, (
+                resolved,
+              ) {
+                if (resolved is! PointerScrollEvent) return;
+                if (controller.positions.length != 1) return;
+                final position = controller.position;
+                if (!position.hasPixels || !position.hasContentDimensions) {
+                  return;
+                }
+                position.pointerScroll(-resolved.scrollDelta.dy);
+              });
+            }
+          },
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              NotificationListener<ScrollMetricsNotification>(
                 onNotification: (notification) {
-                  if (notification.depth == 0 &&
-                      notification.dragDetails != null) {
-                    widget.onUserScrollGesture?.call();
-                  }
+                  if (notification.depth == 0) _metricsChanges.value++;
                   return false;
                 },
-                child: Listener(
-                  onPointerSignal: (event) {
-                    final keys = HardwareKeyboard.instance.logicalKeysPressed;
-                    final isCtrl =
-                        keys.contains(LogicalKeyboardKey.controlLeft) ||
-                        keys.contains(LogicalKeyboardKey.controlRight);
-                    if (event is PointerScrollEvent &&
-                        event.scrollDelta.dy != 0 &&
-                        !isCtrl) {
+                child: NotificationListener<ScrollStartNotification>(
+                  onNotification: (notification) {
+                    if (notification.depth == 0 &&
+                        notification.dragDetails != null) {
                       widget.onUserScrollGesture?.call();
                     }
+                    return false;
                   },
-                  child: ScrollConfiguration(
-                    behavior: ScrollConfiguration.of(context)
-                        .copyWith(scrollbars: false),
-                    child: CustomScrollView(
-                      key: ValueKey((widget.scopeId, controller)),
-                      controller: controller,
-                      primary: false,
-                      reverse: true,
-                      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
-                      slivers: [
-                        SliverPadding(
-                          padding: widget.padding,
-                          sliver: SliverList.builder(
-                            itemCount: ids.length,
-                            findChildIndexCallback: (key) => indexByKey[key],
-                            itemBuilder: (context, index) {
-                              final id = ids[index];
-                              return Padding(
-                                key: ValueKey('entry_$id'),
-                                padding: EdgeInsets.only(
-                                  top: index == ids.length - 1
-                                      ? 0
-                                      : widget.separatorExtent,
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: columnMaxWidth),
+                      child: SizedBox.expand(
+                        // Tight (width, height) turns this RepaintBoundary into
+                        // a true Flutter relayout boundary: while side panels
+                        // slide on wide windows, columnMaxWidth is unchanged so
+                        // CustomScrollView and every ChatStepCard skip layout
+                        // and repaint completely (GPU layer offset shift only).
+                        child: RepaintBoundary(
+                          child: ScrollConfiguration(
+                            behavior: ScrollConfiguration.of(context)
+                                .copyWith(scrollbars: false),
+                            child: CustomScrollView(
+                              key: ValueKey((widget.scopeId, controller)),
+                              controller: controller,
+                              primary: false,
+                              reverse: true,
+                              scrollCacheExtent:
+                                  const ScrollCacheExtent.pixels(600),
+                              slivers: [
+                                SliverPadding(
+                                  padding: widget.padding,
+                                  sliver: SliverList.builder(
+                                    itemCount: ids.length,
+                                    findChildIndexCallback: (key) =>
+                                        indexByKey[key],
+                                    itemBuilder: (context, index) {
+                                      final id = ids[index];
+                                      return Padding(
+                                        key: ValueKey('entry_$id'),
+                                        padding: EdgeInsets.only(
+                                          top: index == ids.length - 1
+                                              ? 0
+                                              : widget.separatorExtent,
+                                        ),
+                                        child: _MeasureExtent(
+                                          id: id,
+                                          generation: _measurementGeneration,
+                                          onExtent: _reportExtent,
+                                          onAttach: _attachBox,
+                                          onDetach: _detachBox,
+                                          child: widget.itemBuilder(
+                                            context,
+                                            index,
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
                                 ),
-                                child: _MeasureExtent(
-                                  id: id,
-                                  generation: _measurementGeneration,
-                                  onExtent: _reportExtent,
-                                  onAttach: _attachBox,
-                                  onDetach: _detachBox,
-                                  child: widget.itemBuilder(context, index),
-                                ),
-                              );
-                            },
+                              ],
+                            ),
                           ),
                         ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-            Positioned(
-              top: 0,
-              bottom: 0,
-              right: 0,
-              width: 14,
-              child: _TimelineScrollbar(
-                scopeId: widget.scopeId,
-                controller: controller,
-                metricsChanges: _metricsChanges,
-                prefixOffsets: _prefixOffsets,
-                verticalPadding: widget.padding.vertical,
-                onUserScrollGesture: widget.onUserScrollGesture,
-                onDragEnd: _scheduleMeasurements,
+              Positioned(
+                top: 0,
+                bottom: 0,
+                right: 0,
+                width: 14,
+                child: _TimelineScrollbar(
+                  scopeId: widget.scopeId,
+                  controller: controller,
+                  metricsChanges: _metricsChanges,
+                  prefixOffsets: _prefixOffsets,
+                  verticalPadding: widget.padding.vertical,
+                  onUserScrollGesture: widget.onUserScrollGesture,
+                  onDragEnd: _scheduleMeasurements,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         );
         _cachedLayoutKey = layoutKey;
         return _cachedLayoutChild = built;

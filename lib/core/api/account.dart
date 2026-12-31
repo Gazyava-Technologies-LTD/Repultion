@@ -100,6 +100,17 @@ mixin AccountApi {
   AccountQuotaSnapshot? quotaForAccount(AccountProfile account) =>
       quotaService.quotaForAccount(account);
 
+  bool isSharedQuotaSubscriptionFor(AccountProfile account) =>
+      accountController.isSharedQuotaSubscriptionFor(account);
+
+  bool isSharedQuotaSubscriptionForId(String accountId) =>
+      accountController.isSharedQuotaSubscriptionForId(accountId);
+
+  Future<bool> setAccountSharedQuotaSubscription(
+    String accountId,
+    bool enabled,
+  ) => accountController.setAccountSharedQuotaSubscription(accountId, enabled);
+
   /// Reuse the cluster's existing read even if the worker goes to sleep before
   /// the account menu opens. Preflight still gets the original RPC response.
   Future<Map<String, dynamic>> readPreflightQuota(String id) =>

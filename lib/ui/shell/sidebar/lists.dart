@@ -422,12 +422,15 @@ class SidebarLists extends StatelessWidget {
       for (var i = 0; i < itemBuilders.length; i++) itemBuilders[i].$1: i,
     };
 
-    return ListView.builder(
-      key: const PageStorageKey('sidebar-conversations'),
-      padding: const EdgeInsets.symmetric(horizontal: 4),
-      itemCount: itemBuilders.length,
-      findChildIndexCallback: (key) => indexByKey[key],
-      itemBuilder: (ctx, index) => itemBuilders[index].$2(ctx),
+    return SmoothScroll(
+      builder: (context, scrollCtrl) => ListView.builder(
+        key: const PageStorageKey('sidebar-conversations'),
+        controller: scrollCtrl,
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        itemCount: itemBuilders.length,
+        findChildIndexCallback: (key) => indexByKey[key],
+        itemBuilder: (ctx, index) => itemBuilders[index].$2(ctx),
+      ),
     );
   }
 }

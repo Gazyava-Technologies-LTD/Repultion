@@ -302,6 +302,16 @@ class SplitChatController {
         selModel,
         sourceCascadeId: parentId,
       );
+      if (selModel != null && lastStepIndex >= 0) {
+        // Lock the inherited model across initial fork hydration so cloned
+        // parent steps and parent generatorMetadata cannot overwrite it.
+        _state.pickModelForConversation(
+          newId,
+          selModel,
+          atStep: lastStepIndex,
+          atUserStep: lastStepIndex,
+        );
+      }
       _state.splitModelOverride = null;
       _state.recordTrajectoryId(newId, extractTrajectoryId(resp));
       final label = trimmed.isNotEmpty
@@ -318,10 +328,24 @@ class SplitChatController {
         // Record the forked trajectory's actual initial step count before
         // sending the side question; parent `lastStepIndex + 1` can be larger
         // than the forked trajectory when language_server prunes/compacts steps.
-        if (_state.splitCascadeId == newId &&
-            _state.splitStepsByIndex.isNotEmpty) {
-          _state.sideQuestionForkStepCounts[newId] =
-              _state.splitStepsByIndex.keys.last + 1;
+        if (_state.splitCascadeId == newId) {
+          final forkCount = _state.splitStepsByIndex.isNotEmpty
+              ? _state.splitStepsByIndex.keys.last + 1
+              : 0;
+          if (forkCount > 0) {
+            _state.sideQuestionForkStepCounts[newId] = forkCount;
+          }
+          if (selModel != null &&
+              _state.conversationModels[newId]?.id == selModel.id) {
+            _state.pickModelForConversation(
+              newId,
+              selModel,
+              atStep: forkCount > 0 ? forkCount - 1 : -1,
+              atUserStep: forkCount > 0
+                  ? _state.currentUserStepWatermarkFor(newId)
+                  : -1,
+            );
+          }
         }
       } else {
         _notify({ChangeSlice.splitConversation});

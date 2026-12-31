@@ -41,6 +41,7 @@ class _ModelBackend extends FakeNativeBackend {
   List<Map<String, dynamic>> remoteOverrideModels = const [];
   final List<({String method, Map<String, dynamic> body})> calls = [];
   int _nextCreatedId = 1;
+  bool forkParentHistoryOnStart = false;
 
   @override
   void rpcAsync(
@@ -93,7 +94,22 @@ class _ModelBackend extends FakeNativeBackend {
         data = {'generatorMetadata': genMetadataByCascade[cid] ?? const []};
       case 'StartCascade':
         final id = 'created-${_nextCreatedId++}';
-        stepsByCascade.putIfAbsent(id, () => []);
+        final parentId = body['parentConversationId']?.toString();
+        if (parentId != null &&
+            parentId.isNotEmpty &&
+            body['baseTrajectoryIdentifier'] != null &&
+            forkParentHistoryOnStart) {
+          stepsByCascade[id] = [
+            for (final step in stepsByCascade[parentId] ?? const [])
+              Map<String, dynamic>.from(step),
+          ];
+          genMetadataByCascade[id] = [
+            for (final meta in genMetadataByCascade[parentId] ?? const [])
+              Map<String, dynamic>.from(meta),
+          ];
+        } else {
+          stepsByCascade.putIfAbsent(id, () => []);
+        }
         data = {'cascadeId': id};
       case 'SendUserCascadeMessage':
         data = const {};
@@ -147,6 +163,16 @@ class _TestCtrl extends HermeticTestController {
     conversationState.observeStepsModel(
       cascadeId,
       conversationState.activeStepsByIndex.values,
+    );
+  }
+
+  void observeSplitSteps(String cascadeId, List<ChatStep> steps) {
+    for (final step in steps) {
+      conversationState.splitStepsByIndex[step.index] = step;
+    }
+    conversationState.observeStepsModel(
+      cascadeId,
+      conversationState.splitStepsByIndex.values,
     );
   }
 
@@ -588,5 +614,107 @@ void main() {
     ctrl.setExecutionMode('local');
     expect(ctrl.selectedModelOption?.id, 'MODEL_NEON_HIGH');
     expect(ctrl.activeModels.map((m) => m.id), contains('MODEL_CLAUDE_OPUS'));
+  });
+
+  test('forked /btw side question keeps main chat selected model even when parent history used another model', () async {
+    final backend = _ModelBackend()..forkParentHistoryOnStart = true;
+    backend.stepsByCascade['parent-neon'] = [
+      {
+        'type': 'CORTEX_STEP_TYPE_USER_INPUT',
+        'status': 'CORTEX_STEP_STATUS_DONE',
+        'userInput': {'userResponse': 'Earlier task'},
+      },
+      {
+        'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        'status': 'CORTEX_STEP_STATUS_DONE',
+        'plannerResponse': {'response': 'Done with Neon'},
+        'metadata': {
+          'modelInfo': {
+            'model': 'MODEL_NEON_HIGH',
+            'displayName': 'Gemini 4 Neon (High)',
+          },
+        },
+      },
+    ];
+    backend.genMetadataByCascade['parent-neon'] = [
+      {
+        'plannerConfig': {'planModel': 'MODEL_NEON_HIGH'},
+        'stepIndices': [1],
+      },
+    ];
+
+    final ctrl = _TestCtrl(backend: backend);
+    addTearDown(ctrl.dispose);
+    await ctrl.initialize();
+    await ctrl.refreshModels();
+    await ctrl.selectConversation('parent-neon');
+    await flush();
+
+    // Parent history resolved to Neon, then user switches main chat to Helium.
+    expect(ctrl.selectedModelOption?.id, 'MODEL_NEON_HIGH');
+    final helium = ctrl.models.firstWhere((m) => m.id == 'MODEL_HELIUM_LOW');
+    ctrl.selectModel(helium);
+    expect(ctrl.selectedModelOption?.id, 'MODEL_HELIUM_LOW');
+
+    // Open an empty /btw side question (clones parent Neon steps & metadata).
+    final opened = await ctrl.askSideQuestion('');
+    expect(opened, isTrue);
+    await flush();
+    final btwId = ctrl.splitCascadeId!;
+
+    // Cloned Neon steps/metadata MUST NOT overwrite Helium in the side question.
+    expect(ctrl.splitSelectedModel?.id, 'MODEL_HELIUM_LOW');
+
+    // Stale forked generatorMetadata pushed while running must NOT clobber running label.
+    ctrl.setRunState(btwId, idle: false);
+    ctrl.observeGenMeta(
+      btwId,
+      backend.genMetadataByCascade[btwId]!,
+      isRunning: true,
+    );
+    expect(ctrl.splitSelectedModel?.id, 'MODEL_HELIUM_LOW');
+    expect(ctrl.splitRunningModelLabel, 'Gemini 4 Helium (Low)');
+
+    // Sending the side question uses Helium (not Neon).
+    ctrl.setRunState(btwId, idle: true);
+    backend.calls.clear();
+    await ctrl.sendSplitMessage('Anything left?', forceImmediate: true);
+    final send = backend.calls
+        .where((c) => c.method == 'SendUserCascadeMessage')
+        .single;
+    expect(send.body['cascadeId'], btwId);
+    expect(
+      ((send.body['cascadeConfig'] as Map)['plannerConfig']
+          as Map)['requestedModel'],
+      {'model': 'MODEL_HELIUM_LOW'},
+    );
+
+    // When the server emits side_question_boundary AFTER the first own user
+    // question (idx 2 own user -> idx 3 boundary -> idx 4 own Opus reply),
+    // observeStepsModel must keep idx 2 as own user turn and unlock the pick lock.
+    ctrl.observeSplitSteps(btwId, [
+      ChatStep.fromJson(2, {
+        'type': 'CORTEX_STEP_TYPE_USER_INPUT',
+        'status': 'CORTEX_STEP_STATUS_DONE',
+        'userInput': {'userResponse': 'Anything left?'},
+      }),
+      ChatStep.fromJson(3, {
+        'type': 'CORTEX_STEP_TYPE_EPHEMERAL_MESSAGE',
+        'status': 'CORTEX_STEP_STATUS_DONE',
+        'ephemeralMessage': {'source': 'side_question_boundary'},
+      }),
+      ChatStep.fromJson(4, {
+        'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        'status': 'CORTEX_STEP_STATUS_DONE',
+        'plannerResponse': {'response': 'Reply from Opus'},
+        'metadata': {
+          'modelInfo': {
+            'model': 'MODEL_CLAUDE_OPUS',
+            'displayName': 'Claude Opus 4.5',
+          },
+        },
+      }),
+    ]);
+    expect(ctrl.splitSelectedModel?.id, 'MODEL_CLAUDE_OPUS');
   });
 }

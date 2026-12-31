@@ -161,6 +161,7 @@ class ExpressiveGroup extends StatelessWidget {
 
     return Column(
       mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         for (var i = 0; i < count; i++) ...[
           if (i > 0) SizedBox(height: spacing),
@@ -425,7 +426,6 @@ class _ExpressiveGroupTileState extends State<ExpressiveGroupTile>
             ),
             child: Align(
               alignment: AlignmentDirectional.centerStart,
-              widthFactor: 1,
               heightFactor: 1,
               child: content,
             ),

@@ -185,5 +185,37 @@ void main() {
       expect(org.login, 'Gazyava-Technologies-LTD');
       expect(org.profileUrl, 'https://github.com/Gazyava-Technologies-LTD');
     });
+
+    test('resolves special thanks (Lemonochka) by permanent numeric ID', () async {
+      expect(kRepultionSpecialThanks, hasLength(1));
+      expect(kRepultionSpecialThanks.single.id, 219522771);
+      expect(kRepultionSpecialThanks.single.login, 'Lemonochka');
+
+      final service = GitHubContributorsService(
+        httpClientFactory: () => _FakeHttpClient((uri) {
+          if (uri.path == '/user/219522771') {
+            return _FakeHttpResponse(
+              HttpStatus.ok,
+              jsonEncode({
+                'id': 219522771,
+                'login': 'Lemonochka',
+                'name': 'Alice',
+                'html_url': 'https://github.com/Lemonochka',
+                'avatar_url':
+                    'https://avatars.githubusercontent.com/u/219522771?v=4',
+              }),
+            );
+          }
+          return _FakeHttpResponse(HttpStatus.notFound, '{}');
+        }),
+      );
+
+      final list = await service.fetchSpecialThanks();
+      expect(list, hasLength(1));
+      expect(list.single.id, 219522771);
+      expect(list.single.displayName, 'Alice');
+      expect(list.single.login, 'Lemonochka');
+      expect(list.single.profileUrl, 'https://github.com/Lemonochka');
+    });
   });
 }

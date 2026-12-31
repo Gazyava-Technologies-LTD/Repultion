@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -9,9 +10,11 @@ import '../l10n/strings.dart';
 import '../core/agy_controller.dart';
 import '../core/diag_reporter.dart';
 import '../core/models.dart';
+import 'pages/inspector/review_cache.dart' show warmSharedInspectorDiffs;
 import 'pages/inspector_panel.dart';
 import 'pages/settings_page.dart';
 import 'theme.dart' show agyFieldDecoration;
+import 'widgets/app_update_dialog.dart';
 import 'widgets/command_palette_dialog.dart';
 import 'widgets/create_project_dialog.dart';
 import 'widgets/dialog_lifecycle.dart';
@@ -29,12 +32,16 @@ class AgyAppShell extends StatefulWidget {
     super.key,
     required this.controller,
     this.onRootShellBuild,
+    this.debugAllowAutoUpdatePrompt = false,
   });
 
   final AgyController controller;
 
   @visibleForTesting
   final VoidCallback? onRootShellBuild;
+
+  @visibleForTesting
+  final bool debugAllowAutoUpdatePrompt;
 
   @override
   State<AgyAppShell> createState() => _AgyAppShellState();
@@ -79,6 +86,8 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
   double? _inspectorWidthBeforeDrag;
   bool? _inspectorExpandedBeforeDrag;
   int _lastConversationSwitchEpoch = 0;
+  List<FileDiffItem>? _lastWarmedDiffs;
+  bool _autoUpdatePromptScheduled = false;
 
   @override
   void initState() {
@@ -88,6 +97,10 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
     widget.controller.mainConversationChanges.addListener(
       _onMainConversationChanged,
     );
+    widget.controller.workspaceChanges.addListener(_maybeWarmActiveDiffs);
+    widget.controller.appUpdater.addListener(_maybeAutoPromptUpdate);
+    _maybeWarmActiveDiffs();
+    _maybeAutoPromptUpdate();
   }
 
   @override
@@ -98,13 +111,51 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
       oldWidget.controller.mainConversationChanges.removeListener(
         _onMainConversationChanged,
       );
+      oldWidget.controller.workspaceChanges.removeListener(
+        _maybeWarmActiveDiffs,
+      );
+      oldWidget.controller.appUpdater.removeListener(_maybeAutoPromptUpdate);
       widget.controller.settingsChanges.addListener(_syncInspectorWidth);
       widget.controller.mainConversationChanges.addListener(
         _onMainConversationChanged,
       );
+      widget.controller.workspaceChanges.addListener(_maybeWarmActiveDiffs);
+      widget.controller.appUpdater.addListener(_maybeAutoPromptUpdate);
       _lastConversationSwitchEpoch = widget.controller.conversationSwitchEpoch;
+      _lastWarmedDiffs = null;
       _syncInspectorWidth();
+      _maybeWarmActiveDiffs();
+      _maybeAutoPromptUpdate();
     }
+  }
+
+  void _maybeAutoPromptUpdate() {
+    if (!widget.debugAllowAutoUpdatePrompt &&
+        Platform.environment.containsKey('FLUTTER_TEST')) {
+      return;
+    }
+    if (_autoUpdatePromptScheduled || !mounted || settingsOpen) return;
+    final ctrl = widget.controller;
+    if (ctrl.isInTray) return;
+    if (!ctrl.appUpdater.shouldAutoPrompt) return;
+    _autoUpdatePromptScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _autoUpdatePromptScheduled = false;
+      if (!mounted || settingsOpen || ctrl.isInTray) return;
+      if (!ctrl.appUpdater.shouldAutoPrompt) return;
+      unawaited(showAppUpdateDialog(context, ctrl.appUpdater));
+    });
+  }
+
+  void _maybeWarmActiveDiffs() {
+    final ctrl = widget.controller;
+    if (ctrl.isInTray || Platform.environment.containsKey('FLUTTER_TEST')) {
+      return;
+    }
+    final diffs = ctrl.activeDiffs;
+    if (diffs.isEmpty || identical(_lastWarmedDiffs, diffs)) return;
+    _lastWarmedDiffs = diffs;
+    warmSharedInspectorDiffs(diffs);
   }
 
   void _onMainConversationChanged() {
@@ -254,7 +305,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
             ),
             child,
           ),
-          child: child,
+          child: RepaintBoundary(child: child),
         );
       },
       pageBuilder: (context, animation, secondaryAnimation) {
@@ -271,10 +322,13 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
               insetPadding: const EdgeInsets.all(24),
               constraints: const BoxConstraints(maxWidth: 1020, maxHeight: 740),
               backgroundColor: scheme.surfaceContainerLowest,
-              elevation: 20,
-              shadowColor: Colors.black.withValues(alpha: 0.55),
+              elevation: 4,
+              shadowColor: Colors.black.withValues(alpha: 0.38),
               shape: RoundedRectangleBorder(
                 borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+                side: BorderSide(
+                  color: scheme.outlineVariant.withValues(alpha: 0.45),
+                ),
               ),
               clipBehavior: Clip.antiAlias,
               child: SettingsPage(
@@ -296,6 +350,8 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
     widget.controller.mainConversationChanges.removeListener(
       _onMainConversationChanged,
     );
+    widget.controller.workspaceChanges.removeListener(_maybeWarmActiveDiffs);
+    widget.controller.appUpdater.removeListener(_maybeAutoPromptUpdate);
     searchCtrl.dispose();
     sidebarSearchFocus.dispose();
     _inspectorWidthNotifier.dispose();
@@ -557,30 +613,33 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
           backgroundColor: scheme.surfaceContainerLow,
           body: Stack(
             children: [
-              Column(
-                children: [
-                  if (theme.platform == TargetPlatform.windows)
-                    _buildDesktopTitleBar(context, ctrl),
-                  ShellBanner(ctrl),
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.all(8),
-                      child: LayoutBuilder(
-                        builder: (context, constraints) =>
-                            ValueListenableBuilder<double?>(
-                              valueListenable: _inspectorWidthNotifier,
-                              builder: (context, draggedWidth, _) =>
-                                  _buildWorkspace(
-                                    context,
-                                    ctrl,
-                                    constraints.maxWidth,
-                                    draggedWidth,
-                                  ),
-                            ),
+              TickerMode(
+                enabled: !settingsOpen,
+                child: Column(
+                  children: [
+                    if (theme.platform == TargetPlatform.windows)
+                      _buildDesktopTitleBar(context, ctrl),
+                    ShellBanner(ctrl),
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: LayoutBuilder(
+                          builder: (context, constraints) =>
+                              ValueListenableBuilder<double?>(
+                                valueListenable: _inspectorWidthNotifier,
+                                builder: (context, draggedWidth, _) =>
+                                    _buildWorkspace(
+                                      context,
+                                      ctrl,
+                                      constraints.maxWidth,
+                                      draggedWidth,
+                                    ),
+                              ),
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
               ShellNoticeToast(ctrl),
             ],
@@ -696,12 +755,10 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
     final windowResizing =
         _lastLayoutWidth != null && (_lastLayoutWidth! - width).abs() > 0.5;
     _lastLayoutWidth = width;
-    final duration =
-        (windowResizing ||
+    final animatePanels =
+        !(windowResizing ||
             _inspectorHandleNotifier.value.dragging ||
-            MediaQuery.disableAnimationsOf(context))
-        ? Duration.zero
-        : ExpressiveMotion.durationFast;
+            MediaQuery.disableAnimationsOf(context));
 
     final widths = (
       sidebar: hideSidebar ? 0.0 : _sidebarWidth,
@@ -712,7 +769,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
         ? null
         : Padding(
             padding: const EdgeInsets.only(right: _splitGap),
-            child: AppSidebar(this, ctrl),
+            child: RepaintBoundary(child: AppSidebar(this, ctrl)),
           );
     final split = showSplit
         ? Padding(
@@ -766,42 +823,21 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
           )
         : null;
 
-    // Interpolate the widths together to keep the middle pane usable while
-    // the sidebar and auxiliary panes enter or leave at the same time.
-    return TweenAnimationBuilder<WorkspaceWidths>(
-      tween: WorkspaceWidthsTween(widths),
-      duration: duration,
-      curve: ExpressiveMotion.emphasizedDecelerate,
-      child: MainWorkspace(
+    // Interpolate the widths together on a single M3E spatial spring (with a
+    // 2-frame pre-warm when opening the inspector from closed).
+    return WorkspaceSplitAnimator(
+      widths: widths,
+      animate: animatePanels,
+      keepAliveScope: (ctrl, ctrl.serverContext, ctrl.isInTray),
+      main: MainWorkspace(
         this,
         ctrl,
         showInspector: showInspector,
         showSidebarExpand: hideSidebar && canShowSidebar,
       ),
-      builder: (context, current, main) => Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          WorkspacePanel(
-            width: current.sidebar,
-            targetWidth: widths.sidebar,
-            alignment: Alignment.centerRight,
-            child: sidebar,
-          ),
-          Expanded(key: const ValueKey('main-workspace'), child: main!),
-          WorkspacePanel(
-            width: current.split,
-            targetWidth: widths.split,
-            alignment: Alignment.centerLeft,
-            child: split,
-          ),
-          WorkspacePanel(
-            width: current.inspector,
-            targetWidth: widths.inspector,
-            alignment: Alignment.centerLeft,
-            child: inspector,
-          ),
-        ],
-      ),
+      sidebar: sidebar,
+      split: split,
+      inspector: inspector,
     );
   }
 

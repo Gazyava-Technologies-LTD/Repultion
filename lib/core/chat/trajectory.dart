@@ -1100,21 +1100,45 @@ class TrajectoryController {
             const <dynamic>[];
         for (final sec in rawSections) {
           if (sec is! Map<String, dynamic>) continue;
-          if (sec['key']?.toString() != 'background_tasks') continue;
+          final secKey = sec['key']?.toString() ?? '';
           final rawItems = sec['items'] as List<dynamic>? ?? const <dynamic>[];
           final rawIndices = sec['indices'] as List<dynamic>?;
           final totalLen =
               ((sec['totalLength'] ?? sec['total_length']) as num?)?.toInt();
-          _state.activeAccumulatedBackgroundTaskSlots =
-              applySparseIndexedSlots(
-                current: _state.activeAccumulatedBackgroundTaskSlots,
-                incoming: rawItems,
-                indices: rawIndices,
-                totalLength: totalLen,
-                parse: (raw) => raw is Map<String, dynamic>
-                    ? BackgroundTaskItem.fromAccumulatedItem(raw)
-                    : null,
-              );
+          if (secKey == 'background_tasks') {
+            _state.activeAccumulatedBackgroundTaskSlots =
+                applySparseIndexedSlots(
+                  current: _state.activeAccumulatedBackgroundTaskSlots,
+                  incoming: rawItems,
+                  indices: rawIndices,
+                  totalLength: totalLen,
+                  parse: (raw) => raw is Map<String, dynamic>
+                      ? BackgroundTaskItem.fromAccumulatedItem(raw)
+                      : null,
+                );
+          } else if (secKey == 'active_goal') {
+            _state.activeGoalSlots = applySparseIndexedSlots(
+              current: _state.activeGoalSlots,
+              incoming: rawItems,
+              indices: rawIndices,
+              totalLength: totalLen,
+              parse: (raw) => raw is Map<String, dynamic>
+                  ? ActiveGoalItem.fromAccumulatedItem(raw, forceActive: true)
+                  : null,
+            );
+            _state.activeHasLiveGoalsUpdate = true;
+          } else if (secKey == 'all_goals') {
+            _state.allGoalSlots = applySparseIndexedSlots(
+              current: _state.allGoalSlots,
+              incoming: rawItems,
+              indices: rawIndices,
+              totalLength: totalLen,
+              parse: (raw) => raw is Map<String, dynamic>
+                  ? ActiveGoalItem.fromAccumulatedItem(raw)
+                  : null,
+            );
+            _state.activeHasLiveGoalsUpdate = true;
+          }
         }
       }
       final detailed = ConversationState.runStateDetailed(

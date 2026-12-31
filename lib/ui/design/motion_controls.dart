@@ -374,7 +374,7 @@ class ExpressiveFadeSlideSwitcher extends StatelessWidget {
     return RepaintBoundary(
       child: AnimatedSwitcher(
         duration: reduceMotion ? Duration.zero : duration,
-        switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+        switchInCurve: ExpressiveMotion.spatialFastCurve,
         switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
         layoutBuilder: (current, previous) {
           Widget wrap(Widget page, {required bool active}) => ExcludeFocus(

@@ -165,6 +165,7 @@ class AccountController {
           isPro: a.isPro,
           label: a.label.isNotEmpty ? a.label : 'Default',
           isolated: false,
+          sharedQuotaSubscription: a.sharedQuotaSubscription,
         );
       } else if (a.isolated && seenIds.add(a.id)) {
         rawIsolated.add(a);
@@ -248,6 +249,55 @@ class AccountController {
 
   List<AccountProfile> get proAccounts =>
       _readAccounts().where((a) => a.isPro).toList();
+
+  bool isSharedQuotaSubscriptionFor(AccountProfile account) =>
+      account.sharedQuotaSubscription ||
+      _session.settings.sharedQuotaSubscription;
+
+  bool isSharedQuotaSubscriptionForId(String accountId) {
+    final target = _readAccounts().where((a) => a.id == accountId).firstOrNull;
+    if (target != null) return isSharedQuotaSubscriptionFor(target);
+    return _session.settings.sharedQuotaSubscription;
+  }
+
+  Future<bool> setAccountSharedQuotaSubscription(
+    String accountId,
+    bool enabled,
+  ) {
+    final visible = _readAccounts();
+    final target = visible.where((a) => a.id == accountId).firstOrNull;
+    if (target == null) return Future.value(false);
+
+    final legacyGlobal = _session.settings.sharedQuotaSubscription;
+    final list = List<AccountProfile>.from(_session.settings.accounts);
+
+    // Ensure every visible account exists in persisted settings when migrating
+    // off the legacy global flag so disabling one account keeps others intact.
+    if (legacyGlobal) {
+      for (final acc in visible) {
+        final idx = list.indexWhere((a) => a.id == acc.id);
+        if (idx < 0) {
+          list.add(acc.copyWith(sharedQuotaSubscription: true));
+        } else if (!list[idx].sharedQuotaSubscription) {
+          list[idx] = list[idx].copyWith(sharedQuotaSubscription: true);
+        }
+      }
+    }
+
+    final idx = list.indexWhere((a) => a.id == target.id);
+    if (idx < 0) {
+      list.add(target.copyWith(sharedQuotaSubscription: enabled));
+    } else {
+      list[idx] = list[idx].copyWith(sharedQuotaSubscription: enabled);
+    }
+
+    return _saveClientSettings(
+      _session.settings.copyWith(
+        accounts: list,
+        sharedQuotaSubscription: false,
+      ),
+    );
+  }
 
   ModelOption? get selectedModelOption {
     final available = [...models, ..._readCustomModelOptions()];

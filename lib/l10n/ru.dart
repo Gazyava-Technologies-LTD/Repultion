@@ -2181,5 +2181,52 @@ const russian = <String, String>{
       'Десктопный клиент Repultion для Antigravity.',
   'This project wouldn\'t be possible without these people':
       'Этот проект не был бы возможен без этих людей',
+  'Special thanks': 'Особая благодарность',
   'Organization': 'Организация',
+
+  // Active goals & account verification
+  '{0} active goal': '{0} активная цель',
+  '{0} active goals': '{0} активных целей',
+  'Verification required': 'Требуется проверка',
+  'Complete verification': 'Пройти проверку',
+  'Please verify your account to continue using Antigravity.':
+      'Чтобы продолжить работу в Antigravity, пройдите проверку аккаунта.',
+  'Learn more': 'Подробнее',
+
+  // Updater UI & prompt intervals
+  'App version': 'Версия приложения',
+  'New version available': 'Доступна новая версия',
+  'Check failed': 'Ошибка проверки',
+  'You are using the latest version': 'Установлена последняя версия',
+  'Update prompts': 'Напоминания об обновлениях',
+  'How often to prompt automatically when a new Repultion release is available.':
+      'Как часто автоматически предлагать установку новой версии Repultion.',
+  'Daily': 'Ежедневно',
+  'Every 3 days': 'Раз в 3 дня',
+  'Weekly': 'Еженедельно',
+  'macOS App': 'Приложение macOS',
+  'Linux AppImage': 'Linux AppImage',
+
+  // SSH key picker
+  'Select SSH private key': 'Выберите приватный SSH-ключ',
+  'SSH key (optional)': 'SSH-ключ (необязательно)',
+  'Choose key…': 'Выбрать ключ…',
+  'Clear SSH key': 'Убрать SSH-ключ',
+  'Save host': 'Сохранить хост',
+  'Could not save SSH host.': 'Не удалось сохранить SSH-хост.',
+  'Invalid SSH key path.': 'Некорректный путь к SSH-ключу.',
+  'Invalid SSH host or key path.': 'Некорректный SSH-хост или путь к ключу.',
+  'Key: {0}': 'Ключ: {0}',
+
+  // Family / shared quota tracking
+  'Tracking accuracy': 'Точность учёта',
+  'Filter out quota spent on other devices or by family group members.':
+      'Отфильтровывать расход лимита на других устройствах или участниками семейной группы.',
+  'Shared / family subscription': 'Семейная / общая подписка',
+  'Count limit burn only during local activity and skip initial cold-start seeding.':
+      'Учитывать расход лимита только во время локальной активности и не записывать остаток при запуске.',
+  'External': 'Внешний',
+  'Active conversation tokens': 'Токены активного диалога',
+  'Exact local token count (unaffected by shared quota).':
+      'Точный локальный подсчёт токенов (не зависит от общего лимита).',
 };

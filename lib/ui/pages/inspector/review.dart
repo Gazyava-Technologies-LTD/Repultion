@@ -11,6 +11,7 @@ import '../../widgets/code_syntax.dart';
 import '../../widgets/dialog_lifecycle.dart';
 import '../../widgets/file_icon.dart';
 
+import 'diff_store.dart';
 import 'navigation.dart';
 import 'review_cache.dart';
 import 'overview.dart';
@@ -152,13 +153,24 @@ class InspectorReviewTab extends StatelessWidget {
         );
       }
       final collapsed = state.diffs.collapsedDiffUris.contains(d.uri);
-      final cachedDiff = state.diffs.cachedDiffOrScheduleAsync(d, schedule: false);
+      // Allow synchronous small-file diffing only for the first 12 files so
+      // opening Review on 60+ files never blocks Frame 1 with dozens of
+      // offscreen diff computations.
+      final cachedDiff = state.diffs.cachedDiffOrScheduleAsync(
+        d,
+        schedule: i < 12 &&
+            d.originalContent.length + d.modifiedContent.length <
+                asyncInspectorDiffThreshold,
+      );
       cachedDiffs[i] = cachedDiff;
       if (cachedDiff == null) {
         reviewTotalsPartial = true;
       }
       final failed = state.diffs.diffFailed(d.uri);
-      final oversized = state.diffs.isOversized(d.uri);
+      final oversized =
+          state.diffs.isOversized(d.uri) ||
+          state.diffs.isStatsOversized(d.uri) ||
+          estimatedDiffBytesForItem(d) > ReviewDiffStore.visibleDiffMaxBytes;
       final evicted =
           cachedDiff == null &&
           state.diffs.wasRequested(d.uri) &&
@@ -961,117 +973,123 @@ class InspectorReviewTab extends StatelessWidget {
               ),
             ),
             Expanded(
-              child: ListView.builder(
-                itemCount: diffs.length,
-                itemBuilder: (context, i) {
+              child: SmoothScroll(
+                builder: (context, editsScrollCtrl) => ListView.builder(
+                  controller: editsScrollCtrl,
+                  itemCount: diffs.length,
+                  itemBuilder: (context, i) {
                   final d = diffs[i];
                   final isSelected = d.uri == activeUri;
                   final relDir = state.relativeDirFor(d.uri, ctrl);
                   final selectedColor = scheme.onSecondaryContainer;
+                  final itemRadius = ExpressiveShape.radius(
+                    ExpressiveShape.medium,
+                  );
                   return Padding(
                     padding: const EdgeInsets.only(bottom: 2),
-                    child: Material(
-                      color: isSelected
-                          ? scheme.secondaryContainer
-                          : Colors.transparent,
-                      animationDuration: Duration.zero,
-                      borderRadius: ExpressiveShape.radius(
-                        ExpressiveShape.medium,
-                      ),
-                      clipBehavior: Clip.hardEdge,
-                    child: InkWell(
-                      onTap: () {
-                        state.updatePanel(() {
-                          state.diffs.selectedDiffUri = d.uri;
-                          state.diffs.collapsedDiffUris.remove(d.uri);
-                          state.diffs.allowRetry(d.uri);
-                          if (closeAfterSelect) {
-                            state.showReviewSidebarNarrow = false;
-                          }
-                        });
-                        WidgetsBinding.instance.addPostFrameCallback((_) {
-                          if (state.mounted) state.scrollToDiffFile(d.uri);
-                        });
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
-                        ),
-                        child: Row(
-                          children: [
-                            AgyFileIcon(
-                              d.uri,
-                              size: 13,
-                              color: isSelected ? selectedColor : null,
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Tooltip(
-                                message: fileUriToPath(d.uri),
-                                excludeFromSemantics: true,
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      d.displayName,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: textTheme.labelMedium?.copyWith(
-                                        color: isSelected
-                                            ? selectedColor
-                                            : scheme.onSurface,
-                                      ),
-                                    ),
-                                    if (relDir.isNotEmpty)
+                    child: DecoratedBox(
+                      decoration: isSelected
+                          ? BoxDecoration(
+                              color: scheme.secondaryContainer,
+                              borderRadius: itemRadius,
+                            )
+                          : const BoxDecoration(),
+                      child: InkWell(
+                        borderRadius: itemRadius,
+                        onTap: () {
+                          state.updatePanel(() {
+                            state.diffs.selectedDiffUri = d.uri;
+                            state.diffs.collapsedDiffUris.remove(d.uri);
+                            state.diffs.allowRetry(d.uri);
+                            if (closeAfterSelect) {
+                              state.showReviewSidebarNarrow = false;
+                            }
+                          });
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (state.mounted) state.scrollToDiffFile(d.uri);
+                          });
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          child: Row(
+                            children: [
+                              AgyFileIcon(
+                                d.uri,
+                                size: 13,
+                                color: isSelected ? selectedColor : null,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Tooltip(
+                                  message: fileUriToPath(d.uri),
+                                  excludeFromSemantics: true,
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
                                       Text(
-                                        relDir,
+                                        d.displayName,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: textTheme.bodySmall?.copyWith(
+                                        style: textTheme.labelMedium?.copyWith(
                                           color: isSelected
                                               ? selectedColor
-                                              : scheme.onSurfaceVariant,
+                                              : scheme.onSurface,
                                         ),
                                       ),
-                                  ],
+                                      if (relDir.isNotEmpty)
+                                        Text(
+                                          relDir,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: textTheme.bodySmall?.copyWith(
+                                            color: isSelected
+                                                ? selectedColor
+                                                : scheme.onSurfaceVariant,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
                                 ),
                               ),
-                            ),
-                            const SizedBox(width: 4),
-                            Builder(
-                              builder: (_) {
-                                final isNew = d.isNewFile;
-                                final isDel =
-                                    d.modifiedContent.isEmpty &&
-                                    d.originalContent.isNotEmpty;
-                                final letter = isNew
-                                    ? 'U'
-                                    : (isDel ? 'D' : 'M');
-                                final color = isSelected
-                                    ? selectedColor
-                                    : isNew
-                                    ? diffAddedForeground(scheme.brightness)
-                                    : isDel
-                                    ? diffRemovedForeground(scheme.brightness)
-                                    : scheme.primary;
-                                return Text(
-                                  letter,
-                                  style: textTheme.labelSmall?.copyWith(
-                                    fontFamily: kCodeFontFamily,
-                                    fontWeight: FontWeight.w700,
-                                    color: color,
-                                  ),
-                                );
-                              },
-                            ),
-                          ],
+                              const SizedBox(width: 4),
+                              Builder(
+                                builder: (_) {
+                                  final isNew = d.isNewFile;
+                                  final isDel =
+                                      d.modifiedContent.isEmpty &&
+                                      d.originalContent.isNotEmpty;
+                                  final letter = isNew
+                                      ? 'U'
+                                      : (isDel ? 'D' : 'M');
+                                  final color = isSelected
+                                      ? selectedColor
+                                      : isNew
+                                      ? diffAddedForeground(scheme.brightness)
+                                      : isDel
+                                      ? diffRemovedForeground(scheme.brightness)
+                                      : scheme.primary;
+                                  return Text(
+                                    letter,
+                                    style: textTheme.labelSmall?.copyWith(
+                                      fontFamily: kCodeFontFamily,
+                                      fontWeight: FontWeight.w700,
+                                      color: color,
+                                    ),
+                                  );
+                                },
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                );
+                  );
               },
+            ),
             ),
             ),
           ],

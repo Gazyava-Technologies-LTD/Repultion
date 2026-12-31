@@ -1027,9 +1027,10 @@ exit 1
 
   test('UP-18: unsupported linux package kinds are removed', () {
     final names = AppInstallKind.values.map((k) => k.name).toSet();
-    expect(names, isNot(contains('linuxAppImage')));
     expect(names, isNot(contains('linuxDeb')));
     expect(names, isNot(contains('linuxRpm')));
+    expect(names, contains('linuxAppImage'));
+    expect(names, contains('macosBundle'));
     expect(names, contains('linuxReadOnly'));
     expect(names, contains('linuxPortable'));
   });

@@ -39,6 +39,8 @@ pub struct SshRemoteDescriptor {
     pub description: String,
     #[serde(rename = "type")]
     pub kind: String,
+    #[serde(skip_serializing_if = "String::is_empty", default)]
+    pub identity_file: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,11 +94,60 @@ impl ConnectedSshSession {
 pub struct SshRemoteManager {
     sessions: Arc<Mutex<HashMap<String, ConnectedSshSession>>>,
     saved: Mutex<HashMap<String, SshRemoteDescriptor>>,
+    storage_path: Mutex<Option<PathBuf>>,
 }
 
 impl SshRemoteManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn configure_storage(&self, data_dir: Option<&std::path::Path>) {
+        let next_path = data_dir.map(|d| d.join("ssh_remotes.json"));
+        *lock_or_recover(&self.storage_path) = next_path.clone();
+        let Some(path) = next_path else {
+            return;
+        };
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        let Ok(list) = serde_json::from_str::<Vec<SshRemoteDescriptor>>(&raw) else {
+            log_line(
+                "WARN",
+                "SSH_REMOTE",
+                &format!("ignoring malformed {}", path.display()),
+            );
+            return;
+        };
+        let mut guard = lock_or_recover(&self.saved);
+        for desc in list {
+            if !desc.remote_multi_hop.trim().is_empty() {
+                guard.insert(desc.remote_multi_hop.clone(), desc);
+            }
+        }
+    }
+
+    fn persist_saved_best_effort(&self) {
+        let Some(path) = lock_or_recover(&self.storage_path).clone() else {
+            return;
+        };
+        let items: Vec<SshRemoteDescriptor> = lock_or_recover(&self.saved)
+            .values()
+            .cloned()
+            .collect();
+        let Ok(json) = serde_json::to_string_pretty(&items) else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = path.with_extension(format!("json.tmp.{}", Uuid::new_v4().simple()));
+        if std::fs::write(&tmp, json.as_bytes()).is_ok()
+            && std::fs::rename(&tmp, &path).is_err()
+        {
+            let _ = std::fs::copy(&tmp, &path);
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 
     pub fn client_for(&self, remote_id: &str) -> Option<ConnectClient> {
@@ -133,9 +184,28 @@ impl SshRemoteManager {
         let Some(desc_val) = body.get("descriptor") else {
             return;
         };
-        if let Ok(desc) = serde_json::from_value::<SshRemoteDescriptor>(desc_val.clone()) {
-            if !desc.remote_multi_hop.trim().is_empty() {
-                lock_or_recover(&self.saved).insert(desc.remote_multi_hop.clone(), desc);
+        if let Ok(mut desc) = serde_json::from_value::<SshRemoteDescriptor>(desc_val.clone()) {
+            let trimmed_hop = desc.remote_multi_hop.trim().to_string();
+            if !trimmed_hop.is_empty() {
+                let clear_identity = body
+                    .get("clearIdentityFile")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                desc.remote_multi_hop = trimmed_hop.clone();
+                desc.identity_file = desc.identity_file.trim().to_string();
+                {
+                    let mut saved = lock_or_recover(&self.saved);
+                    if desc.identity_file.is_empty() && !clear_identity {
+                        if let Some(prev) = saved.get(&trimmed_hop) {
+                            let prev_key = prev.identity_file.trim();
+                            if !prev_key.is_empty() {
+                                desc.identity_file = prev_key.to_string();
+                            }
+                        }
+                    }
+                    saved.insert(trimmed_hop, desc);
+                }
+                self.persist_saved_best_effort();
             }
         }
     }
@@ -167,12 +237,42 @@ impl SshRemoteManager {
         }
     }
 
-    pub async fn connect_remote(&self, raw_multi_hop: &str) -> CoreResult<String> {
+    pub fn resolve_effective_identity_file(
+        &self,
+        normalized_hop: &str,
+        raw_identity_file: Option<&str>,
+        clear_identity_file: bool,
+    ) -> Option<String> {
+        if let Some(explicit) = raw_identity_file.map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(explicit.to_owned());
+        }
+        if clear_identity_file {
+            return None;
+        }
+        lock_or_recover(&self.saved)
+            .get(normalized_hop)
+            .map(|d| d.identity_file.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    pub async fn connect_remote(
+        &self,
+        raw_multi_hop: &str,
+        raw_identity_file: Option<&str>,
+        clear_identity_file: bool,
+    ) -> CoreResult<String> {
         let target = parse_ssh_target(raw_multi_hop)?;
 
         if self.has_remote(&target.remote_id) {
             return Ok(target.remote_id);
         }
+
+        let effective_identity_raw = self.resolve_effective_identity_file(
+            &target.normalized_hop,
+            raw_identity_file,
+            clear_identity_file,
+        );
+        let identity_path = validate_ssh_identity_file(effective_identity_raw.as_deref())?;
 
         let socks_port = allocate_loopback_port().await?;
         let artifacts = resolve_linux_artifacts().await;
@@ -200,6 +300,12 @@ impl SshRemoteManager {
             .arg("ServerAliveInterval=15")
             .arg("-o")
             .arg("ServerAliveCountMax=3");
+        if let Some(ref key_path) = identity_path {
+            cmd.arg("-i")
+                .arg(key_path)
+                .arg("-o")
+                .arg("IdentitiesOnly=yes");
+        }
         if let Some(port) = target.port {
             cmd.arg("-p").arg(port.to_string());
         }
@@ -216,8 +322,10 @@ impl SshRemoteManager {
             "INFO",
             "SSH_REMOTE",
             &format!(
-                "spawning ssh tunnel dest={} port={:?} socks=127.0.0.1:{socks_port}",
-                target.destination, target.port
+                "spawning ssh tunnel dest={} port={:?} key_set={} socks=127.0.0.1:{socks_port}",
+                target.destination,
+                target.port,
+                identity_path.is_some()
             ),
         );
 
@@ -368,6 +476,10 @@ impl SshRemoteManager {
             name: target.display_name,
             description: format!("SSH · LS {}", discovery.ls_version),
             kind: "ssh".to_string(),
+            identity_file: identity_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
         };
 
         let session = ConnectedSshSession {
@@ -431,6 +543,55 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
         hash = hash.wrapping_mul(0x100000001b3);
     }
     hash
+}
+
+/// Validates an optional path to an SSH private key (`-i`) file, rejecting
+/// control characters, flag-like leading `-`, and missing or non-file paths.
+pub fn validate_ssh_identity_file(raw: Option<&str>) -> CoreResult<Option<PathBuf>> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    if raw.bytes().any(|b| b <= 0x1f || b == 0x7f) {
+        return Err(CoreError::InvalidInput(
+            "Invalid SSH key path: control characters are not allowed.".to_string(),
+        ));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.starts_with('-') {
+        return Err(CoreError::InvalidInput(
+            "Invalid SSH key path: path cannot start with '-'.".to_string(),
+        ));
+    }
+    let expanded = if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        let home = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from);
+        match home {
+            Some(base) => base.join(rest),
+            None => PathBuf::from(trimmed),
+        }
+    } else {
+        PathBuf::from(trimmed)
+    };
+    let meta = std::fs::metadata(&expanded).map_err(|_| {
+        CoreError::InvalidInput(format!(
+            "SSH key file not found: {}",
+            expanded.display()
+        ))
+    })?;
+    if !meta.is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "SSH key path is not a file: {}",
+            expanded.display()
+        )));
+    }
+    Ok(Some(expanded))
 }
 
 pub fn parse_ssh_target(raw: &str) -> CoreResult<ParsedSshTarget> {
@@ -1018,6 +1179,89 @@ fn kill_pid_best_effort(pid: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_ssh_identity_file_and_persists_saved_remotes() {
+        let dir = std::env::temp_dir().join(format!(
+            "repultion_ssh_key_test_{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key_path = dir.join("id_ed25519");
+        std::fs::write(&key_path, b"dummy-key").unwrap();
+
+        assert_eq!(validate_ssh_identity_file(None).unwrap(), None);
+        assert_eq!(validate_ssh_identity_file(Some("   ")).unwrap(), None);
+        assert_eq!(
+            validate_ssh_identity_file(Some(key_path.to_str().unwrap())).unwrap(),
+            Some(key_path.clone())
+        );
+
+        for bad in ["-oProxyCommand=calc", "key\nwhoami", dir.to_str().unwrap()] {
+            assert!(
+                validate_ssh_identity_file(Some(bad)).is_err(),
+                "must reject {bad:?}"
+            );
+        }
+        let missing = dir.join("does_not_exist");
+        assert!(validate_ssh_identity_file(Some(missing.to_str().unwrap())).is_err());
+
+        let mgr1 = SshRemoteManager::new();
+        mgr1.configure_storage(Some(&dir));
+        mgr1.save_remote_from_body(&json!({
+            "descriptor": {
+                "remoteMultiHop": "ssh://ubuntu@10.0.0.5:2222",
+                "name": "prod-box",
+                "type": "ssh",
+                "identityFile": key_path.to_str().unwrap(),
+            }
+        }));
+
+        let mgr2 = SshRemoteManager::new();
+        mgr2.configure_storage(Some(&dir));
+        let listed = mgr2.list_saved_json();
+        let arr = listed["remotes"].as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["remoteMultiHop"], "ssh://ubuntu@10.0.0.5:2222");
+        assert_eq!(arr[0]["identityFile"], key_path.to_str().unwrap());
+
+        // Re-saving the same host without specifying identityFile preserves
+        // the previously saved key; passing clearIdentityFile: true clears it.
+        mgr2.save_remote_from_body(&json!({
+            "descriptor": {
+                "remoteMultiHop": "ssh://ubuntu@10.0.0.5:2222",
+                "name": "prod-box",
+                "type": "ssh",
+            }
+        }));
+        assert_eq!(
+            mgr2.list_saved_json()["remotes"][0]["identityFile"],
+            key_path.to_str().unwrap()
+        );
+
+        // ConnectRemote fallback resolves saved key unless clear_identity_file is true.
+        assert_eq!(
+            mgr2.resolve_effective_identity_file("ssh://ubuntu@10.0.0.5:2222", None, false)
+                .as_deref(),
+            key_path.to_str()
+        );
+        assert_eq!(
+            mgr2.resolve_effective_identity_file("ssh://ubuntu@10.0.0.5:2222", None, true),
+            None
+        );
+
+        mgr2.save_remote_from_body(&json!({
+            "clearIdentityFile": true,
+            "descriptor": {
+                "remoteMultiHop": "ssh://ubuntu@10.0.0.5:2222",
+                "name": "prod-box",
+                "type": "ssh",
+            }
+        }));
+        assert!(mgr2.list_saved_json()["remotes"][0].get("identityFile").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn parses_ssh_targets_and_rejects_flag_injection() {

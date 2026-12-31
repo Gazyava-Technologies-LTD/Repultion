@@ -248,8 +248,28 @@ mixin SettingsApi {
   Future<({bool ok, String? remoteId, String? error})> connectRemote(
     String hostOrMultiHop, {
     String? name,
+    String? identityFile,
+    bool clearIdentityFile = false,
     bool save = false,
-  }) => remoteController.connectRemote(hostOrMultiHop, name: name, save: save);
+  }) => remoteController.connectRemote(
+    hostOrMultiHop,
+    name: name,
+    identityFile: identityFile,
+    clearIdentityFile: clearIdentityFile,
+    save: save,
+  );
+
+  Future<bool> saveRemoteHost(
+    String hostOrMultiHop, {
+    String? name,
+    String? identityFile,
+    bool clearIdentityFile = false,
+  }) => remoteController.saveRemoteHost(
+    hostOrMultiHop,
+    name: name,
+    identityFile: identityFile,
+    clearIdentityFile: clearIdentityFile,
+  );
 
   Future<bool> respondToRemotePrompt(String response) =>
       remoteController.respondToPrompt(response);

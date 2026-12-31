@@ -37,6 +37,10 @@ class FlutterWindow : public Win32Window {
   explicit FlutterWindow(const flutter::DartProject& project);
   virtual ~FlutterWindow();
 
+  // Notifies the focused Dart chat composer of a native paste trigger
+  // (WM_PASTE or synthetic Ctrl+V from Windows Clipboard History / Win+V).
+  void NotifyNativePaste();
+
  protected:
   // Win32Window:
   bool OnCreate() override;
@@ -67,6 +71,8 @@ class FlutterWindow : public Win32Window {
 
   // Native file drag-and-drop channel (IDropTarget / WM_DROPFILES -> Dart).
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> drop_channel_;
+  // Native paste trigger channel (WM_PASTE / Win+V Ctrl+V -> Dart).
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> paste_channel_;
   IDropTarget* drop_target_ = nullptr;
   HWND drop_target_hwnd_ = nullptr;
   bool is_dragging_files_ = false;

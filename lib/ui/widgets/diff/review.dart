@@ -14,6 +14,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../l10n/strings.dart';
 import '../../design/loading_indicator.dart';
+import '../../design/smooth_scroll.dart';
 import '../../theme.dart' show kCodeFontFamily;
 import '../file_icon.dart';
 
@@ -127,6 +128,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       String lang,
       List<DiffRow> visible,
       Map<int, int> hunkStarts,
+      int collapsedRowCount,
     })
   >
   _fileLayoutCache = {};
@@ -151,7 +153,85 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
   final TextEditingController commentCtrl = TextEditingController();
   final ValueNotifier<double> _hScrollOffset = ValueNotifier<double>(0.0);
 
+  ({double fontSize, double textScale, double charWidth, double singleLineH})?
+  _codeMetricsCache;
+  final Map<(String, int, double, double), double> _wrappedRowHeightCache = {};
+  double _lastCrossAxisExtent = 0.0;
+
   double get _rowHeight => codeLineHeight(context, widget.fontSize) + 2;
+
+  ({double charWidth, double singleLineH}) _codeMetricsFor(
+    TextStyle codeStyle,
+    TextScaler textScaler,
+  ) {
+    final textScale = textScaler.scale(14) / 14;
+    final cached = _codeMetricsCache;
+    if (cached != null &&
+        cached.fontSize == widget.fontSize &&
+        cached.textScale == textScale) {
+      return (charWidth: cached.charWidth, singleLineH: cached.singleLineH);
+    }
+    final tp = TextPainter(
+      text: TextSpan(text: 'WWWWWWWWWW', style: codeStyle),
+      maxLines: 1,
+      textDirection: TextDirection.ltr,
+      textScaler: textScaler,
+    )..layout();
+    final charW = math.max(4.0, tp.width / 10.0);
+    final singleH = tp.height;
+    tp.dispose();
+    _codeMetricsCache = (
+      fontSize: widget.fontSize,
+      textScale: textScale,
+      charWidth: charW,
+      singleLineH: singleH,
+    );
+    return (charWidth: charW, singleLineH: singleH);
+  }
+
+  static bool _isPureAscii(String text) {
+    for (var i = 0; i < text.length; i++) {
+      if (text.codeUnitAt(i) >= 0x80) return false;
+    }
+    return true;
+  }
+
+  double _wrappedRowHeight(
+    String text, {
+    required double codeMaxWidth,
+    required TextStyle codeStyle,
+    required TextScaler textScaler,
+    required double rowH,
+  }) {
+    final metrics = _codeMetricsFor(codeStyle, textScaler);
+    final minWrapH = math.max(rowH, metrics.singleLineH + 3.0);
+    if (text.isEmpty || codeMaxWidth <= 0 || !codeMaxWidth.isFinite) {
+      return minWrapH;
+    }
+    // Fast path: pure-ASCII lines whose conservative ASCII-W width fits
+    // strictly on 1 line skip TextPainter; non-ASCII (CJK, emoji, fullwidth)
+    // is measured via cached TextPainter so wide glyphs never clip or overlap.
+    if (_isPureAscii(text) &&
+        text.length * metrics.charWidth <= codeMaxWidth - 8.0) {
+      return minWrapH;
+    }
+    final widthBucket = codeMaxWidth.floor();
+    final textScale = textScaler.scale(14) / 14;
+    final key = (text, widthBucket, widget.fontSize, textScale);
+    final hit = _wrappedRowHeightCache[key];
+    if (hit != null) return hit;
+    final tp = TextPainter(
+      text: TextSpan(text: text, style: codeStyle),
+      textDirection: TextDirection.ltr,
+      textScaler: textScaler,
+    )..layout(maxWidth: codeMaxWidth);
+    final measured = math.max(minWrapH, tp.height.ceilToDouble() + 3.0);
+    tp.dispose();
+    if (_wrappedRowHeightCache.length >= 4096) {
+      _wrappedRowHeightCache.clear();
+    }
+    return _wrappedRowHeightCache[key] = measured;
+  }
 
   double get _gutterWidth {
     final longest = widget.files.fold<int>(
@@ -167,7 +247,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
     if (widget.scrollController != null) {
       scrollCtrl = widget.scrollController!;
     } else {
-      scrollCtrl = ScrollController();
+      scrollCtrl = SmoothScrollController();
       _ownsScrollCtrl = true;
     }
   }
@@ -225,6 +305,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
     String lang,
     List<DiffRow> visible,
     Map<int, int> hunkStarts,
+    int collapsedRowCount,
   })
   _fileLayoutFor(ReviewDiffFile f) {
     final hasHunkRevert = widget.onRevertHunk != null;
@@ -239,6 +320,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
         lang: cached.lang,
         visible: cached.visible,
         hunkStarts: cached.hunkStarts,
+        collapsedRowCount: cached.collapsedRowCount,
       );
     }
     final lang = languageFromPath(f.filePath);
@@ -254,12 +336,17 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       );
     }
     final hunkStarts = <int, int>{};
-    if (hasHunkRevert && visible.isNotEmpty) {
+    var collapsedRowCount = 0;
+    if (visible.isNotEmpty) {
       var hIdx = 0;
       var inChange = false;
       for (var vi = 0; vi < visible.length; vi++) {
         final k = visible[vi].kind;
-        if (k == DiffRowKind.added || k == DiffRowKind.removed) {
+        if (k == DiffRowKind.collapsed) {
+          collapsedRowCount++;
+          inChange = false;
+        } else if (hasHunkRevert &&
+            (k == DiffRowKind.added || k == DiffRowKind.removed)) {
           if (!inChange) {
             hunkStarts[vi] = hIdx++;
             inChange = true;
@@ -278,8 +365,14 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       lang: lang,
       visible: visible,
       hunkStarts: hunkStarts,
+      collapsedRowCount: collapsedRowCount,
     );
-    return (lang: lang, visible: visible, hunkStarts: hunkStarts);
+    return (
+      lang: lang,
+      visible: visible,
+      hunkStarts: hunkStarts,
+      collapsedRowCount: collapsedRowCount,
+    );
   }
 
   double _maxHorizontalScroll(BuildContext context) {
@@ -401,6 +494,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
     // Fast path: single fixed-extent code run covering all files.
     if (_codeRuns.length == 1 &&
         !_codeRuns.first.dynamicList &&
+        _codeRuns.first.yStarts.isNotEmpty &&
         _codeRuns.first.startFile == 0 &&
         _codeRuns.first.endFile == widget.files.length) {
       final run = _codeRuns.first;
@@ -476,6 +570,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       }
     } else if (_codeRuns.length == 1 &&
         !_codeRuns.first.dynamicList &&
+        _codeRuns.first.yStarts.isNotEmpty &&
         _codeRuns.first.startFile == 0 &&
         _codeRuns.first.endFile == widget.files.length) {
       exactOffset = _codeRuns.first.yStarts[idx];
@@ -489,23 +584,58 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       final rowH = _rowHeight;
       final hunkH = _hunkHeaderHeight;
       final collapsedH = _collapsedBarHeight;
+      final wrap = widget.wrapLines;
+      final textScaler = MediaQuery.textScalerOf(context);
+      final codeStyle = TextStyle(
+        fontFamily: kCodeFontFamily,
+        fontSize: widget.fontSize,
+        height: codeHeight,
+      );
+      final crossExtent = _lastCrossAxisExtent > 0
+          ? _lastCrossAxisExtent
+          : ((context.findRenderObject() as RenderBox?)?.size.width ?? 0.0);
+      final codeMaxWidth = math.max(
+        1.0,
+        crossExtent -
+            widget.padding.horizontal -
+            16.0 -
+            _gutterWidth -
+            diffSignWidth(context, widget.fontSize),
+      );
       for (var fi = 0; fi < idx; fi++) {
         final f = widget.files[fi];
         offset += _headerHeight;
         if (!f.collapsed && f.loading) {
           offset += _kLoadingCardHeight;
         } else if (!f.collapsed) {
-          final (:visible, :hunkStarts, lang: _) = _fileLayoutFor(f);
-          for (var i = 0; i < visible.length; i++) {
-            final r = visible[i];
-            if (r.kind == DiffRowKind.collapsed) {
-              offset += collapsedH;
+          final (:visible, :hunkStarts, :collapsedRowCount, lang: _) =
+              _fileLayoutFor(f);
+          if (visible.isNotEmpty) {
+            if (!wrap) {
+              offset +=
+                  collapsedRowCount * collapsedH +
+                  (visible.length - collapsedRowCount) * rowH +
+                  hunkStarts.length * hunkH +
+                  _kBottomCapHeight;
             } else {
-              offset += rowH;
-              if (hunkStarts.containsKey(i)) offset += hunkH;
+              for (var ri = 0; ri < visible.length; ri++) {
+                final r = visible[ri];
+                if (r.kind == DiffRowKind.collapsed) {
+                  offset += collapsedH;
+                } else {
+                  offset += _wrappedRowHeight(
+                    r.text,
+                    codeMaxWidth: codeMaxWidth,
+                    codeStyle: codeStyle,
+                    textScaler: textScaler,
+                    rowH: rowH,
+                  );
+                  if (hunkStarts.containsKey(ri)) offset += hunkH;
+                }
+              }
+              offset += _kBottomCapHeight;
             }
           }
-          if (visible.isNotEmpty) offset += _kBottomCapHeight;
         }
         offset += _kFileGap;
       }
@@ -518,9 +648,31 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       scrollCtrl.jumpTo(target);
       return;
     }
+    final delta = target - position.pixels;
+    final viewport = position.hasViewportDimension
+        ? position.viewportDimension
+        : 800.0;
+    // On far jumps across many files, teleport right next to the destination
+    // and glide the final 140px smoothly so Flutter never inflates thousands
+    // of intermediate code rows that flash past unseen.
+    if (delta.abs() > viewport * 1.2) {
+      final preTarget = (target - delta.sign * 140.0).clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      );
+      scrollCtrl.jumpTo(preTarget);
+      if ((target - preTarget).abs() > 1.0) {
+        scrollCtrl.animateTo(
+          target,
+          duration: const Duration(milliseconds: 140),
+          curve: Curves.easeOutCubic,
+        );
+      }
+      return;
+    }
     scrollCtrl.animateTo(
       target,
-      duration: const Duration(milliseconds: 220),
+      duration: const Duration(milliseconds: 200),
       curve: Curves.easeOutCubic,
     );
   }
@@ -829,6 +981,9 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
     required double gutterWidth,
     required double signWidth,
     required TextStyle gutterStyle,
+    required TextStyle addedSignStyle,
+    required TextStyle removedSignStyle,
+    required TextStyle contextSignStyle,
     required TextStyle codeStyle,
     required double rowH,
     required double hunkHeaderH,
@@ -848,6 +1003,11 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       DiffRowKind.added => colors.addedFg,
       DiffRowKind.removed => colors.removedFg,
       _ => Colors.transparent,
+    };
+    final signStyle = switch (row.kind) {
+      DiffRowKind.added => addedSignStyle,
+      DiffRowKind.removed => removedSignStyle,
+      _ => contextSignStyle,
     };
     final wordHiBg = switch (row.kind) {
       DiffRowKind.added => colors.addedWordHi,
@@ -869,6 +1029,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       hScrollOffset: _hScrollOffset,
       sign: sign,
       signColor: signColor,
+      signStyle: signStyle,
       lineNo: lineNo,
       canComment: lineNo != null,
       isCommenting: isCommenting,
@@ -980,10 +1141,27 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       addedWordHi: diffAddedWordHighlight(brightness),
       removedWordHi: diffRemovedWordHighlight(brightness),
     );
+    final addedSignStyle = gutterStyle.copyWith(
+      color: colors.addedFg,
+      fontWeight: FontWeight.w700,
+    );
+    final removedSignStyle = gutterStyle.copyWith(
+      color: colors.removedFg,
+      fontWeight: FontWeight.w700,
+    );
+    final contextSignStyle = gutterStyle.copyWith(
+      color: Colors.transparent,
+      fontWeight: FontWeight.w700,
+    );
 
     final files = widget.files;
     final fileLayouts = List<
-      ({String lang, List<DiffRow> visible, Map<int, int> hunkStarts})?
+      ({
+        String lang,
+        List<DiffRow> visible,
+        Map<int, int> hunkStarts,
+        int collapsedRowCount,
+      })?
     >.filled(files.length, null);
     final slivers = <Widget>[
       if (widget.padding.top > 0)
@@ -1030,7 +1208,11 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       final endFile = cursor;
       final runLen = endFile - startFile;
       final itemStarts = List<int>.filled(runLen + 1, 0);
-      var dynamicList = widget.wrapLines;
+      // Use SliverVariedExtentList even with line-wrapping enabled (falling
+      // back to SliverList only while an inline comment input is mounted) so
+      // far jumps and scrollbars skip offscreen files in O(1) without ever
+      // inflating unseen code rows.
+      var dynamicList = false;
       for (var li = 0; li < runLen; li++) {
         final fi = startFile + li;
         final file = files[fi];
@@ -1052,7 +1234,10 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
 
       List<double> yStarts = const [];
       List<double> yEnds = const [];
-      if (!dynamicList && startFile == 0 && endFile == files.length) {
+      if (!dynamicList &&
+          !widget.wrapLines &&
+          startFile == 0 &&
+          endFile == files.length) {
         yStarts = List<double>.filled(runLen, 0.0);
         yEnds = List<double>.filled(runLen, 0.0);
         var y = widget.padding.top;
@@ -1067,17 +1252,11 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
           } else if (!file.collapsed) {
             final layout = fileLayouts[fi];
             if (layout != null && layout.visible.isNotEmpty) {
-              for (var ri = 0; ri < layout.visible.length; ri++) {
-                if (layout.visible[ri].kind == DiffRowKind.collapsed) {
-                  h += collapsedBarH;
-                } else {
-                  h += rowH;
-                  if (hasRevertHunk && layout.hunkStarts.containsKey(ri)) {
-                    h += hunkHeaderH;
-                  }
-                }
-              }
-              h += _kBottomCapHeight;
+              h +=
+                  layout.collapsedRowCount * collapsedBarH +
+                  (layout.visible.length - layout.collapsedRowCount) * rowH +
+                  (hasRevertHunk ? layout.hunkStarts.length * hunkHeaderH : 0) +
+                  _kBottomCapHeight;
             }
           }
           yEnds[li] = y + h;
@@ -1142,6 +1321,9 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
             gutterWidth: gutterWidth,
             signWidth: signWidth,
             gutterStyle: gutterStyle,
+            addedSignStyle: addedSignStyle,
+            removedSignStyle: removedSignStyle,
+            contextSignStyle: contextSignStyle,
             codeStyle: codeStyle,
             rowH: rowH,
             hunkHeaderH: hunkHeaderH,
@@ -1149,6 +1331,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
         );
       }
 
+      final textScaler = MediaQuery.textScalerOf(context);
       slivers.add(
         dynamicList
             ? SliverList.builder(
@@ -1163,8 +1346,10 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                 itemCount: totalItems,
                 addAutomaticKeepAlives: false,
                 addRepaintBoundaries: false,
-                itemExtentBuilder: (flatIdx, _) {
+                itemExtentBuilder: (flatIdx, dimensions) {
                   if (flatIdx < 0 || flatIdx >= totalItems) return null;
+                  final crossExtent = dimensions.crossAxisExtent;
+                  if (crossExtent > 0) _lastCrossAxisExtent = crossExtent;
                   final li = _runFileIndexForFlatIndex(itemStarts, flatIdx);
                   final fi = startFile + li;
                   final file = files[fi];
@@ -1185,7 +1370,23 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                   final hasHunkHeader =
                       widget.onRevertHunk != null &&
                       layout.hunkStarts.containsKey(rowIdx);
-                  return hasHunkHeader ? rowH + hunkHeaderH : rowH;
+                  final effectiveRowH = widget.wrapLines
+                      ? _wrappedRowHeight(
+                          row.text,
+                          codeMaxWidth: math.max(
+                            1.0,
+                            crossExtent -
+                                widget.padding.horizontal -
+                                16.0 -
+                                gutterWidth -
+                                signWidth,
+                          ),
+                          codeStyle: codeStyle,
+                          textScaler: textScaler,
+                          rowH: rowH,
+                        )
+                      : rowH;
+                  return hasHunkHeader ? effectiveRowH + hunkHeaderH : effectiveRowH;
                 },
                 itemBuilder: buildRunItem,
               ),
@@ -1348,84 +1549,85 @@ class _ReviewHunkActions extends StatelessWidget {
         color: scheme.surfaceContainerLow,
         padding: const EdgeInsets.symmetric(horizontal: 10),
         alignment: Alignment.centerLeft,
-        child: LayoutBuilder(
-          builder: (context, constraints) => FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(minWidth: constraints.maxWidth),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    context.tr('Hunk {0}', [index + 1]),
-                    maxLines: 1,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      fontSize: 10.5,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      InkWell(
-                        borderRadius: BorderRadius.circular(5),
-                        onTap: onAccept,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 1,
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                hunkAccepted
-                                    ? Symbols.check_circle_rounded
-                                    : Symbols.check_rounded,
-                                size: 12,
-                                color: added,
-                              ),
-                              const SizedBox(width: 3),
-                              Text(
-                                hunkAccepted ? context.tr('Accepted') : context.tr('Accept'),
-                                style: Theme.of(context).textTheme.labelSmall
-                                    ?.copyWith(fontSize: 10.5, color: added),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      InkWell(
-                        borderRadius: BorderRadius.circular(5),
-                        onTap: onRevert,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 1,
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Symbols.undo_rounded, size: 12, color: removed),
-                              const SizedBox(width: 3),
-                              Text(
-                                context.tr('Revert'),
-                                style: Theme.of(context).textTheme.labelSmall
-                                    ?.copyWith(fontSize: 10.5, color: removed),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                context.tr('Hunk {0}', [index + 1]),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  fontSize: 10.5,
+                  color: scheme.onSurfaceVariant,
+                ),
               ),
             ),
-          ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    InkWell(
+                      borderRadius: BorderRadius.circular(5),
+                      onTap: onAccept,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              hunkAccepted
+                                  ? Symbols.check_circle_rounded
+                                  : Symbols.check_rounded,
+                              size: 12,
+                              color: added,
+                            ),
+                            const SizedBox(width: 3),
+                            Text(
+                              hunkAccepted
+                                  ? context.tr('Accepted')
+                                  : context.tr('Accept'),
+                              style: Theme.of(context).textTheme.labelSmall
+                                  ?.copyWith(fontSize: 10.5, color: added),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(5),
+                      onTap: onRevert,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Symbols.undo_rounded, size: 12, color: removed),
+                            const SizedBox(width: 3),
+                            Text(
+                              context.tr('Revert'),
+                              style: Theme.of(context).textTheme.labelSmall
+                                  ?.copyWith(fontSize: 10.5, color: removed),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );

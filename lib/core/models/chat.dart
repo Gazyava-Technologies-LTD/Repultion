@@ -7,6 +7,7 @@ import 'attachment.dart';
 import 'parsing.dart';
 import 'plugin.dart';
 import 'usage.dart' show StepTokenUsage;
+import 'verification.dart';
 
 class SlashCommandItem {
   const SlashCommandItem({
@@ -419,6 +420,7 @@ class ChatStep {
     this.mcpProgressMessage = '',
     this.mcpProgress,
     this.mcpProgressTotal,
+    this.verificationRequired,
     this.raw = const {},
   });
 
@@ -454,6 +456,7 @@ class ChatStep {
   final String mcpProgressMessage;
   final double? mcpProgress;
   final double? mcpProgressTotal;
+  final AccountVerificationInfo? verificationRequired;
   final Map<String, dynamic> raw;
 
   bool get isRunning =>
@@ -1312,18 +1315,24 @@ class ChatStep {
         if (fallbackStr.isNotEmpty && fallbackStr != msg) fallbackStr,
         if (errId.isNotEmpty) 'Error ID: $errId',
       ];
+      final verification = parseAccountVerificationRequired(
+        rawMap: json,
+        rawDetails: details,
+        fallbackText: [fullErr, shortErr, userMsg, fallbackStr].join('\n'),
+      );
       return ChatStep(
         index: index,
         kind: ChatStepKind.error,
         rawType: rawType,
         status: status,
-        title: 'Error',
+        title: verification != null ? 'Verification required' : 'Error',
         text: msg,
         codeOrOutput: extraParts.join('\n'),
         startedAt: startedAt,
         completedAt: completedAt,
         waitingForInteraction: waiting,
         requestedInteraction: reqInteraction,
+        verificationRequired: verification,
         raw: json,
       );
     }

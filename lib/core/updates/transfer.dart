@@ -7,6 +7,7 @@ import '../diag_reporter.dart';
 
 import 'integrity.dart';
 import 'releases.dart';
+import 'zip_piece_download.dart';
 
 const int _kMaxRedirects = 5;
 
@@ -279,6 +280,40 @@ class AppUpdateTransfer {
       }
       client.close(force: true);
     }
+  }
+
+  /// Attempts to assemble a ZIP archive incrementally from [baseZip] using HTTP
+  /// byte-range requests. Returns `null` when Range requests or entry reuse
+  /// are unavailable so the caller can fall back to [download].
+  Future<({int downloaded, int total})?> downloadDeltaZip(
+    String url, {
+    required File baseZip,
+    required File target,
+    required int generation,
+    required void Function(int received, int total) onProgress,
+    bool centralDirectoryFollowsData = true,
+  }) {
+    HttpClient? ownedClient;
+    return ZipPieceDownload.assemble(
+      httpClientFactory: _httpClientFactory,
+      url: url,
+      userAgent: 'Repultion/${_currentVersion()}',
+      base: baseZip,
+      target: target,
+      centralDirectoryFollowsData: centralDirectoryFollowsData,
+      onProgress: onProgress,
+      isCancelled: () => _isCancelled(generation),
+      onActiveClient: (client) {
+        if (client != null) {
+          ownedClient = client;
+          _activeDownloadClient = client;
+        } else if (ownedClient != null &&
+            identical(_activeDownloadClient, ownedClient)) {
+          _activeDownloadClient = null;
+          ownedClient = null;
+        }
+      },
+    );
   }
 
   Future<void> download(

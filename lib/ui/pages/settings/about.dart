@@ -7,9 +7,10 @@ import '../../../core/app_updater.dart' show kRepultionAppVersion;
 import '../../../core/services/github_contributors.dart';
 import '../../../l10n/strings.dart';
 import '../../design/design.dart';
+import '../../widgets/app_update_dialog.dart';
 import 'controls.dart';
 
-/// KeqDroid-inspired About page placed directly under Settings → Usage.
+/// About page placed directly under Settings → Usage.
 /// Displays Repultion app identity and the three core contributors resolved
 /// live by their permanent numeric GitHub IDs.
 class AboutSettings extends StatefulWidget {
@@ -28,6 +29,7 @@ class AboutSettings extends StatefulWidget {
 
 class _AboutSettingsState extends State<AboutSettings> {
   late List<RepultionContributor> _contributors;
+  late List<RepultionContributor> _specialThanks;
   late RepultionContributor _organization;
 
   GitHubContributorsService get _service =>
@@ -37,6 +39,7 @@ class _AboutSettingsState extends State<AboutSettings> {
   void initState() {
     super.initState();
     _contributors = _service.currentSnapshot;
+    _specialThanks = _service.currentSpecialThanksSnapshot;
     _organization = _service.currentOrganizationSnapshot;
     unawaited(_loadProfiles());
   }
@@ -44,12 +47,14 @@ class _AboutSettingsState extends State<AboutSettings> {
   Future<void> _loadProfiles() async {
     final results = await Future.wait<Object>([
       _service.fetchCoreContributors(),
+      _service.fetchSpecialThanks(),
       _service.fetchOrganization(),
     ]);
     if (!mounted) return;
     setState(() {
       _contributors = results[0] as List<RepultionContributor>;
-      _organization = results[1] as RepultionContributor;
+      _specialThanks = results[1] as List<RepultionContributor>;
+      _organization = results[2] as RepultionContributor;
     });
   }
 
@@ -73,7 +78,7 @@ class _AboutSettingsState extends State<AboutSettings> {
       title: context.tr('About'),
       subtitle: context.tr('Repultion desktop client for Antigravity.'),
       children: [
-        // Top app card + GitHub repository link (KeqDroid ExpressiveGroup style)
+        // Top app card + GitHub repository link
         ExpressiveGroup(
           children: [
             ExpressiveGroupTile(
@@ -166,11 +171,16 @@ class _AboutSettingsState extends State<AboutSettings> {
           ],
         ),
 
+        const SizedBox(height: 12),
+
+        // Version & update card
+        AppVersionUpdateCard(ctrl.appUpdater),
+
         ExpressiveSectionHeader(
           context.tr('This project wouldn\'t be possible without these people'),
         ),
 
-        // Core contributors list (3 pinned GitHub IDs, KeqDroid _AuthorGroup style)
+        // Core contributors list (3 pinned GitHub IDs)
         ExpressiveGroup(
           children: [
             for (var i = 0; i < _contributors.length; i++)
@@ -184,9 +194,26 @@ class _AboutSettingsState extends State<AboutSettings> {
           ],
         ),
 
+        ExpressiveSectionHeader(context.tr('Special thanks')),
+
+        // Special thanks card
+        ExpressiveGroup(
+          children: [
+            for (var i = 0; i < _specialThanks.length; i++)
+              _ContributorTile(
+                tileKey: ValueKey(
+                  'about_special_thanks_${_specialThanks[i].id}',
+                ),
+                contributor: _specialThanks[i],
+                accent: ExpressiveAccent.tertiary,
+                onTap: () => unawaited(_openUrl(_specialThanks[i].profileUrl)),
+              ),
+          ],
+        ),
+
         ExpressiveSectionHeader(context.tr('Organization')),
 
-        // Organization card in the same KeqDroid style
+        // Organization card
         ExpressiveGroup(
           children: [
             _ContributorTile(
