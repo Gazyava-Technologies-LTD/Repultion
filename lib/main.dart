@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:ui';
 
 import 'package:dynamic_color/dynamic_color.dart';
+import 'package:flutter/services.dart'
+    show MissingPluginException, PlatformException, SystemChannels;
 import 'package:material_ui/material_ui.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -37,11 +39,17 @@ String? parseWorkspaceArg(List<String> args) {
   return null;
 }
 
+const int kDesktopImageCacheMaxBytes = 40 << 20;
+const int kDesktopImageCacheMaxCount = 250;
+const int kDesktopSkiaResourceCacheMaxBytes = 48 * 1024 * 1024;
+
 Future<void> main(List<String> args) async {
   await runZonedGuarded<Future<void>>(() async {
     WidgetsFlutterBinding.ensureInitialized();
-    PaintingBinding.instance.imageCache.maximumSizeBytes = 32 * 1024 * 1024;
-    PaintingBinding.instance.imageCache.maximumSize = 128;
+    PaintingBinding.instance.imageCache.maximumSizeBytes =
+        kDesktopImageCacheMaxBytes;
+    PaintingBinding.instance.imageCache.maximumSize =
+        kDesktopImageCacheMaxCount;
 
     FlutterError.onError = (FlutterErrorDetails details) {
       reportCaughtError('FLUTTER', details.exceptionAsString(), details.stack, 'ERROR');
@@ -135,8 +143,49 @@ class _AgyClientAppState extends State<AgyClientApp>
     unawaited(widget.controller.setTrayThemeMode(_resolveEffectiveThemeMode()));
   }
 
+  static final bool _isDesktop =
+      Platform.isWindows || Platform.isLinux || Platform.isMacOS;
+  bool _lifecycleHidden = false;
+  bool _skiaCachePurged = false;
+
+  Future<void> _setSkiaResourceCacheMaxBytes(int bytes) async {
+    if (!_isDesktop) return;
+    try {
+      await SystemChannels.skia.invokeMethod<void>(
+        'Skia.setResourceCacheMaxBytes',
+        bytes,
+      );
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      return;
+    }
+  }
+
+  void _syncSkiaResourceCache() {
+    if (!_isDesktop) return;
+    final hidden = _lifecycleHidden || widget.controller.trayMode.value;
+    if (hidden && !_skiaCachePurged) {
+      _skiaCachePurged = true;
+      unawaited(_setSkiaResourceCacheMaxBytes(0));
+    } else if (!hidden && _skiaCachePurged) {
+      _skiaCachePurged = false;
+      unawaited(
+        _setSkiaResourceCacheMaxBytes(kDesktopSkiaResourceCacheMaxBytes),
+      );
+    }
+  }
+
   void _syncWindowFocusFromLifecycle(AppLifecycleState state) {
     widget.controller.setWindowFocused(state == AppLifecycleState.resumed);
+    final hidden =
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached;
+    if (hidden != _lifecycleHidden) {
+      setState(() => _lifecycleHidden = hidden);
+      _syncSkiaResourceCache();
+    }
   }
 
   Future<AppExitResponse> _onExitRequested() async {
@@ -150,7 +199,13 @@ class _AgyClientAppState extends State<AgyClientApp>
     WidgetsBinding.instance.addObserver(this);
     final initialLifecycle = WidgetsBinding.instance.lifecycleState;
     if (initialLifecycle != null) {
-      _syncWindowFocusFromLifecycle(initialLifecycle);
+      widget.controller.setWindowFocused(
+        initialLifecycle == AppLifecycleState.resumed,
+      );
+      _lifecycleHidden =
+          initialLifecycle == AppLifecycleState.hidden ||
+          initialLifecycle == AppLifecycleState.paused ||
+          initialLifecycle == AppLifecycleState.detached;
     }
     _lifecycleListener = AppLifecycleListener(
       onExitRequested: _onExitRequested,
@@ -167,8 +222,18 @@ class _AgyClientAppState extends State<AgyClientApp>
     _activePluginTheme = pt;
     _pluginThemeSig = _themeSignature(pt);
     widget.controller.addListener(_onControllerChanged);
+    widget.controller.trayMode.addListener(_syncSkiaResourceCache);
     widget.controller.cacheEvictionSignal.addListener(_clearRenderCaches);
     _syncNativeTrayTheme();
+    if (_isDesktop) {
+      final hidden = _lifecycleHidden || widget.controller.trayMode.value;
+      _skiaCachePurged = hidden;
+      unawaited(
+        _setSkiaResourceCacheMaxBytes(
+          hidden ? 0 : kDesktopSkiaResourceCacheMaxBytes,
+        ),
+      );
+    }
   }
 
   @override
@@ -176,10 +241,13 @@ class _AgyClientAppState extends State<AgyClientApp>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller == widget.controller) return;
     oldWidget.controller.removeListener(_onControllerChanged);
+    oldWidget.controller.trayMode.removeListener(_syncSkiaResourceCache);
     oldWidget.controller.cacheEvictionSignal.removeListener(_clearRenderCaches);
     widget.controller.addListener(_onControllerChanged);
+    widget.controller.trayMode.addListener(_syncSkiaResourceCache);
     widget.controller.cacheEvictionSignal.addListener(_clearRenderCaches);
     _onControllerChanged();
+    _syncSkiaResourceCache();
     _syncNativeTrayTheme();
   }
 
@@ -256,6 +324,7 @@ class _AgyClientAppState extends State<AgyClientApp>
     _lifecycleListener.dispose();
     WidgetsBinding.instance.removeObserver(this);
     widget.controller.cacheEvictionSignal.removeListener(_clearRenderCaches);
+    widget.controller.trayMode.removeListener(_syncSkiaResourceCache);
     widget.controller.removeListener(_onControllerChanged);
     widget.controller.dispose();
     super.dispose();
@@ -279,14 +348,19 @@ class _AgyClientAppState extends State<AgyClientApp>
           localizationsDelegates: GlobalMaterialLocalizations.delegates,
           debugShowCheckedModeBanner: false,
           themeMode: mode,
+          // AnimatedTheme rebuilds the entire widget tree on every frame during
+          // theme/accent switches; snap cleanly as in keqdroid.
+          themeAnimationDuration: Duration.zero,
           theme: _getCachedTheme(Brightness.light, lightDynamic),
           darkTheme: _getCachedTheme(Brightness.dark, darkDynamic),
           builder: (context, child) => RemoteImageSettings(
             controller: widget.controller,
             child: ValueListenableBuilder<bool>(
               valueListenable: widget.controller.trayMode,
-              builder: (context, inTray, child) =>
-                  TickerMode(enabled: !inTray, child: child!),
+              builder: (context, inTray, child) => TickerMode(
+                enabled: !inTray && !_lifecycleHidden,
+                child: child!,
+              ),
               child: child,
             ),
           ),

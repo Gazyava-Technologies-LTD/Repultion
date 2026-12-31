@@ -54,7 +54,7 @@ class _InspectorBackgroundTasksTabState
   static const double _kTaskListWidth = 248.0;
   static const double _kWideBreakpoint = 520.0;
 
-  final ScrollController _scrollCtrl = ScrollController();
+  final ScrollController _scrollCtrl = SmoothScrollController();
   Timer? _pollTimer;
   Timer? _copiedCmdTimer;
   String? _manualSelectedTaskId;

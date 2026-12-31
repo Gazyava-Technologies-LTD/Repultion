@@ -42,7 +42,7 @@ class MainWorkspace extends StatelessWidget {
           children: [
             AnimatedSwitcher(
               duration: motionDuration(context),
-              switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+              switchInCurve: ExpressiveMotion.spatialFastCurve,
               switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
               layoutBuilder: (current, previous) {
                 Widget section(Widget child, {required bool isOutgoing}) =>
@@ -174,9 +174,9 @@ class MainWorkspace extends StatelessWidget {
                               duration: MediaQuery.disableAnimationsOf(context)
                                   ? Duration.zero
                                   : ExpressiveMotion.durationFast,
-                              curve: ExpressiveMotion.emphasizedDecelerate,
+                              curve: ExpressiveMotion.spatialFastCurve,
                               builder: (context, t, child) => Opacity(
-                                opacity: t,
+                                opacity: t.clamp(0.0, 1.0),
                                 child: Transform.scale(
                                   scale: 0.96 + 0.04 * t,
                                   alignment: Alignment.topRight,

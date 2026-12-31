@@ -14,6 +14,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../l10n/strings.dart';
 import '../../design/loading_indicator.dart';
+import '../../design/smooth_scroll.dart';
 import '../../theme.dart' show kCodeFontFamily;
 import '../file_icon.dart';
 
@@ -167,7 +168,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
     if (widget.scrollController != null) {
       scrollCtrl = widget.scrollController!;
     } else {
-      scrollCtrl = ScrollController();
+      scrollCtrl = SmoothScrollController();
       _ownsScrollCtrl = true;
     }
   }

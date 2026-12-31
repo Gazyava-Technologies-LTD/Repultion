@@ -125,6 +125,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   String? _lastSyncedFileUri;
   String? _editorSyncedUri;
   int _fileViewRevision = 0;
+  int _tabKeepAliveEpoch = 0;
 
   bool _filenameSearching = false;
 
@@ -310,6 +311,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     diffs.clear();
     editorCtrl.clearRenderCache();
     previews.clear();
+    _tabKeepAliveEpoch++;
   }
 
   @override
@@ -570,76 +572,69 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
           _buildHeader(context, ctrl),
           Expanded(
             child: RepaintBoundary(
-              child: AnimatedSwitcher(
-              duration: MediaQuery.disableAnimationsOf(context)
-                  ? Duration.zero
-                  : ExpressiveMotion.durationFast,
-              switchInCurve: ExpressiveMotion.emphasizedDecelerate,
-              switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
-              layoutBuilder: (current, _) => current ?? const SizedBox.shrink(),
-              transitionBuilder: (child, anim) {
-                final slide = Tween<Offset>(
-                  begin: const Offset(0, 0.014),
-                  end: Offset.zero,
-                ).animate(anim);
-                return FadeTransition(
-                  opacity: anim,
-                  child: SlideTransition(position: slide, child: child),
-                );
-              },
-              child: KeyedSubtree(
-                key: ValueKey(widget.activeTab),
-                child: switch (widget.activeTab) {
-                  InspectorTab.overview => InspectorOverviewTab(ctrl, this),
-                  InspectorTab.swarm => _buildSwarmOrClusterTab(context, ctrl),
-                  InspectorTab.files => Focus(
-                    canRequestFocus: false,
-                    onKeyEvent: (_, event) {
-                      if (event is KeyDownEvent &&
-                          editorFocusNode.hasFocus &&
-                          isCodeInputFocusExit(event)) {
-                        editorFocusNode.nextFocus();
-                        return KeyEventResult.handled;
-                      }
-                      return KeyEventResult.ignored;
-                    },
-                    child: InspectorFilesTab(ctrl, this),
-                  ),
-                  InspectorTab.diffs => InspectorReviewTab(ctrl, this),
-                  InspectorTab.git => InspectorGitTab(ctrl, git),
-                  InspectorTab.terminal => InspectorTerminalTab(
-                    ctrl,
-                    this,
-                    terminalViewRevision,
-                  ),
-                  InspectorTab.backgroundTasks => InspectorBackgroundTasksTab(
-                    controller: ctrl,
-                    focusedTaskId:
-                        _selectedBackgroundTaskId ??
-                        widget.focusedBackgroundTaskId,
-                    onTaskSelected: (taskId) {
-                      if (_selectedBackgroundTaskId != taskId && mounted) {
-                        setState(() => _selectedBackgroundTaskId = taskId);
-                      }
-                    },
-                  ),
-                  InspectorTab.sidecars => NativeSidecarsPanel(
-                    controller: ctrl,
-                    focusedSidecarId: widget.focusedSidecarId,
-                    focusedViewPath: widget.focusedViewPath,
-                    focusedMcpApp: widget.focusedMcpApp,
-                    onOpenPlugin: widget.onOpenPlugin,
-                  ),
-                  InspectorTab.memrova => InspectorMemrovaTab(controller: ctrl),
-                },
+              child: _InspectorTabSwitcher(
+                activeTab: widget.activeTab,
+                scopeKey: (
+                  ctrl,
+                  ctrl.serverContext,
+                  ctrl.activeCascadeId,
+                  _tabKeepAliveEpoch,
+                ),
+                builder: (tab) => _buildTabBody(context, ctrl, tab),
               ),
-            ),
             ),
           ),
         ],
       ),
     );
   }
+
+  Widget _buildTabBody(
+    BuildContext context,
+    AgyController ctrl,
+    InspectorTab tab,
+  ) => switch (tab) {
+    InspectorTab.overview => InspectorOverviewTab(ctrl, this),
+    InspectorTab.swarm => _buildSwarmOrClusterTab(context, ctrl),
+    InspectorTab.files => Focus(
+      canRequestFocus: false,
+      onKeyEvent: (_, event) {
+        if (event is KeyDownEvent &&
+            editorFocusNode.hasFocus &&
+            isCodeInputFocusExit(event)) {
+          editorFocusNode.nextFocus();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: InspectorFilesTab(ctrl, this),
+    ),
+    InspectorTab.diffs => InspectorReviewTab(ctrl, this),
+    InspectorTab.git => InspectorGitTab(ctrl, git),
+    InspectorTab.terminal => InspectorTerminalTab(
+      ctrl,
+      this,
+      terminalViewRevision,
+    ),
+    InspectorTab.backgroundTasks => InspectorBackgroundTasksTab(
+      controller: ctrl,
+      focusedTaskId:
+          _selectedBackgroundTaskId ?? widget.focusedBackgroundTaskId,
+      onTaskSelected: (taskId) {
+        if (_selectedBackgroundTaskId != taskId && mounted) {
+          setState(() => _selectedBackgroundTaskId = taskId);
+        }
+      },
+    ),
+    InspectorTab.sidecars => NativeSidecarsPanel(
+      controller: ctrl,
+      focusedSidecarId: widget.focusedSidecarId,
+      focusedViewPath: widget.focusedViewPath,
+      focusedMcpApp: widget.focusedMcpApp,
+      onOpenPlugin: widget.onOpenPlugin,
+    ),
+    InspectorTab.memrova => InspectorMemrovaTab(controller: ctrl),
+  };
 
   Widget _buildSwarmOrClusterTab(BuildContext context, AgyController ctrl) {
     return Column(
@@ -1396,5 +1391,180 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     _cachedReviewTurnLang = lang;
     _cachedReviewTurns = List.unmodifiable(turns);
     return _cachedReviewTurns;
+  }
+}
+
+/// Spring-driven inspector tab switcher modeled on keqdroid's
+/// `KequiDesktopTabSwitcher`:
+/// - Keeps [InspectorTab.diffs] alive in [Offstage] + muted [TickerMode] once
+///   visited (evicted on conversation/server scope change or cache clear) so
+///   switching Review -> Files -> Review is instantaneous with zero sliver
+///   re-inflation.
+/// - Uses an overlap fade + subtle spring slide during tab switches, with zero
+///   `Opacity` (`saveLayer`) at rest or on initial panel open.
+class _InspectorTabSwitcher extends StatefulWidget {
+  const _InspectorTabSwitcher({
+    required this.activeTab,
+    required this.scopeKey,
+    required this.builder,
+  });
+
+  final InspectorTab activeTab;
+  final Object scopeKey;
+  final Widget Function(InspectorTab tab) builder;
+
+  @override
+  State<_InspectorTabSwitcher> createState() => _InspectorTabSwitcherState();
+}
+
+class _InspectorTabSwitcherState extends State<_InspectorTabSwitcher>
+    with SingleTickerProviderStateMixin {
+  late InspectorTab _to = widget.activeTab;
+  InspectorTab? _from;
+  late final AnimationController _t = AnimationController.unbounded(
+    vsync: this,
+    value: 1.0,
+  );
+  final Set<InspectorTab> _keptTabs = {};
+
+  static bool _shouldKeepAlive(InspectorTab tab) => tab == InspectorTab.diffs;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_shouldKeepAlive(widget.activeTab)) {
+      _keptTabs.add(widget.activeTab);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _InspectorTabSwitcher oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.scopeKey != oldWidget.scopeKey) {
+      _keptTabs.clear();
+    }
+    if (_shouldKeepAlive(widget.activeTab)) {
+      _keptTabs.add(widget.activeTab);
+    }
+    if (widget.activeTab == _to) return;
+
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _from = null;
+      _to = widget.activeTab;
+      _t.stop();
+      _t.value = 1.0;
+      return;
+    }
+
+    _from = _to;
+    _to = widget.activeTab;
+    _t.value = 0.0;
+    ExpressiveMotion.springTo(
+      _t,
+      1.0,
+      spring: ExpressiveMotion.effectsDefault,
+      snapToEnd: true,
+    ).whenComplete(() {
+      if (mounted && _from != null) {
+        setState(() => _from = null);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _t.dispose();
+    super.dispose();
+  }
+
+  Widget _offstageLayer(InspectorTab tab) => KeyedSubtree(
+    key: ValueKey(tab),
+    child: Offstage(
+      offstage: true,
+      child: TickerMode(
+        enabled: false,
+        child: ExcludeFocus(
+          excluding: true,
+          child: ExcludeSemantics(
+            excluding: true,
+            child: IgnorePointer(
+              ignoring: true,
+              child: widget.builder(tab),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _t,
+      builder: (context, _) {
+        final from = _from;
+        final t = _t.value.clamp(0.0, 1.0);
+        final animating = from != null && t < 0.999;
+
+        final hiddenKept = [
+          for (final tab in _keptTabs)
+            if (tab != _to && (!animating || tab != from)) tab,
+        ];
+
+        final activeChild = KeyedSubtree(
+          key: ValueKey(_to),
+          child: widget.builder(_to),
+        );
+
+        if (!animating && hiddenKept.isEmpty) {
+          return activeChild;
+        }
+
+        // Overlap fade (keqdroid pattern): incoming fades in first while
+        // outgoing stays solid until covered, avoiding a background flash.
+        final inOpacity = (t / 0.55).clamp(0.0, 1.0);
+        final outOpacity = (1.0 - ((t - 0.45) / 0.35)).clamp(0.0, 1.0);
+        final dy = 10.0 * (1.0 - t);
+
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            for (final tab in hiddenKept) _offstageLayer(tab),
+            if (animating)
+              KeyedSubtree(
+                key: ValueKey(from),
+                child: ExcludeFocus(
+                  excluding: true,
+                  child: ExcludeSemantics(
+                    excluding: true,
+                    child: IgnorePointer(
+                      ignoring: true,
+                      child: outOpacity < 0.999
+                          ? Opacity(
+                              opacity: outOpacity,
+                              child: widget.builder(from),
+                            )
+                          : widget.builder(from),
+                    ),
+                  ),
+                ),
+              ),
+            if (!animating)
+              activeChild
+            else
+              KeyedSubtree(
+                key: ValueKey(_to),
+                child: Opacity(
+                  opacity: inOpacity,
+                  child: Transform.translate(
+                    offset: Offset(0, dy),
+                    child: widget.builder(_to),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
   }
 }

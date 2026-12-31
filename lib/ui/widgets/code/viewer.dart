@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../l10n/strings.dart';
+import '../../design/smooth_scroll.dart';
 import '../../theme.dart' show kCodeFontFamily;
 
 import 'metrics.dart';
@@ -43,7 +44,7 @@ class HighlightedCodeViewer extends StatefulWidget {
 class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
   int? _commentingLine;
   final TextEditingController commentCtrl = TextEditingController();
-  final ScrollController scrollCtrl = ScrollController();
+  final ScrollController scrollCtrl = SmoothScrollController();
   final ScrollController hScrollCtrl = ScrollController();
   late List<String> _lines;
   (List<String>, double, TextScaler, TextDirection)? _widthCacheKey;

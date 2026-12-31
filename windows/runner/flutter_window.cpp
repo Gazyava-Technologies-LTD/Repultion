@@ -647,7 +647,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     std::optional<LRESULT> result =
         flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,
                                                       lparam);
-    if (result) {
+    // window_manager returns 0 for SIZE_MINIMIZED before Win32Window updates
+    // the child view to 0x0, leaving Flutter in `inactive` instead of `hidden`.
+    if (result && !(message == WM_SIZE && wparam == SIZE_MINIMIZED)) {
       return *result;
     }
   }

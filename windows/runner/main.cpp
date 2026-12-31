@@ -360,6 +360,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   const HRESULT ole_hr = ::OleInitialize(nullptr);
 
   flutter::DartProject project(L"data");
+  // Keep Dart UI frames on a dedicated thread so animations never stall
+  // behind Win32/DWM presentation on high-refresh displays.
+  project.set_ui_thread_policy(flutter::UIThreadPolicy::RunOnSeparateThread);
 
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 

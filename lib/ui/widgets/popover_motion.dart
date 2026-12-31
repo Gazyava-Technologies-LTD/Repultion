@@ -30,7 +30,7 @@ class PopoverMotion extends StatelessWidget {
     return TweenAnimationBuilder<double>(
       tween: Tween<double>(begin: reduceMotion ? 1.0 : 0.0, end: 1.0),
       duration: reduceMotion ? Duration.zero : duration,
-      curve: ExpressiveMotion.emphasizedDecelerate,
+      curve: ExpressiveMotion.spatialFastCurve,
       builder: (context, t, inner) {
         final scale = 0.96 + (0.04 * t);
         final dx = slideOffset.dx * (1.0 - t);

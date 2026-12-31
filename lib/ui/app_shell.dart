@@ -9,6 +9,7 @@ import '../l10n/strings.dart';
 import '../core/agy_controller.dart';
 import '../core/diag_reporter.dart';
 import '../core/models.dart';
+import 'pages/inspector/review_cache.dart' show warmSharedInspectorDiffs;
 import 'pages/inspector_panel.dart';
 import 'pages/settings_page.dart';
 import 'theme.dart' show agyFieldDecoration;
@@ -79,6 +80,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
   double? _inspectorWidthBeforeDrag;
   bool? _inspectorExpandedBeforeDrag;
   int _lastConversationSwitchEpoch = 0;
+  List<FileDiffItem>? _lastWarmedDiffs;
 
   @override
   void initState() {
@@ -88,6 +90,8 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
     widget.controller.mainConversationChanges.addListener(
       _onMainConversationChanged,
     );
+    widget.controller.workspaceChanges.addListener(_maybeWarmActiveDiffs);
+    _maybeWarmActiveDiffs();
   }
 
   @override
@@ -98,13 +102,30 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
       oldWidget.controller.mainConversationChanges.removeListener(
         _onMainConversationChanged,
       );
+      oldWidget.controller.workspaceChanges.removeListener(
+        _maybeWarmActiveDiffs,
+      );
       widget.controller.settingsChanges.addListener(_syncInspectorWidth);
       widget.controller.mainConversationChanges.addListener(
         _onMainConversationChanged,
       );
+      widget.controller.workspaceChanges.addListener(_maybeWarmActiveDiffs);
       _lastConversationSwitchEpoch = widget.controller.conversationSwitchEpoch;
+      _lastWarmedDiffs = null;
       _syncInspectorWidth();
+      _maybeWarmActiveDiffs();
     }
+  }
+
+  void _maybeWarmActiveDiffs() {
+    final ctrl = widget.controller;
+    if (ctrl.isInTray || Platform.environment.containsKey('FLUTTER_TEST')) {
+      return;
+    }
+    final diffs = ctrl.activeDiffs;
+    if (diffs.isEmpty || identical(_lastWarmedDiffs, diffs)) return;
+    _lastWarmedDiffs = diffs;
+    warmSharedInspectorDiffs(diffs);
   }
 
   void _onMainConversationChanged() {
@@ -296,6 +317,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
     widget.controller.mainConversationChanges.removeListener(
       _onMainConversationChanged,
     );
+    widget.controller.workspaceChanges.removeListener(_maybeWarmActiveDiffs);
     searchCtrl.dispose();
     sidebarSearchFocus.dispose();
     _inspectorWidthNotifier.dispose();
@@ -696,12 +718,10 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
     final windowResizing =
         _lastLayoutWidth != null && (_lastLayoutWidth! - width).abs() > 0.5;
     _lastLayoutWidth = width;
-    final duration =
-        (windowResizing ||
+    final animatePanels =
+        !(windowResizing ||
             _inspectorHandleNotifier.value.dragging ||
-            MediaQuery.disableAnimationsOf(context))
-        ? Duration.zero
-        : ExpressiveMotion.durationFast;
+            MediaQuery.disableAnimationsOf(context));
 
     final widths = (
       sidebar: hideSidebar ? 0.0 : _sidebarWidth,
@@ -712,7 +732,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
         ? null
         : Padding(
             padding: const EdgeInsets.only(right: _splitGap),
-            child: AppSidebar(this, ctrl),
+            child: RepaintBoundary(child: AppSidebar(this, ctrl)),
           );
     final split = showSplit
         ? Padding(
@@ -766,42 +786,20 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
           )
         : null;
 
-    // Interpolate the widths together to keep the middle pane usable while
-    // the sidebar and auxiliary panes enter or leave at the same time.
-    return TweenAnimationBuilder<WorkspaceWidths>(
-      tween: WorkspaceWidthsTween(widths),
-      duration: duration,
-      curve: ExpressiveMotion.emphasizedDecelerate,
-      child: MainWorkspace(
+    // Interpolate the widths together on a single M3E spatial spring (with
+    // keqdroid-style 2-frame pre-warm when opening the inspector from closed).
+    return WorkspaceSplitAnimator(
+      widths: widths,
+      animate: animatePanels,
+      main: MainWorkspace(
         this,
         ctrl,
         showInspector: showInspector,
         showSidebarExpand: hideSidebar && canShowSidebar,
       ),
-      builder: (context, current, main) => Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          WorkspacePanel(
-            width: current.sidebar,
-            targetWidth: widths.sidebar,
-            alignment: Alignment.centerRight,
-            child: sidebar,
-          ),
-          Expanded(key: const ValueKey('main-workspace'), child: main!),
-          WorkspacePanel(
-            width: current.split,
-            targetWidth: widths.split,
-            alignment: Alignment.centerLeft,
-            child: split,
-          ),
-          WorkspacePanel(
-            width: current.inspector,
-            targetWidth: widths.inspector,
-            alignment: Alignment.centerLeft,
-            child: inspector,
-          ),
-        ],
-      ),
+      sidebar: sidebar,
+      split: split,
+      inspector: inspector,
     );
   }
 

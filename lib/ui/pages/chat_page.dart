@@ -418,16 +418,18 @@ class _ChatPageState extends State<_ChatPageContent> {
                 maxWidth: isEmptyDraft ? 780 : contentWidth,
                 maxHeight: constraints.maxHeight * 0.72,
               ),
-              child: ChatComposer(
-                key: _composer,
-                controller: ctrl,
-                onSend: _sendMessage,
-                onSendImmediately: (text, staged) =>
-                    _sendMessage(text, staged, forceImmediate: true),
-                onOpenPlugins: () => _page.onOpenPlugins?.call(),
-                onOpenBackgroundTask: _page.onOpenBackgroundTask,
-                hasInlineRunningTaskLink: hasInlineRunningTaskLink,
-                isEmptyDraft: isEmptyDraft,
+              child: RepaintBoundary(
+                child: ChatComposer(
+                  key: _composer,
+                  controller: ctrl,
+                  onSend: _sendMessage,
+                  onSendImmediately: (text, staged) =>
+                      _sendMessage(text, staged, forceImmediate: true),
+                  onOpenPlugins: () => _page.onOpenPlugins?.call(),
+                  onOpenBackgroundTask: _page.onOpenBackgroundTask,
+                  hasInlineRunningTaskLink: hasInlineRunningTaskLink,
+                  isEmptyDraft: isEmptyDraft,
+                ),
               ),
             ),
           ),

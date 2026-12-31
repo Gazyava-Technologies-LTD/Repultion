@@ -961,9 +961,11 @@ class InspectorReviewTab extends StatelessWidget {
               ),
             ),
             Expanded(
-              child: ListView.builder(
-                itemCount: diffs.length,
-                itemBuilder: (context, i) {
+              child: SmoothScroll(
+                builder: (context, editsScrollCtrl) => ListView.builder(
+                  controller: editsScrollCtrl,
+                  itemCount: diffs.length,
+                  itemBuilder: (context, i) {
                   final d = diffs[i];
                   final isSelected = d.uri == activeUri;
                   final relDir = state.relativeDirFor(d.uri, ctrl);
@@ -1072,6 +1074,7 @@ class InspectorReviewTab extends StatelessWidget {
                   ),
                 );
               },
+            ),
             ),
             ),
           ],

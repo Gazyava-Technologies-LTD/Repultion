@@ -26,6 +26,9 @@ final _sharedDiffCache =
     >{};
 var _sharedDiffCacheBytes = 0;
 var _sharedDiffCacheGeneration = 0;
+const _maxWarmDiffChars = 400 * 1024;
+Future<void>? _warmDiffsInFlight;
+var _warmDiffsGeneration = 0;
 
 (int, int, int, int) _sharedDiffKey(String original, String modified) => (
   original.length,
@@ -79,6 +82,7 @@ void storeSharedInspectorDiff(
 
 void clearReviewDiffSharedCache() {
   _sharedDiffCacheGeneration++;
+  _warmDiffsGeneration++;
   _sharedDiffCache.clear();
   _sharedDiffCacheBytes = 0;
 }
@@ -266,7 +270,65 @@ class _ReviewDiffWorkerPool {
 
 final _reviewDiffWorkerPool = _ReviewDiffWorkerPool();
 
-void disposeReviewDiffWorkers() => _reviewDiffWorkerPool.disposeAll();
+void disposeReviewDiffWorkers() {
+  _warmDiffsGeneration++;
+  _reviewDiffWorkerPool.disposeAll();
+}
+
+/// Proactively computes and caches the first [maxFiles] non-image text diffs in
+/// the background worker pool so opening Review renders immediately without a
+/// "Computing diff..." placeholder or mid-slide layout jump.
+Future<void> warmSharedInspectorDiffs(
+  List<FileDiffItem> diffs, {
+  int maxFiles = 6,
+}) {
+  if (diffs.isEmpty || maxFiles <= 0) return Future<void>.value();
+  final cacheGen = _sharedDiffCacheGeneration;
+  final warmGen = ++_warmDiffsGeneration;
+  final candidates = <({String original, String modified})>[];
+  for (final d in diffs) {
+    if (candidates.length >= maxFiles) break;
+    if (d.isNoop) continue;
+    final totalLen = d.originalContent.length + d.modifiedContent.length;
+    if (totalLen == 0 || totalLen > _maxWarmDiffChars) continue;
+    if (AgyController.classifyFilePreviewKind(fileUriToPath(d.uri)) ==
+        FilePreviewKind.image) {
+      continue;
+    }
+    if (lookupSharedInspectorDiff(d.originalContent, d.modifiedContent) !=
+        null) {
+      continue;
+    }
+    candidates.add((original: d.originalContent, modified: d.modifiedContent));
+  }
+  if (candidates.isEmpty) return Future<void>.value();
+
+  final prev = _warmDiffsInFlight ?? Future<void>.value();
+  final task = prev.then((_) async {
+    for (final item in candidates) {
+      if (cacheGen != _sharedDiffCacheGeneration ||
+          warmGen != _warmDiffsGeneration) {
+        return;
+      }
+      if (lookupSharedInspectorDiff(item.original, item.modified) != null) {
+        continue;
+      }
+      try {
+        await computeInspectorDiff(item.original, item.modified);
+      } catch (_) {
+        // Worker pool disposed or aborted during background warm-up.
+        return;
+      }
+    }
+  });
+  _warmDiffsInFlight = task;
+  unawaited(
+    task.whenComplete(() {
+      if (identical(_warmDiffsInFlight, task)) _warmDiffsInFlight = null;
+    }),
+  );
+  return task;
+}
 
 Future<ComputedDiff> computeInspectorDiff(String original, String modified) {
   final cached = lookupSharedInspectorDiff(original, modified);
