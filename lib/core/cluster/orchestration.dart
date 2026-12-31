@@ -393,7 +393,7 @@ class AccountHarnessOrchestrator extends ChangeNotifier {
     if (!isRunning || profileId.isEmpty) return false;
     if (_coordinator?.profileId == profileId) return true;
     for (final s in _slices) {
-      if (s.profileId != profileId) continue;
+      if (s.effectiveProfileId != profileId) continue;
       if (s.status == HarnessNodeRunStatus.booting ||
           s.status == HarnessNodeRunStatus.queued ||
           s.status == HarnessNodeRunStatus.running ||

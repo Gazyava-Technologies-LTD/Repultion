@@ -624,6 +624,31 @@ void main() {
         );
         expect(ctrl.harness.isProfileRunning('acc-a'), isTrue);
         expect(ctrl.harness.isProfileRunning('acc-b'), isFalse);
+
+        // During failover (slice A taken over by executor B while B's own slice
+        // already completed), only effective executor B counts as running.
+        ctrl.harness.debugSetActiveRunForTest(
+          phase: HarnessPhase.failover,
+          slices: const [
+            HarnessSlice(
+              profileId: 'acc-a',
+              executedByProfileId: 'acc-b',
+              accountLabel: 'a@example.com',
+              title: 'Task A',
+              prompt: 'Do A',
+              status: HarnessNodeRunStatus.running,
+            ),
+            HarnessSlice(
+              profileId: 'acc-b',
+              accountLabel: 'b@example.com',
+              title: 'Task B',
+              prompt: 'Do B',
+              status: HarnessNodeRunStatus.completed,
+            ),
+          ],
+        );
+        expect(ctrl.harness.isProfileRunning('acc-a'), isFalse);
+        expect(ctrl.harness.isProfileRunning('acc-b'), isTrue);
       },
     );
   });
