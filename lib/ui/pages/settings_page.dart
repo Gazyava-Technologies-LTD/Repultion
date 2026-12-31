@@ -113,13 +113,10 @@ class _SettingsPageState extends State<SettingsPage> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  ExpressiveFadeSlideSwitcher(
-                    duration: ExpressiveMotion.durationFast,
-                    slideOffset: const Offset(0, 0.014),
-                    child: KeyedSubtree(
-                      key: ValueKey((_activePage, _selectedProjectId)),
-                      child: _buildActivePageContent(ctrl),
-                    ),
+                  _SettingsPageDeck(
+                    activeKey: (_activePage, _selectedProjectId),
+                    shouldKeepAlive: _activePage != SettingsPageId.project,
+                    builder: (key) => _buildPageContent(ctrl, key.$1, key.$2),
                   ),
                   PositionedDirectional(
                     top: 8,
@@ -139,7 +136,11 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Widget _buildActivePageContent(AgyController ctrl) {
+  Widget _buildPageContent(
+    AgyController ctrl,
+    SettingsPageId page,
+    String? projectId,
+  ) {
     Widget listen(
       Listenable changes,
       Widget Function(BuildContext, AgyController) build,
@@ -148,7 +149,7 @@ class _SettingsPageState extends State<SettingsPage> {
       builder: (context, _) => build(context, ctrl),
     );
 
-    return switch (_activePage) {
+    return switch (page) {
       SettingsPageId.general => GeneralSettings(ctrl),
       SettingsPageId.application => ApplicationSettings(
         ctrl,
@@ -176,7 +177,7 @@ class _SettingsPageState extends State<SettingsPage> {
         buildBrowserPage,
       ),
       SettingsPageId.memrova => MemrovaSettings(ctrl),
-      SettingsPageId.project => _projectPage(ctrl, _selectedProjectId),
+      SettingsPageId.project => _projectPage(ctrl, projectId),
       SettingsPageId.conversations => ConversationSettings(
         ctrl,
         _expandedBreakdowns,
@@ -316,6 +317,159 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ),
           ],
+        ),
+      ],
+    );
+  }
+}
+
+/// Keep-alive page deck for Settings categories modeled on keqdroid's
+/// `_HomeTabPage`: visited pages stay mounted offstage with tickers disabled
+/// inside [RepaintBoundary], eliminating re-inflation spikes and double
+/// saveLayer crossfades on 180Hz+ displays.
+class _SettingsPageDeck extends StatefulWidget {
+  const _SettingsPageDeck({
+    required this.activeKey,
+    required this.shouldKeepAlive,
+    required this.builder,
+  });
+
+  final (SettingsPageId, String?) activeKey;
+  final bool shouldKeepAlive;
+  final Widget Function((SettingsPageId, String?) key) builder;
+
+  @override
+  State<_SettingsPageDeck> createState() => _SettingsPageDeckState();
+}
+
+class _SettingsPageDeckState extends State<_SettingsPageDeck>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _anim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 130),
+    value: 1.0,
+  );
+  late final Animation<double> _curved = CurvedAnimation(
+    parent: _anim,
+    curve: ExpressiveMotion.spatialFastCurve,
+  );
+  final List<(SettingsPageId, String?)> _keptKeys = [];
+  (SettingsPageId, String?)? _outgoing;
+
+  final Map<(SettingsPageId, String?), Widget> _cachedWidgets = {};
+
+  Widget _widgetFor((SettingsPageId, String?) key) =>
+      _cachedWidgets.putIfAbsent(key, () => widget.builder(key));
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.shouldKeepAlive) {
+      _keptKeys.add(widget.activeKey);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _SettingsPageDeck oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.shouldKeepAlive && !_keptKeys.contains(widget.activeKey)) {
+      _keptKeys.add(widget.activeKey);
+    }
+    if (!widget.shouldKeepAlive) {
+      _cachedWidgets.remove(widget.activeKey);
+    }
+    if (oldWidget.activeKey == widget.activeKey) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _outgoing = null;
+      _anim.value = 1.0;
+      return;
+    }
+    _outgoing = oldWidget.activeKey;
+    _anim.forward(from: 0.0).whenComplete(() {
+      if (mounted && _outgoing != null) {
+        setState(() => _outgoing = null);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _anim.dispose();
+    super.dispose();
+  }
+
+  Widget _buildSlot({
+    required (SettingsPageId, String?) pageKey,
+    required bool isActive,
+    required bool isVisible,
+    required bool animateIn,
+    required Animation<Offset> slide,
+    required Color surface,
+  }) => KeyedSubtree(
+    key: ValueKey(pageKey),
+    child: Offstage(
+      offstage: !isVisible,
+      child: TickerMode(
+        enabled: isActive,
+        child: ExcludeFocus(
+          excluding: !isActive,
+          child: ExcludeSemantics(
+            excluding: !isActive,
+            child: IgnorePointer(
+              ignoring: !isActive,
+              child: SlideTransition(
+                position: animateIn
+                    ? slide
+                    : const AlwaysStoppedAnimation<Offset>(Offset.zero),
+                child: ColoredBox(
+                  color: surface,
+                  child: _widgetFor(pageKey),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final surface = Theme.of(context).colorScheme.surface;
+    final active = widget.activeKey;
+    final outgoing = _outgoing;
+    final animating = outgoing != null && _anim.isAnimating;
+    final slide = Tween<Offset>(
+      begin: const Offset(0, 0.012),
+      end: Offset.zero,
+    ).animate(_curved);
+
+    final backgroundKeys = <(SettingsPageId, String?)>[
+      for (final k in _keptKeys)
+        if (k != active) k,
+      if (animating && outgoing != active && !_keptKeys.contains(outgoing))
+        outgoing,
+    ];
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        for (final k in backgroundKeys)
+          _buildSlot(
+            pageKey: k,
+            isActive: false,
+            isVisible: animating && k == outgoing,
+            animateIn: false,
+            slide: slide,
+            surface: surface,
+          ),
+        _buildSlot(
+          pageKey: active,
+          isActive: true,
+          isVisible: true,
+          animateIn: animating,
+          slide: slide,
+          surface: surface,
         ),
       ],
     );

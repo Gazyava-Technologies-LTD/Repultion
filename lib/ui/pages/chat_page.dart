@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart';
 import '../../l10n/strings.dart';
 import '../design/design.dart';
@@ -74,34 +75,66 @@ class ChatPage extends StatefulWidget {
   State<ChatPage> createState() => _ChatPageHostState();
 }
 
+typedef _ChatChromeState = ({
+  bool sidebarCollapsed,
+  bool inspectorOpen,
+  InspectorTab inspectorTab,
+  bool overviewOpen,
+});
+
 class _ChatPageHostState extends State<ChatPage> {
-  // The shell still listens to the shared conversation slice.
+  // The shell still listens to the shared conversation slice. Keeping
+  // `_content` stable and routing shell chrome flags through `_chromeState`
+  // ensures toggling Sidebar, Review, Inspector, or Overview only rebuilds the
+  // 44px top bar instead of re-building and re-laying out the full timeline.
+  late final ValueNotifier<_ChatChromeState> _chromeState = ValueNotifier(
+    _snapshot(),
+  );
   _ChatPageContent? _content;
+
+  _ChatChromeState _snapshot() => (
+    sidebarCollapsed: widget.sidebarCollapsed,
+    inspectorOpen: widget.inspectorOpen,
+    inspectorTab: widget.inspectorTab,
+    overviewOpen: widget.overviewOpen,
+  );
 
   @override
   void didUpdateWidget(covariant ChatPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.controller != widget.controller ||
-        oldWidget.sidebarCollapsed != widget.sidebarCollapsed ||
-        oldWidget.inspectorOpen != widget.inspectorOpen ||
-        oldWidget.inspectorTab != widget.inspectorTab ||
-        oldWidget.overviewOpen != widget.overviewOpen) {
+    if (oldWidget.controller != widget.controller) {
       _content = null;
     }
+    final next = _snapshot();
+    if (_chromeState.value != next) {
+      _chromeState.value = next;
+    }
+  }
+
+  @override
+  void dispose() {
+    _chromeState.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) => _content ??= _ChatPageContent(
     controller: widget.controller,
     currentPage: () => widget,
+    chromeState: _chromeState,
   );
 }
 
 class _ChatPageContent extends StatefulWidget {
-  const _ChatPageContent({required this.controller, required this.currentPage});
+  const _ChatPageContent({
+    required this.controller,
+    required this.currentPage,
+    required this.chromeState,
+  });
 
   final AgyController controller;
   final ChatPage Function() currentPage;
+  final ValueListenable<_ChatChromeState> chromeState;
 
   @override
   State<_ChatPageContent> createState() => _ChatPageState();
@@ -128,7 +161,7 @@ class _ChatPageState extends State<_ChatPageContent> {
   final Set<int> _expandedTurnChangeSteps = {};
   int _layoutBuildToken = 0;
   double _currentMaxWidth = 0;
-  (int, double, bool, double)? _cachedLayoutKey;
+  (int, double, bool, double, double, double)? _cachedLayoutKey;
   Widget? _cachedLayoutChild;
   @override
   void initState() {
@@ -331,11 +364,14 @@ class _ChatPageState extends State<_ChatPageContent> {
           final widthBucket = fitsFullContent
               ? -1.0
               : (constraints.maxWidth / 8).floorToDouble();
+          final windowSize = MediaQuery.sizeOf(context);
           final layoutKey = (
             layoutBuildToken,
             widthBucket,
             horizontalInset == ExpressiveSpacing.medium,
             constraints.maxHeight,
+            windowSize.width,
+            windowSize.height,
           );
           if (_cachedLayoutKey == layoutKey && _cachedLayoutChild != null) {
             return _cachedLayoutChild!;
@@ -344,17 +380,28 @@ class _ChatPageState extends State<_ChatPageContent> {
           final child = Stack(
             fit: StackFit.expand,
             children: [
+              // Anchor the ambient GLSL backdrop to windowSize inside a
+              // ClipRect + OverflowBox so sliding Sidebar or Inspector never
+              // resizes its RepaintBoundary FBO or re-executes the fragment
+              // shader across millions of pixels every animation frame.
               Positioned.fill(
-                child: RepaintBoundary(
-                  child: IgnorePointer(
-                    child: ListenableBuilder(
-                      listenable: ctrl.mainConversationChanges,
-                      builder: (context, _) => _ChatAmbientBackdrop(
-                        brightness: scheme.brightness,
-                        surface: scheme.surface,
-                        primary: scheme.primary,
-                        tertiary: scheme.tertiary,
-                        isEmptyDraft: _isEmptyDraft(ctrl),
+                child: ClipRect(
+                  child: OverflowBox(
+                    alignment: Alignment.topLeft,
+                    minWidth: windowSize.width,
+                    maxWidth: windowSize.width,
+                    minHeight: windowSize.height,
+                    maxHeight: windowSize.height,
+                    child: IgnorePointer(
+                      child: ListenableBuilder(
+                        listenable: ctrl.mainConversationChanges,
+                        builder: (context, _) => _ChatAmbientBackdrop(
+                          brightness: scheme.brightness,
+                          surface: scheme.surface,
+                          primary: scheme.primary,
+                          tertiary: scheme.tertiary,
+                          isEmptyDraft: _isEmptyDraft(ctrl),
+                        ),
                       ),
                     ),
                   ),
@@ -586,8 +633,25 @@ class _ChatPageState extends State<_ChatPageContent> {
     AgyController ctrl, {
     required bool isEmptyDraft,
   }) {
+    return ValueListenableBuilder<_ChatChromeState>(
+      valueListenable: widget.chromeState,
+      builder: (context, chrome, _) => _buildTopBarContent(
+        context,
+        ctrl,
+        chrome,
+        isEmptyDraft: isEmptyDraft,
+      ),
+    );
+  }
+
+  Widget _buildTopBarContent(
+    BuildContext context,
+    AgyController ctrl,
+    _ChatChromeState chrome, {
+    required bool isEmptyDraft,
+  }) {
     if (isEmptyDraft) {
-      if (!_page.sidebarCollapsed) {
+      if (!chrome.sidebarCollapsed) {
         return const SizedBox(height: 8);
       }
       return Padding(
@@ -648,7 +712,7 @@ class _ChatPageState extends State<_ChatPageContent> {
               constraints.maxWidth >= 450 + 380 * labelScale;
           return Row(
             children: [
-              if (_page.sidebarCollapsed)
+              if (chrome.sidebarCollapsed)
                 IconButton(
                   tooltip: context.tr('Expand sidebar (Ctrl+B)'),
                   onPressed: () => _page.onToggleSidebar(),
@@ -695,7 +759,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                   showTools: showTools,
                   hasConversation: cascadeId != null,
                   tools: tools,
-                  activeTab: _page.inspectorOpen ? _page.inspectorTab : null,
+                  activeTab: chrome.inspectorOpen ? chrome.inspectorTab : null,
                   onSelected: (action) async {
                     if (action is InspectorTab) {
                       _page.onOpenInspectorTab(action);
@@ -742,9 +806,9 @@ class _ChatPageState extends State<_ChatPageContent> {
                     icon: Symbols.dashboard_rounded,
                     tooltip: context.tr('Overview'),
                     active:
-                        _page.overviewOpen ||
-                        (_page.inspectorOpen &&
-                            _page.inspectorTab == InspectorTab.overview),
+                        chrome.overviewOpen ||
+                        (chrome.inspectorOpen &&
+                            chrome.inspectorTab == InspectorTab.overview),
                     onTap: () => _page.onOpenInspectorTab(InspectorTab.overview),
                   ),
                 ),
@@ -754,12 +818,12 @@ class _ChatPageState extends State<_ChatPageContent> {
                   icon: Symbols.vertical_split_rounded,
                   tooltip: context.tr('Toggle inspector'),
                   active:
-                      _page.inspectorOpen &&
-                      _page.inspectorTab != InspectorTab.overview,
+                      chrome.inspectorOpen &&
+                      chrome.inspectorTab != InspectorTab.overview,
                   onTap: () => _page.onOpenInspectorTab(
-                    _page.inspectorTab == InspectorTab.overview
+                    chrome.inspectorTab == InspectorTab.overview
                         ? InspectorTab.files
-                        : _page.inspectorTab,
+                        : chrome.inspectorTab,
                   ),
                 ),
               ],
@@ -1650,16 +1714,102 @@ class _ChatAmbientBackdrop extends StatefulWidget {
 
 class _ChatAmbientBackdropState extends State<_ChatAmbientBackdrop> {
   ui.FragmentProgram? _program;
+  ui.FragmentShader? _shader;
+  ui.Image? _bakedImage;
+  Object? _bakedKey;
+  Object? _bakingKey;
+  int _bakeGeneration = 0;
+
+  void _initShader(ui.FragmentProgram? program) {
+    if (identical(_program, program)) return;
+    _shader?.dispose();
+    _program = program;
+    _shader = program?.fragmentShader();
+  }
+
+  void _scheduleBake(Size logicalSize, double dpr) {
+    final shader = _shader;
+    if (shader == null || logicalSize.isEmpty) return;
+    final pw = (logicalSize.width * dpr).round().clamp(1, 4096);
+    final ph = (logicalSize.height * dpr).round().clamp(1, 4096);
+    final key = (
+      pw,
+      ph,
+      widget.brightness,
+      widget.surface,
+      widget.primary,
+      widget.tertiary,
+      widget.isEmptyDraft,
+    );
+    if (_bakedKey == key || _bakingKey == key) return;
+    _bakingKey = key;
+    final gen = ++_bakeGeneration;
+
+    final isDark = widget.brightness == Brightness.dark;
+    final topMix = isDark
+        ? (widget.isEmptyDraft ? 0.055 : 0.03)
+        : (widget.isEmptyDraft ? 0.045 : 0.025);
+    final bottomMix = isDark
+        ? (widget.isEmptyDraft ? 0.035 : 0.02)
+        : (widget.isEmptyDraft ? 0.03 : 0.018);
+    final glowAlpha = widget.isEmptyDraft ? (isDark ? 0.055 : 0.045) : 0.0;
+
+    final w = pw.toDouble();
+    final h = ph.toDouble();
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder, Rect.fromLTWH(0, 0, w, h));
+    _ChatAmbientBackdropPainter.writeShaderUniforms(
+      shader,
+      width: w,
+      height: h,
+      surface: widget.surface,
+      primary: widget.primary,
+      tertiary: widget.tertiary,
+      topMix: topMix,
+      bottomMix: bottomMix,
+      glowAlpha: glowAlpha,
+    );
+    canvas.drawRect(Rect.fromLTWH(0, 0, w, h), Paint()..shader = shader);
+    final picture = recorder.endRecording();
+    unawaited(
+      picture
+          .toImage(pw, ph)
+          .then(
+            (img) {
+              picture.dispose();
+              if (!mounted || gen != _bakeGeneration) {
+                img.dispose();
+                return;
+              }
+              final prev = _bakedImage;
+              setState(() {
+                _bakedImage = img;
+                _bakedKey = key;
+                _bakingKey = null;
+              });
+              if (prev != null) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  prev.dispose();
+                });
+              }
+            },
+            onError: (_) {
+              picture.dispose();
+              if (gen == _bakeGeneration) _bakingKey = null;
+            },
+          ),
+    );
+  }
 
   @override
   void initState() {
     super.initState();
-    _program = _AmbientBackdropShaderCache.current;
+    _initShader(_AmbientBackdropShaderCache.current);
     if (_program == null) {
       unawaited(
         _AmbientBackdropShaderCache.ensureLoaded().then((loaded) {
-          if (mounted && loaded != null && _program != loaded) {
-            setState(() => _program = loaded);
+          if (mounted && loaded != null && !identical(_program, loaded)) {
+            setState(() => _initShader(loaded));
           }
         }),
       );
@@ -1667,17 +1817,40 @@ class _ChatAmbientBackdropState extends State<_ChatAmbientBackdrop> {
   }
 
   @override
+  void dispose() {
+    _bakeGeneration++;
+    final img = _bakedImage;
+    _bakedImage = null;
+    if (img != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => img.dispose());
+    }
+    _shader?.dispose();
+    _shader = null;
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return CustomPaint(
-      key: const ValueKey('chat_ambient_backdrop'),
-      painter: _ChatAmbientBackdropPainter(
-        brightness: widget.brightness,
-        surface: widget.surface,
-        primary: widget.primary,
-        tertiary: widget.tertiary,
-        isEmptyDraft: widget.isEmptyDraft,
-        program: _program,
-      ),
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final size = constraints.biggest;
+        if (_shader != null && size.isFinite && !size.isEmpty) {
+          _scheduleBake(size, dpr);
+        }
+        return CustomPaint(
+          key: const ValueKey('chat_ambient_backdrop'),
+          painter: _ChatAmbientBackdropPainter(
+            brightness: widget.brightness,
+            surface: widget.surface,
+            primary: widget.primary,
+            tertiary: widget.tertiary,
+            isEmptyDraft: widget.isEmptyDraft,
+            shader: _shader,
+            bakedImage: _bakedImage,
+          ),
+        );
+      },
     );
   }
 }
@@ -1685,6 +1858,9 @@ class _ChatAmbientBackdropState extends State<_ChatAmbientBackdrop> {
 /// Soft semantic Material 3 tonal gradient backdrop for the main conversation
 /// canvas rendered in float32 with pre-quantization TPDF dithering (GLSL
 /// `shaders/ambient_backdrop.frag`) to prevent 8-bit color banding on desktop.
+/// The shader output is baked once into a cached GPU `ui.Image` per size/theme
+/// so scrolling Review or animating side panels blits a single texture instead
+/// of re-running a full-screen fragment shader at 180Hz.
 class _ChatAmbientBackdropPainter extends CustomPainter {
   const _ChatAmbientBackdropPainter({
     required this.brightness,
@@ -1692,7 +1868,8 @@ class _ChatAmbientBackdropPainter extends CustomPainter {
     required this.primary,
     required this.tertiary,
     required this.isEmptyDraft,
-    this.program,
+    this.shader,
+    this.bakedImage,
   });
 
   final Brightness brightness;
@@ -1700,14 +1877,62 @@ class _ChatAmbientBackdropPainter extends CustomPainter {
   final Color primary;
   final Color tertiary;
   final bool isEmptyDraft;
-  final ui.FragmentProgram? program;
+  final ui.FragmentShader? shader;
+  final ui.Image? bakedImage;
+
+  static void writeShaderUniforms(
+    ui.FragmentShader s, {
+    required double width,
+    required double height,
+    required Color surface,
+    required Color primary,
+    required Color tertiary,
+    required double topMix,
+    required double bottomMix,
+    required double glowAlpha,
+  }) {
+    var i = 0;
+    s.setFloat(i++, width);
+    s.setFloat(i++, height);
+    s.setFloat(i++, surface.r);
+    s.setFloat(i++, surface.g);
+    s.setFloat(i++, surface.b);
+    s.setFloat(i++, 1.0);
+    s.setFloat(i++, primary.r);
+    s.setFloat(i++, primary.g);
+    s.setFloat(i++, primary.b);
+    s.setFloat(i++, 1.0);
+    s.setFloat(i++, tertiary.r);
+    s.setFloat(i++, tertiary.g);
+    s.setFloat(i++, tertiary.b);
+    s.setFloat(i++, 1.0);
+    s.setFloat(i++, topMix);
+    s.setFloat(i++, bottomMix);
+    s.setFloat(i++, glowAlpha);
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
     final rect = Offset.zero & size;
-    final isDark = brightness == Brightness.dark;
+    final img = bakedImage;
+    if (img != null) {
+      final src = Rect.fromLTWH(
+        0,
+        0,
+        img.width.toDouble(),
+        img.height.toDouble(),
+      );
+      canvas.drawImageRect(
+        img,
+        src,
+        rect,
+        Paint()..filterQuality = FilterQuality.low,
+      );
+      return;
+    }
 
+    final isDark = brightness == Brightness.dark;
     final topMix = isDark
         ? (isEmptyDraft ? 0.055 : 0.03)
         : (isEmptyDraft ? 0.045 : 0.025);
@@ -1716,35 +1941,20 @@ class _ChatAmbientBackdropPainter extends CustomPainter {
         : (isEmptyDraft ? 0.03 : 0.018);
     final glowAlpha = isEmptyDraft ? (isDark ? 0.055 : 0.045) : 0.0;
 
-    final prog = program;
-    if (prog != null) {
-      final shader = prog.fragmentShader();
-      var i = 0;
-      // uSize (vec2)
-      shader.setFloat(i++, size.width);
-      shader.setFloat(i++, size.height);
-      // uSurface (vec4)
-      shader.setFloat(i++, surface.r);
-      shader.setFloat(i++, surface.g);
-      shader.setFloat(i++, surface.b);
-      shader.setFloat(i++, 1.0);
-      // uPrimary (vec4)
-      shader.setFloat(i++, primary.r);
-      shader.setFloat(i++, primary.g);
-      shader.setFloat(i++, primary.b);
-      shader.setFloat(i++, 1.0);
-      // uTertiary (vec4)
-      shader.setFloat(i++, tertiary.r);
-      shader.setFloat(i++, tertiary.g);
-      shader.setFloat(i++, tertiary.b);
-      shader.setFloat(i++, 1.0);
-      // uTopMix, uBottomMix, uGlowAlpha
-      shader.setFloat(i++, topMix);
-      shader.setFloat(i++, bottomMix);
-      shader.setFloat(i++, glowAlpha);
-
-      final paint = Paint()..shader = shader;
-      canvas.drawRect(rect, paint);
+    final s = shader;
+    if (s != null) {
+      writeShaderUniforms(
+        s,
+        width: size.width,
+        height: size.height,
+        surface: surface,
+        primary: primary,
+        tertiary: tertiary,
+        topMix: topMix,
+        bottomMix: bottomMix,
+        glowAlpha: glowAlpha,
+      );
+      canvas.drawRect(rect, Paint()..shader = s);
       return;
     }
 
@@ -1763,10 +1973,11 @@ class _ChatAmbientBackdropPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _ChatAmbientBackdropPainter oldDelegate) =>
+      !identical(oldDelegate.bakedImage, bakedImage) ||
       oldDelegate.brightness != brightness ||
       oldDelegate.surface != surface ||
       oldDelegate.primary != primary ||
       oldDelegate.tertiary != tertiary ||
       oldDelegate.isEmptyDraft != isEmptyDraft ||
-      oldDelegate.program != program;
+      !identical(oldDelegate.shader, shader);
 }

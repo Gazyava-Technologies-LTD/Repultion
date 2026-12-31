@@ -43,12 +43,14 @@ class ReviewDiffStore {
   final _evictedDiffUris = <String>{};
   // Avoid recomputing evicted results on every frame of the same view.
   final _oversizedDiffUris = <String>{};
+  Set<String> _lastVisibleUris = const {};
   (AgyController, int, String?, String?)? _reviewScope;
   static const _diffCacheMaxEntries = 64;
   static const _diffCacheMaxBytes = 8 * 1024 * 1024;
   static const _diffStatsMaxEntries = 2048;
   static const _visibleDiffMaxEntries = 16;
-  static const _visibleDiffMaxBytes = 8 * 1024 * 1024;
+  static const visibleDiffMaxBytes = 8 * 1024 * 1024;
+  static const _visibleDiffMaxBytes = visibleDiffMaxBytes;
   static const _diffConcurrency = 2;
   final _diffCache = <String, ReviewDiffCacheEntry>{};
   final _diffStatsCache =
@@ -107,11 +109,14 @@ class ReviewDiffStore {
     if (_diffJobs.isNotEmpty || _diffStatsJobs.isNotEmpty) return true;
     for (final diff in readController().activeDiffs) {
       if (collapsedDiffUris.contains(diff.uri)) continue;
-      if (diff.originalContent.length + diff.modifiedContent.length <
-          asyncInspectorDiffThreshold) {
+      if (AgyController.classifyFilePreviewKind(fileUriToPath(diff.uri)) ==
+          FilePreviewKind.image) {
         continue;
       }
-      if (_oversizedDiffUris.contains(diff.uri)) continue;
+      if (_oversizedDiffUris.contains(diff.uri) ||
+          estimatedDiffBytesForItem(diff) > _visibleDiffMaxBytes) {
+        continue;
+      }
       final cached = _diffCache[diff.uri] ?? _visibleDiffs[diff.uri];
       if (cached == null ||
           (cached.diff == null && !cached.failed) ||
@@ -134,17 +139,50 @@ class ReviewDiffStore {
 
   bool scheduleVisible(Set<String> wanted) {
     final oversizedBefore = _oversizedDiffUris.length;
-    _diffJobs.removeWhere((uri, job) => !job.started && !wanted.contains(uri));
-    _reviewDiffRequests.retainAll(wanted);
-    _oversizedDiffUris.retainAll(wanted);
+    final evictedBefore = _evictedDiffUris.length;
+    final diffs = readController().activeDiffs;
+    // Cap concurrent visible requests to the overflow slot budget so a tall
+    // viewport full of short loading cards never evicts the topmost visible
+    // files before they even finish expanding.
+    final prioritized = <String>{};
+    if (selectedDiffUri != null && wanted.contains(selectedDiffUri)) {
+      prioritized.add(selectedDiffUri!);
+    }
+    final maxWanted = _asyncDiffsFitInCache
+        ? wanted.length
+        : _visibleDiffMaxEntries;
+    for (final diff in diffs) {
+      if (prioritized.length >= maxWanted) break;
+      if (wanted.contains(diff.uri)) prioritized.add(diff.uri);
+    }
+    _lastVisibleUris = prioritized;
+
+    _diffJobs.removeWhere(
+      (uri, job) => !job.started && !prioritized.contains(uri),
+    );
+    _reviewDiffRequests.retainAll(prioritized);
+    _oversizedDiffUris.retainAll(prioritized);
+    // Clear evicted flags once a file scrolls out of the viewport so returning
+    // to it later reloads cleanly (without ping-ponging files evicted by the
+    // byte cap while still visible).
+    _evictedDiffUris.retainAll(prioritized);
     var changed = oversizedBefore != _oversizedDiffUris.length;
-    for (final diff in readController().activeDiffs) {
-      if (!wanted.contains(diff.uri) ||
-          diff.originalContent.length + diff.modifiedContent.length <
-              asyncInspectorDiffThreshold ||
+    for (final diff in diffs) {
+      if (!prioritized.contains(diff.uri) ||
           AgyController.classifyFilePreviewKind(fileUriToPath(diff.uri)) ==
-              FilePreviewKind.image ||
-          !_reviewDiffRequests.add(diff.uri)) {
+              FilePreviewKind.image) {
+        continue;
+      }
+      final isLarge =
+          diff.originalContent.length + diff.modifiedContent.length >=
+          asyncInspectorDiffThreshold;
+      if (!isLarge) {
+        if (cachedDiffOrScheduleAsync(diff) != null) {
+          changed = true;
+        }
+        continue;
+      }
+      if (!_reviewDiffRequests.add(diff.uri)) {
         continue;
       }
       final oversizedNow = _oversizedDiffUris.length;
@@ -153,6 +191,7 @@ class ReviewDiffStore {
         changed = true;
       }
     }
+    if (_evictedDiffUris.length != evictedBefore) changed = true;
     return changed;
   }
 
@@ -163,6 +202,7 @@ class ReviewDiffStore {
     _reviewDiffRequests.clear();
     _evictedDiffUris.clear();
     _oversizedDiffUris.clear();
+    _lastVisibleUris = const {};
   }
 
   void syncScope() {
@@ -290,7 +330,7 @@ class ReviewDiffStore {
     final isLarge =
         snapshot.original.length + snapshot.modified.length >=
         asyncInspectorDiffThreshold;
-    if (isLarge && readDiffComputer() == null) {
+    if (readDiffComputer() == null) {
       final sharedHit = lookupSharedInspectorDiff(
         snapshot.original,
         snapshot.modified,
@@ -301,7 +341,8 @@ class ReviewDiffStore {
           estimatedDiffBytesForItem(d),
         )..diff = sharedHit;
         final overflow =
-            !_asyncDiffsFitInCache || entry.bytes > _diffCacheMaxBytes;
+            isLarge &&
+            (!_asyncDiffsFitInCache || entry.bytes > _diffCacheMaxBytes);
         _storeDiff(d.uri, entry, overflow: overflow);
         _recordDiffStats(
           d.uri,
@@ -318,12 +359,22 @@ class ReviewDiffStore {
             _oversizedDiffUris.contains(d.uri))) {
       return null;
     }
+    if (!isLarge && !schedule) {
+      return null;
+    }
     final entry = ReviewDiffCacheEntry(
       snapshot,
       estimatedDiffBytesForItem(d),
     );
     if (!isLarge) {
       entry.diff = computeUnifiedDiff(snapshot.original, snapshot.modified);
+      if (readDiffComputer() == null) {
+        storeSharedInspectorDiff(
+          snapshot.original,
+          snapshot.modified,
+          entry.diff!,
+        );
+      }
       _storeDiff(d.uri, entry, overflow: false);
       _recordDiffStats(
         d.uri,
@@ -354,10 +405,16 @@ class ReviewDiffStore {
       while (_visibleDiffs.length >= _visibleDiffMaxEntries ||
           _visibleDiffBytes + entry.bytes > _visibleDiffMaxBytes) {
         final oldest = _visibleDiffs.keys.firstWhere(
-          (key) => key != selectedDiffUri,
+          (key) => key != selectedDiffUri && !_lastVisibleUris.contains(key),
+          orElse: () =>
+              _visibleDiffs.keys.firstWhere((key) => key != selectedDiffUri),
         );
         _removeVisibleDiff(oldest);
-        _evictedDiffUris.add(oldest);
+        if (_lastVisibleUris.contains(oldest)) {
+          _evictedDiffUris.add(oldest);
+        } else {
+          _reviewDiffRequests.remove(oldest);
+        }
       }
       _evictedDiffUris.remove(uri);
       _visibleDiffs[uri] = entry;
@@ -490,12 +547,31 @@ class ReviewDiffStore {
         removed: visible.diff!.removedCount,
       );
     }
+    if (readDiffComputer() == null) {
+      final sharedStats = lookupSharedInspectorDiffStats(
+        snapshot.original,
+        snapshot.modified,
+      );
+      if (sharedStats != null) {
+        _oversizedStatsSnapshots.remove(d.uri);
+        _recordDiffStats(
+          d.uri,
+          snapshot,
+          sharedStats.added,
+          sharedStats.removed,
+        );
+        return sharedStats;
+      }
+    }
     final isLarge =
         snapshot.original.length + snapshot.modified.length >=
         asyncInspectorDiffThreshold;
     if (!isLarge) {
       _oversizedStatsSnapshots.remove(d.uri);
       final diff = computeUnifiedDiff(snapshot.original, snapshot.modified);
+      if (readDiffComputer() == null) {
+        storeSharedInspectorDiff(snapshot.original, snapshot.modified, diff);
+      }
       _recordDiffStats(d.uri, snapshot, diff.addedCount, diff.removedCount);
       return (added: diff.addedCount, removed: diff.removedCount);
     }

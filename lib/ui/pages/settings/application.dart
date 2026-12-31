@@ -702,17 +702,6 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
                     Platform.environment['USERPROFILE'] ??
                     Platform.environment['HOME'] ??
                     '';
-                String? sshInitDir;
-                if (home.isNotEmpty) {
-                  final candidate = '$home${Platform.pathSeparator}.ssh';
-                  if (await Directory(candidate).exists()) {
-                    sshInitDir = candidate;
-                  }
-                }
-                if (!context.mounted) {
-                  hostCtrl.dispose();
-                  return;
-                }
                 final result = await showManagedDialog<({String host, String? key})>(
                   context: context,
                   builder: (ctx) => StatefulBuilder(
@@ -770,6 +759,15 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
                                 ),
                               TextButton.icon(
                                 onPressed: () async {
+                                  String? sshInitDir;
+                                  if (home.isNotEmpty) {
+                                    final candidate =
+                                        '$home${Platform.pathSeparator}.ssh';
+                                    if (await Directory(candidate).exists()) {
+                                      sshInitDir = candidate;
+                                    }
+                                  }
+                                  if (!ctx.mounted) return;
                                   final files = await FilePicker.pickFiles(
                                     dialogTitle: ctx.tr(
                                       'Select SSH private key',

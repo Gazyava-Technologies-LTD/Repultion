@@ -571,17 +571,15 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
         children: [
           _buildHeader(context, ctrl),
           Expanded(
-            child: RepaintBoundary(
-              child: _InspectorTabSwitcher(
-                activeTab: widget.activeTab,
-                scopeKey: (
-                  ctrl,
-                  ctrl.serverContext,
-                  ctrl.activeCascadeId,
-                  _tabKeepAliveEpoch,
-                ),
-                builder: (tab) => _buildTabBody(context, ctrl, tab),
+            child: _InspectorTabSwitcher(
+              activeTab: widget.activeTab,
+              scopeKey: (
+                ctrl,
+                ctrl.serverContext,
+                ctrl.activeCascadeId,
+                _tabKeepAliveEpoch,
               ),
+              builder: (tab) => _buildTabBody(context, ctrl, tab),
             ),
           ),
         ],
@@ -1303,10 +1301,18 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     );
   }
 
+  final Map<(String, String?), String> _relativeDirCache = {};
+
   @override
   String relativeDirFor(String uri, AgyController ctrl) {
-    final fsPath = fileUriToPath(uri);
     final wsUri = ctrl.settings.activeWorkspaceUri;
+    final key = (uri, wsUri);
+    final cached = _relativeDirCache[key];
+    if (cached != null) return cached;
+    if (_relativeDirCache.length >= 512) {
+      _relativeDirCache.clear();
+    }
+    final fsPath = fileUriToPath(uri);
     var rel = Platform.isWindows ? fsPath.replaceAll('\\', '/') : fsPath;
     var insideWorkspace = false;
     if (wsUri != null && wsUri.isNotEmpty) {
@@ -1334,12 +1340,12 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       }
     }
     final parts = rel.split('/').where((s) => s.isNotEmpty).toList();
-    if (parts.length <= 1) return '';
+    if (parts.length <= 1) return _relativeDirCache[key] = '';
     final dirParts = parts.sublist(0, parts.length - 1);
-    if (!insideWorkspace && dirParts.length > 3) {
-      return '${dirParts.first}/…/${dirParts.sublist(dirParts.length - 2).join('/')}';
-    }
-    return dirParts.join('/');
+    final result = !insideWorkspace && dirParts.length > 3
+        ? '${dirParts.first}/…/${dirParts.sublist(dirParts.length - 2).join('/')}'
+        : dirParts.join('/');
+    return _relativeDirCache[key] = result;
   }
 
   static final _reviewTurnWhitespaceRe = RegExp(r'\s+');
@@ -1426,8 +1432,29 @@ class _InspectorTabSwitcherState extends State<_InspectorTabSwitcher>
     value: 1.0,
   );
   final Set<InspectorTab> _keptTabs = {};
+  final Map<InspectorTab, Widget> _cachedWidgets = {};
 
-  static bool _shouldKeepAlive(InspectorTab tab) => tab == InspectorTab.diffs;
+  static bool _shouldKeepAlive(InspectorTab tab) => switch (tab) {
+    InspectorTab.diffs ||
+    InspectorTab.files ||
+    InspectorTab.git ||
+    InspectorTab.memrova ||
+    InspectorTab.backgroundTasks ||
+    InspectorTab.swarm => true,
+    _ => false,
+  };
+
+  Widget _widgetFor(InspectorTab tab, {required bool refresh}) {
+    if (!refresh) {
+      final cached = _cachedWidgets[tab];
+      if (cached != null) return cached;
+    }
+    final built = widget.builder(tab);
+    if (_shouldKeepAlive(tab)) {
+      _cachedWidgets[tab] = built;
+    }
+    return built;
+  }
 
   @override
   void initState() {
@@ -1442,6 +1469,7 @@ class _InspectorTabSwitcherState extends State<_InspectorTabSwitcher>
     super.didUpdateWidget(oldWidget);
     if (widget.scopeKey != oldWidget.scopeKey) {
       _keptTabs.clear();
+      _cachedWidgets.clear();
     }
     if (_shouldKeepAlive(widget.activeTab)) {
       _keptTabs.add(widget.activeTab);
@@ -1477,19 +1505,34 @@ class _InspectorTabSwitcherState extends State<_InspectorTabSwitcher>
     super.dispose();
   }
 
-  Widget _offstageLayer(InspectorTab tab) => KeyedSubtree(
+  Widget _buildTabSlot({
+    required InspectorTab tab,
+    required bool isActive,
+    required bool isVisible,
+    required bool animateIn,
+    required Animation<Offset> incomingSlide,
+    required Color surface,
+  }) => KeyedSubtree(
     key: ValueKey(tab),
     child: Offstage(
-      offstage: true,
+      offstage: !isVisible,
       child: TickerMode(
-        enabled: false,
+        enabled: isActive,
         child: ExcludeFocus(
-          excluding: true,
+          excluding: !isActive,
           child: ExcludeSemantics(
-            excluding: true,
+            excluding: !isActive,
             child: IgnorePointer(
-              ignoring: true,
-              child: widget.builder(tab),
+              ignoring: !isActive,
+              child: SlideTransition(
+                position: animateIn
+                    ? incomingSlide
+                    : const AlwaysStoppedAnimation<Offset>(Offset.zero),
+                child: ColoredBox(
+                  color: surface,
+                  child: _widgetFor(tab, refresh: isActive),
+                ),
+              ),
             ),
           ),
         ),
@@ -1499,72 +1542,41 @@ class _InspectorTabSwitcherState extends State<_InspectorTabSwitcher>
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _t,
-      builder: (context, _) {
-        final from = _from;
-        final t = _t.value.clamp(0.0, 1.0);
-        final animating = from != null && t < 0.999;
+    final from = _from;
+    final animating = from != null && _t.isAnimating;
+    final surface = Theme.of(context).colorScheme.surface;
 
-        final hiddenKept = [
-          for (final tab in _keptTabs)
-            if (tab != _to && (!animating || tab != from)) tab,
-        ];
+    final incomingSlide = _t.drive(
+      Tween<Offset>(begin: const Offset(0, 0.012), end: Offset.zero),
+    );
 
-        final activeChild = KeyedSubtree(
-          key: ValueKey(_to),
-          child: widget.builder(_to),
-        );
+    final backgroundTabs = <InspectorTab>[
+      for (final tab in _keptTabs)
+        if (tab != _to) tab,
+      if (animating && from != _to && !_keptTabs.contains(from)) from,
+    ];
 
-        if (!animating && hiddenKept.isEmpty) {
-          return activeChild;
-        }
-
-        // Overlap fade (keqdroid pattern): incoming fades in first while
-        // outgoing stays solid until covered, avoiding a background flash.
-        final inOpacity = (t / 0.55).clamp(0.0, 1.0);
-        final outOpacity = (1.0 - ((t - 0.45) / 0.35)).clamp(0.0, 1.0);
-        final dy = 10.0 * (1.0 - t);
-
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            for (final tab in hiddenKept) _offstageLayer(tab),
-            if (animating)
-              KeyedSubtree(
-                key: ValueKey(from),
-                child: ExcludeFocus(
-                  excluding: true,
-                  child: ExcludeSemantics(
-                    excluding: true,
-                    child: IgnorePointer(
-                      ignoring: true,
-                      child: outOpacity < 0.999
-                          ? Opacity(
-                              opacity: outOpacity,
-                              child: widget.builder(from),
-                            )
-                          : widget.builder(from),
-                    ),
-                  ),
-                ),
-              ),
-            if (!animating)
-              activeChild
-            else
-              KeyedSubtree(
-                key: ValueKey(_to),
-                child: Opacity(
-                  opacity: inOpacity,
-                  child: Transform.translate(
-                    offset: Offset(0, dy),
-                    child: widget.builder(_to),
-                  ),
-                ),
-              ),
-          ],
-        );
-      },
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        for (final tab in backgroundTabs)
+          _buildTabSlot(
+            tab: tab,
+            isActive: false,
+            isVisible: animating && tab == from,
+            animateIn: false,
+            incomingSlide: incomingSlide,
+            surface: surface,
+          ),
+        _buildTabSlot(
+          tab: _to,
+          isActive: true,
+          isVisible: true,
+          animateIn: animating,
+          incomingSlide: incomingSlide,
+          surface: surface,
+        ),
+      ],
     );
   }
 }

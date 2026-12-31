@@ -17,8 +17,8 @@ ReviewDiffSnapshot snapshotOf(FileDiffItem diff) =>
 
 const asyncInspectorDiffThreshold = 4096;
 
-const _sharedDiffCacheMaxEntries = 48;
-const _sharedDiffCacheMaxBytes = 8 * 1024 * 1024;
+const _sharedDiffCacheMaxEntries = 128;
+const _sharedDiffCacheMaxBytes = 16 * 1024 * 1024;
 final _sharedDiffCache =
     <
       (int, int, int, int),
@@ -53,11 +53,59 @@ ComputedDiff? lookupSharedInspectorDiff(String original, String modified) {
   return null;
 }
 
+const _sharedDiffStatsMaxEntries = 512;
+final _sharedDiffStatsCache =
+    <(int, int, int, int), ({String original, String modified, int added, int removed})>{};
+
+({int added, int removed})? lookupSharedInspectorDiffStats(
+  String original,
+  String modified,
+) {
+  final hit = _sharedDiffStatsCache.remove(_sharedDiffKey(original, modified));
+  if (hit != null) {
+    if (hit.original == original && hit.modified == modified) {
+      _sharedDiffStatsCache[_sharedDiffKey(original, modified)] = hit;
+      return (added: hit.added, removed: hit.removed);
+    }
+  }
+  final diff = lookupSharedInspectorDiff(original, modified);
+  if (diff != null) {
+    storeSharedInspectorDiffStats(original, modified, diff.addedCount, diff.removedCount);
+    return (added: diff.addedCount, removed: diff.removedCount);
+  }
+  return null;
+}
+
+void storeSharedInspectorDiffStats(
+  String original,
+  String modified,
+  int added,
+  int removed,
+) {
+  final key = _sharedDiffKey(original, modified);
+  _sharedDiffStatsCache.remove(key);
+  while (_sharedDiffStatsCache.length >= _sharedDiffStatsMaxEntries) {
+    _sharedDiffStatsCache.remove(_sharedDiffStatsCache.keys.first);
+  }
+  _sharedDiffStatsCache[key] = (
+    original: original,
+    modified: modified,
+    added: added,
+    removed: removed,
+  );
+}
+
 void storeSharedInspectorDiff(
   String original,
   String modified,
   ComputedDiff diff,
 ) {
+  storeSharedInspectorDiffStats(
+    original,
+    modified,
+    diff.addedCount,
+    diff.removedCount,
+  );
   final bytes = estimatedDiffBytes(
     '',
     (original: original, modified: modified),
@@ -84,6 +132,7 @@ void clearReviewDiffSharedCache() {
   _sharedDiffCacheGeneration++;
   _warmDiffsGeneration++;
   _sharedDiffCache.clear();
+  _sharedDiffStatsCache.clear();
   _sharedDiffCacheBytes = 0;
 }
 
@@ -280,7 +329,7 @@ void disposeReviewDiffWorkers() {
 /// "Computing diff..." placeholder or mid-slide layout jump.
 Future<void> warmSharedInspectorDiffs(
   List<FileDiffItem> diffs, {
-  int maxFiles = 6,
+  int maxFiles = 12,
 }) {
   if (diffs.isEmpty || maxFiles <= 0) return Future<void>.value();
   final cacheGen = _sharedDiffCacheGeneration;

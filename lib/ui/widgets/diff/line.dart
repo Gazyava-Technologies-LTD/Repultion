@@ -176,6 +176,7 @@ class DiffLineRow extends StatefulWidget {
     required this.bg,
     required this.sign,
     required this.signColor,
+    this.signStyle,
     required this.lineNo,
     required this.canComment,
     required this.isCommenting,
@@ -198,6 +199,7 @@ class DiffLineRow extends StatefulWidget {
   final Color? bg;
   final String sign;
   final Color signColor;
+  final TextStyle? signStyle;
   final int? lineNo;
   final bool canComment;
   final bool isCommenting;
@@ -256,10 +258,12 @@ class _DiffLineRowState extends State<DiffLineRow> {
     final signText = Text(
       widget.sign,
       textAlign: TextAlign.center,
-      style: widget.gutterStyle.copyWith(
-        color: widget.signColor,
-        fontWeight: FontWeight.w700,
-      ),
+      style:
+          widget.signStyle ??
+          widget.gutterStyle.copyWith(
+            color: widget.signColor,
+            fontWeight: FontWeight.w700,
+          ),
     );
 
     final rowContent = Container(

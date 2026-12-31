@@ -51,6 +51,7 @@ class WorkspaceSplitAnimator extends StatefulWidget {
     required this.sidebar,
     required this.split,
     required this.inspector,
+    this.keepAliveScope,
   });
 
   final WorkspaceWidths widths;
@@ -59,6 +60,7 @@ class WorkspaceSplitAnimator extends StatefulWidget {
   final Widget? sidebar;
   final Widget? split;
   final Widget? inspector;
+  final Object? keepAliveScope;
 
   /// Controls whether opening the inspector from closed runs the 2-frame
   /// behind-workspace pre-warm before launching the spring. Enabled in real
@@ -85,6 +87,7 @@ class _WorkspaceSplitAnimatorState extends State<WorkspaceSplitAnimator>
   late WorkspaceWidths _to = widget.widths;
   int _preWarmFrames = 0;
   bool _preWarmScheduled = false;
+  bool _inspectorWarmedInScope = false;
   final GlobalKey _inspectorSlotKey = GlobalKey(debugLabel: 'inspector-slot');
 
   WorkspaceWidths _lerp(double t) {
@@ -101,9 +104,23 @@ class _WorkspaceSplitAnimatorState extends State<WorkspaceSplitAnimator>
       _preWarmFrames > 0 ? _from : _lerp(_t.value);
 
   @override
+  void initState() {
+    super.initState();
+    if (widget.inspector != null && widget.widths.inspector > 0) {
+      _inspectorWarmedInScope = true;
+    }
+  }
+
+  @override
   void didUpdateWidget(WorkspaceSplitAnimator oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.keepAliveScope != oldWidget.keepAliveScope) {
+      _inspectorWarmedInScope = false;
+    }
     if (widget.widths == _to) {
+      if (widget.inspector != null && widget.widths.inspector > 0) {
+        _inspectorWarmedInScope = true;
+      }
       if (!widget.animate && (_preWarmFrames > 0 || _t.value != 1.0)) {
         _preWarmFrames = 0;
         _from = widget.widths;
@@ -115,6 +132,9 @@ class _WorkspaceSplitAnimatorState extends State<WorkspaceSplitAnimator>
 
     final current = _currentWidths;
     if (!widget.animate) {
+      if (widget.inspector != null && widget.widths.inspector > 0) {
+        _inspectorWarmedInScope = true;
+      }
       _preWarmFrames = 0;
       _from = widget.widths;
       _to = widget.widths;
@@ -125,11 +145,13 @@ class _WorkspaceSplitAnimatorState extends State<WorkspaceSplitAnimator>
 
     final openingInspectorFromClosed =
         WorkspaceSplitAnimator._preWarmEnabled &&
+        !_inspectorWarmedInScope &&
         current.inspector <= 0.5 &&
         widget.widths.inspector > 0 &&
         widget.inspector != null;
 
     if (openingInspectorFromClosed) {
+      _inspectorWarmedInScope = true;
       _from = current;
       _to = widget.widths;
       _t.stop();
@@ -227,6 +249,8 @@ class _WorkspaceSplitAnimatorState extends State<WorkspaceSplitAnimator>
               width: current.sidebar,
               targetWidth: _to.sidebar,
               alignment: Alignment.centerRight,
+              keepAlive: true,
+              keepAliveScope: widget.keepAliveScope,
               child: widget.sidebar,
             ),
             Expanded(key: const ValueKey('main-workspace'), child: main!),
@@ -240,6 +264,8 @@ class _WorkspaceSplitAnimatorState extends State<WorkspaceSplitAnimator>
               width: preWarming ? 0.0 : current.inspector,
               targetWidth: preWarming ? 0.0 : _to.inspector,
               alignment: Alignment.centerLeft,
+              keepAlive: true,
+              keepAliveScope: widget.keepAliveScope,
               child: preWarming ? null : keyedInspector,
             ),
           ],
@@ -282,12 +308,16 @@ class WorkspacePanel extends StatefulWidget {
     required this.targetWidth,
     required this.alignment,
     required this.child,
+    this.keepAlive = false,
+    this.keepAliveScope,
   });
 
   final double width;
   final double targetWidth;
   final Alignment alignment;
   final Widget? child;
+  final bool keepAlive;
+  final Object? keepAliveScope;
 
   @override
   State<WorkspacePanel> createState() => _WorkspacePanelState();
@@ -295,52 +325,94 @@ class WorkspacePanel extends StatefulWidget {
 
 class _WorkspacePanelState extends State<WorkspacePanel> {
   ({Widget child, double width})? _closing;
+  ({Widget child, double width})? _kept;
 
   @override
   void didUpdateWidget(WorkspacePanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.width == 0 || widget.child != null) {
+    if (widget.keepAliveScope != oldWidget.keepAliveScope ||
+        !widget.keepAlive) {
+      _kept = null;
+    }
+    if (widget.child != null) {
       _closing = null;
-    } else if (oldWidget.child case final child?) {
-      _closing = (child: child, width: oldWidget.targetWidth);
+      if (widget.keepAlive && widget.targetWidth > 0) {
+        _kept = (child: widget.child!, width: widget.targetWidth);
+      }
+    } else if (oldWidget.child case final prev?) {
+      if (widget.width > 0) {
+        _closing = (child: prev, width: oldWidget.targetWidth);
+      } else {
+        _closing = null;
+      }
+      if (widget.keepAlive && oldWidget.targetWidth > 0) {
+        _kept = (child: prev, width: oldWidget.targetWidth);
+      }
+    } else if (widget.width == 0) {
+      _closing = null;
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final closing = widget.child == null;
-    final child = widget.child ?? _closing?.child;
-    final layoutWidth = _closing?.width ?? widget.targetWidth;
-    final ratio = layoutWidth > 0
-        ? (widget.width / layoutWidth).clamp(0.0, 1.0)
-        : 1.0;
-    // Gently fade only while closing in the final 35% of the slide; skip
-    // Opacity (saveLayer) on open so heavy panels like Review slide in cleanly.
-    final edgeOpacity = (!closing || MediaQuery.disableAnimationsOf(context))
-        ? 1.0
-        : (ratio / 0.35).clamp(0.0, 1.0);
-    Widget? panelContent = child == null
-        ? null
-        : ClipRect(
+    final isHidden = widget.width <= 0.0 && closing;
+    final sliding = (widget.width - widget.targetWidth).abs() > 0.5;
+    final activeChild = widget.child ?? _closing?.child;
+    final child = isHidden
+        ? (widget.keepAlive ? _kept?.child : null)
+        : (activeChild ?? _kept?.child);
+
+    if (child == null) return SizedBox(width: widget.width);
+
+    final layoutWidth = isHidden
+        ? (_kept?.width ?? widget.targetWidth)
+        : (_closing?.width ??
+              (widget.targetWidth > 0
+                  ? widget.targetWidth
+                  : (_kept?.width ?? 0.0)));
+
+    final edgeOpacity =
+        !widget.keepAlive && closing && layoutWidth > 0
+            ? (widget.width / (layoutWidth * 0.35)).clamp(0.0, 1.0)
+            : 1.0;
+
+    Widget content = OverflowBox(
+      alignment: widget.alignment,
+      minWidth: layoutWidth,
+      maxWidth: layoutWidth,
+      child: child,
+    );
+    if (edgeOpacity < 1.0) {
+      content = Opacity(opacity: edgeOpacity, child: content);
+    }
+
+    // Keep the exact same ancestor widget chain between visible (width > 0)
+    // and offstage (width == 0) so Flutter preserves the mounted Element,
+    // State, RenderObject, and RepaintBoundary GPU texture without ever
+    // re-inflating Sidebar or InspectorPanel on reopen.
+    // Exclude semantics during active panel slides so Windows UI Automation
+    // does not walk every sidebar project / inspector row on every 180Hz tick.
+    return SizedBox(
+      width: widget.width,
+      child: Offstage(
+        offstage: isHidden,
+        child: TickerMode(
+          enabled: !isHidden,
+          child: ClipRect(
             child: IgnorePointer(
-              ignoring: closing,
+              ignoring: closing || isHidden,
               child: ExcludeSemantics(
-                excluding: closing,
+                excluding: closing || isHidden || sliding,
                 child: ExcludeFocus(
-                  excluding: closing,
-                  child: OverflowBox(
-                    alignment: widget.alignment,
-                    minWidth: layoutWidth,
-                    maxWidth: layoutWidth,
-                    child: child,
-                  ),
+                  excluding: closing || isHidden,
+                  child: content,
                 ),
               ),
             ),
-          );
-    if (panelContent != null && edgeOpacity < 0.999) {
-      panelContent = Opacity(opacity: edgeOpacity, child: panelContent);
-    }
-    return SizedBox(width: widget.width, child: panelContent);
+          ),
+        ),
+      ),
+    );
   }
 }

@@ -305,7 +305,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
             ),
             child,
           ),
-          child: child,
+          child: RepaintBoundary(child: child),
         );
       },
       pageBuilder: (context, animation, secondaryAnimation) {
@@ -322,10 +322,13 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
               insetPadding: const EdgeInsets.all(24),
               constraints: const BoxConstraints(maxWidth: 1020, maxHeight: 740),
               backgroundColor: scheme.surfaceContainerLowest,
-              elevation: 20,
-              shadowColor: Colors.black.withValues(alpha: 0.55),
+              elevation: 4,
+              shadowColor: Colors.black.withValues(alpha: 0.38),
               shape: RoundedRectangleBorder(
                 borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+                side: BorderSide(
+                  color: scheme.outlineVariant.withValues(alpha: 0.45),
+                ),
               ),
               clipBehavior: Clip.antiAlias,
               child: SettingsPage(
@@ -610,30 +613,33 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
           backgroundColor: scheme.surfaceContainerLow,
           body: Stack(
             children: [
-              Column(
-                children: [
-                  if (theme.platform == TargetPlatform.windows)
-                    _buildDesktopTitleBar(context, ctrl),
-                  ShellBanner(ctrl),
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.all(8),
-                      child: LayoutBuilder(
-                        builder: (context, constraints) =>
-                            ValueListenableBuilder<double?>(
-                              valueListenable: _inspectorWidthNotifier,
-                              builder: (context, draggedWidth, _) =>
-                                  _buildWorkspace(
-                                    context,
-                                    ctrl,
-                                    constraints.maxWidth,
-                                    draggedWidth,
-                                  ),
-                            ),
+              TickerMode(
+                enabled: !settingsOpen,
+                child: Column(
+                  children: [
+                    if (theme.platform == TargetPlatform.windows)
+                      _buildDesktopTitleBar(context, ctrl),
+                    ShellBanner(ctrl),
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: LayoutBuilder(
+                          builder: (context, constraints) =>
+                              ValueListenableBuilder<double?>(
+                                valueListenable: _inspectorWidthNotifier,
+                                builder: (context, draggedWidth, _) =>
+                                    _buildWorkspace(
+                                      context,
+                                      ctrl,
+                                      constraints.maxWidth,
+                                      draggedWidth,
+                                    ),
+                              ),
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
               ShellNoticeToast(ctrl),
             ],
@@ -822,6 +828,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
     return WorkspaceSplitAnimator(
       widths: widths,
       animate: animatePanels,
+      keepAliveScope: (ctrl, ctrl.serverContext, ctrl.isInTray),
       main: MainWorkspace(
         this,
         ctrl,
