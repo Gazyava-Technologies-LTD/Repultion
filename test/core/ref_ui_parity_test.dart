@@ -318,4 +318,64 @@ void main() {
     expect(endCall.$2['endType'], 'BATTLE_END_TYPE_WINNER');
     expect(endCall.$2['mergeStrategy'], 'MERGE_STRATEGY_SAFE_MERGE');
   });
+
+  test('Remote Control pairing secret, sessions stream, and unpair device work cleanly', () async {
+    final backend = _ParityBackend()
+      ..rpcDataByMethod['MintRemoteControlPairingSecret'] = {
+        'pairingRequired': true,
+        'qrSecret': 'sec-abc',
+        'pairingCode': '482-910',
+        'expiresAtUnix': 1893456000,
+        'instanceId': 'inst-1',
+        'companionOrigin': 'https://antigravity.google',
+      };
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    expect(
+      backend.streamCalls.any(
+        (s) => s.$2 == 'SubscribeRemoteControlSessions',
+      ),
+      isTrue,
+    );
+
+    final secret = await ctrl.mintRemoteControlPairingSecret();
+    expect(secret, isNotNull);
+    expect(secret!.pairingCode, '482-910');
+    expect(
+      secret.pairingLink,
+      'https://antigravity.google/?instance=inst-1&secret=sec-abc',
+    );
+
+    backend.enqueueEvent(
+      CoreEvent(
+        type: 'streamMessage',
+        raw: {
+          'streamId': 'remote_control_sessions',
+          'payload': {
+            'sessions': [
+              {
+                'sessionId': 'sess-1',
+                'clientInstanceId': 'phone-1',
+                'deviceLabel': 'Pixel 10 Pro',
+              },
+            ],
+          },
+        },
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(ctrl.remoteControlSessions, hasLength(1));
+    expect(ctrl.remoteControlSessions.first.displayLabel, 'Pixel 10 Pro');
+
+    backend.rpcCalls.clear();
+    final unpaired = await ctrl.unpairRemoteControlDevice('phone-1');
+    expect(unpaired, isTrue);
+    expect(ctrl.remoteControlSessions, isEmpty);
+    final unpairCall = backend.rpcCalls.firstWhere(
+      (c) => c.$1 == 'UnpairRemoteControlDevice',
+    );
+    expect(unpairCall.$2['clientInstanceId'], 'phone-1');
+  });
 }

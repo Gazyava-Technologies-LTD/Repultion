@@ -92,6 +92,9 @@ class ServerSession {
     'GetCascadeModelConfigData',
     'GetCascadeModelConfigs',
     'GetRemoteControlInfo',
+    'MintRemoteControlPairingSecret',
+    'SubscribeRemoteControlSessions',
+    'UnpairRemoteControlDevice',
   };
 
   /// Routes LanguageServerService requests through `/remote/<remoteId>/...`

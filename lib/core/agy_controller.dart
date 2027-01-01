@@ -745,6 +745,11 @@ class AgyController extends ControllerNotifications
     workspaceController.applyVcsEvent(streamId, payload, slices);
     pluginController.applyPluginEvent(streamId, payload, slices);
     terminalController.applyTerminalEvent(streamId, payload, slices);
+    serverPreferences.applyRemoteControlSessionsEvent(
+      streamId,
+      payload,
+      slices,
+    );
   }
 
   @override

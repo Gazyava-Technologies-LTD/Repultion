@@ -1,3 +1,5 @@
+import 'parsing.dart';
+
 class ServerStatus {
   const ServerStatus({
     this.state = 'stopped',
@@ -57,6 +59,87 @@ class RemoteControlInfo {
         enabled: json['enabled'] as bool? ?? false,
         instanceId: json['instanceId'] as String? ?? '',
         companionOrigin: json['companionOrigin'] as String? ?? '',
+      );
+}
+
+class RemoteControlPairingSecret {
+  const RemoteControlPairingSecret({
+    this.pairingRequired = false,
+    this.qrSecret = '',
+    this.pairingCode = '',
+    this.expiresAtUnix = 0,
+    this.instanceId = '',
+    this.companionOrigin = '',
+  });
+
+  final bool pairingRequired;
+  final String qrSecret;
+  final String pairingCode;
+  final int expiresAtUnix;
+  final String instanceId;
+  final String companionOrigin;
+
+  String get pairingLink {
+    if (companionOrigin.isEmpty) return '';
+    final base = companionOrigin.endsWith('/')
+        ? companionOrigin.substring(0, companionOrigin.length - 1)
+        : companionOrigin;
+    final params = <String>[
+      if (instanceId.isNotEmpty) 'instance=${Uri.encodeQueryComponent(instanceId)}',
+      if (qrSecret.isNotEmpty) 'secret=${Uri.encodeQueryComponent(qrSecret)}',
+    ];
+    if (params.isEmpty) return base;
+    return '$base/?${params.join('&')}';
+  }
+
+  factory RemoteControlPairingSecret.fromJson(Map<String, dynamic> json) =>
+      RemoteControlPairingSecret(
+        pairingRequired:
+            json['pairingRequired'] == true || json['pairing_required'] == true,
+        qrSecret: (json['qrSecret'] ?? json['qr_secret'] ?? '').toString(),
+        pairingCode:
+            (json['pairingCode'] ?? json['pairing_code'] ?? '').toString(),
+        expiresAtUnix:
+            (json['expiresAtUnix'] ?? json['expires_at_unix'] as num?)
+                ?.toInt() ??
+            0,
+        instanceId:
+            (json['instanceId'] ?? json['instance_id'] ?? '').toString(),
+        companionOrigin:
+            (json['companionOrigin'] ?? json['companion_origin'] ?? '')
+                .toString(),
+      );
+}
+
+class RemoteControlSessionItem {
+  const RemoteControlSessionItem({
+    required this.sessionId,
+    required this.clientInstanceId,
+    this.deviceLabel = '',
+    this.connectedAt,
+  });
+
+  final String sessionId;
+  final String clientInstanceId;
+  final String deviceLabel;
+  final DateTime? connectedAt;
+
+  String get displayLabel => deviceLabel.trim().isNotEmpty
+      ? deviceLabel.trim()
+      : (clientInstanceId.isNotEmpty ? clientInstanceId : sessionId);
+
+  factory RemoteControlSessionItem.fromJson(Map<String, dynamic> json) =>
+      RemoteControlSessionItem(
+        sessionId: (json['sessionId'] ?? json['session_id'] ?? '').toString(),
+        clientInstanceId:
+            (json['clientInstanceId'] ?? json['client_instance_id'] ?? '')
+                .toString()
+                .trim(),
+        deviceLabel:
+            (json['deviceLabel'] ?? json['device_label'] ?? '').toString(),
+        connectedAt: parseTimestamp(
+          json['connectedAt'] ?? json['connected_at'],
+        ),
       );
 }
 

@@ -2245,4 +2245,10 @@ const russian = <String, String>{
   'Pick winner': 'Выбрать победителем',
   'Eliminate variant': 'Исключить вариант',
   'Cancel battle': 'Отменить сравнение',
+  'Pairing code: {0}': 'Код привязки: {0}',
+  'Pair a companion device': 'Привязать мобильное устройство',
+  'Pairing code copied': 'Код привязки скопирован',
+  'Generate pairing code': 'Создать код привязки',
+  'Connected devices ({0})': 'Подключённые устройства ({0})',
+  'Unpair': 'Отвязать',
 };

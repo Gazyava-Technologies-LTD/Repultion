@@ -1936,4 +1936,10 @@ const latvian = <String, String>{
   'Pick winner': 'Izvēlēties uzvarētāju',
   'Eliminate variant': 'Izslēgt variantu',
   'Cancel battle': 'Atcelt salīdzināšanu',
+  'Pairing code: {0}': 'Pārošanas kods: {0}',
+  'Pair a companion device': 'Pārot pavadošo ierīci',
+  'Pairing code copied': 'Pārošanas kods nokopēts',
+  'Generate pairing code': 'Ģenerēt pārošanas kodu',
+  'Connected devices ({0})': 'Pievienotās ierīces ({0})',
+  'Unpair': 'Atvienot',
 };

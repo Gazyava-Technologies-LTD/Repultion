@@ -134,6 +134,12 @@ class StreamSubscriptions {
     );
     watchPlugins();
     watch('sidecars', kLanguageServerService, 'SubscribeToSidecars', const {});
+    watch(
+      'remote_control_sessions',
+      kLanguageServerService,
+      'SubscribeRemoteControlSessions',
+      const {},
+    );
   }
 
   void stopProfileWatches() {
@@ -144,6 +150,7 @@ class StreamSubscriptions {
     stopWatch('mcp_states');
     stopWatch('plugins');
     stopWatch('sidecars');
+    stopWatch('remote_control_sessions');
   }
 
   void startPoolStream(

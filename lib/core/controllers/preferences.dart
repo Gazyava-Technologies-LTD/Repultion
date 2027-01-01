@@ -84,6 +84,9 @@ class ServerPreferences {
   bool _hasServerConfirmedGlobalPreset = false;
   Map<String, dynamic> _permissionSettingsRaw = const {};
   RemoteControlInfo _remoteControlInfo = const RemoteControlInfo();
+  RemoteControlPairingSecret? _remoteControlPairing;
+  bool _mintingRemoteControlPairing = false;
+  List<RemoteControlSessionItem> _remoteControlSessions = const [];
   String? _cloudUnavailableReason;
   final Map<String, Future<void>> _pendingConvPermissionSync = {};
   final Map<String, String> _syncedConvPermissionPresets = {};
@@ -91,6 +94,10 @@ class ServerPreferences {
   String get globalPermissionPreset => _globalPermissionPreset;
   Map<String, dynamic> get permissionSettingsRaw => _permissionSettingsRaw;
   RemoteControlInfo get remoteControlInfo => _remoteControlInfo;
+  RemoteControlPairingSecret? get remoteControlPairing => _remoteControlPairing;
+  bool get mintingRemoteControlPairing => _mintingRemoteControlPairing;
+  List<RemoteControlSessionItem> get remoteControlSessions =>
+      _remoteControlSessions;
   String? get cloudUnavailableReason => _cloudUnavailableReason;
   String get effectivePermissionPreset =>
       _state.localPermissionPreset ?? _globalPermissionPreset;
@@ -104,10 +111,103 @@ class ServerPreferences {
     _state.localPermissionPreset = null;
     _permissionSettingsRaw = const {};
     _remoteControlInfo = const RemoteControlInfo();
+    _remoteControlPairing = null;
+    _mintingRemoteControlPairing = false;
+    _remoteControlSessions = const [];
     _session.cloudEnvironments = const [];
     _cloudUnavailableReason = null;
     _pendingConvPermissionSync.clear();
     _syncedConvPermissionPresets.clear();
+  }
+
+  void applyRemoteControlSessionsEvent(
+    String streamId,
+    Map<String, dynamic> payload,
+    Set<ChangeSlice> slices,
+  ) {
+    if (streamId != 'remote_control_sessions') return;
+    final rawSessions = payload['sessions'] as List<dynamic>? ?? const [];
+    final dedup = <String, RemoteControlSessionItem>{};
+    for (final raw in rawSessions) {
+      if (raw is! Map<String, dynamic>) continue;
+      final item = RemoteControlSessionItem.fromJson(raw);
+      final key = item.clientInstanceId.isNotEmpty
+          ? 'client:${item.clientInstanceId}'
+          : 'session:${item.sessionId}';
+      if (key == 'session:') continue;
+      final existing = dedup[key];
+      if (existing == null) {
+        dedup[key] = item;
+      } else if (existing.deviceLabel.isEmpty && item.deviceLabel.isNotEmpty) {
+        dedup[key] = item;
+      }
+    }
+    _remoteControlSessions = List<RemoteControlSessionItem>.unmodifiable(
+      dedup.values,
+    );
+    slices.add(ChangeSlice.settings);
+  }
+
+  /// Mints a short-lived Remote Control pairing secret / code via
+  /// `MintRemoteControlPairingSecret`.
+  Future<RemoteControlPairingSecret?> mintRemoteControlPairingSecret() async {
+    if (!_session.serverStatus.isRunning) return null;
+    final context = _session.serverContext;
+    _mintingRemoteControlPairing = true;
+    _notify({ChangeSlice.settings});
+    try {
+      final resp = await rpc(
+        'MintRemoteControlPairingSecret',
+        const {},
+        kLanguageServerService,
+        const Duration(seconds: 10),
+      );
+      if (_session.disposed || context != _session.serverContext) return null;
+      final secret = RemoteControlPairingSecret.fromJson(resp);
+      _remoteControlPairing = secret;
+      return secret;
+    } catch (e) {
+      _reportCaught('REMOTE_CONTROL_PAIRING', e, null, 'DEBUG');
+      if (!_session.disposed && context == _session.serverContext) {
+        _session.lastError = 'Failed to generate pairing code: $e';
+        _notify({});
+      }
+      return null;
+    } finally {
+      if (!_session.disposed && context == _session.serverContext) {
+        _mintingRemoteControlPairing = false;
+        _notify({ChangeSlice.settings});
+      }
+    }
+  }
+
+  /// Unpairs a connected Remote Control companion device via
+  /// `UnpairRemoteControlDevice`.
+  Future<bool> unpairRemoteControlDevice(String clientInstanceId) async {
+    final id = clientInstanceId.trim();
+    if (id.isEmpty || !_session.serverStatus.isRunning) return false;
+    final context = _session.serverContext;
+    try {
+      await rpc(
+        'UnpairRemoteControlDevice',
+        {'clientInstanceId': id},
+        kLanguageServerService,
+        const Duration(seconds: 15),
+      );
+      if (_session.disposed || context != _session.serverContext) return true;
+      _remoteControlSessions = _remoteControlSessions
+          .where((s) => s.clientInstanceId != id)
+          .toList(growable: false);
+      _notify({ChangeSlice.settings});
+      return true;
+    } catch (e) {
+      _reportCaught('REMOTE_CONTROL_UNPAIR', e, null, 'DEBUG');
+      if (!_session.disposed && context == _session.serverContext) {
+        _session.lastError = 'Failed to unpair device: $e';
+        _notify({});
+      }
+      return false;
+    }
   }
 
   void setPlannerMode(String mode) {
