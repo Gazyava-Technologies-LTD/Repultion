@@ -2129,11 +2129,18 @@ class _AskQuestionCardState extends State<AskQuestionCard> {
           if (selected.contains(opt.payloadId)) opt.payloadId,
       ];
       final custom = _writeIns[i]?.text.trim() ?? '';
+      final effectiveWriteIn =
+          !q.isMultiSelect && selIds.isNotEmpty ? '' : custom;
       responses.add({
         'question': q.question,
+        'options': [
+          for (final opt in q.options)
+            {'id': opt.payloadId, 'text': opt.label},
+        ],
+        'isMultiSelect': q.isMultiSelect,
         'selectedOptionIds': selIds,
-        if (custom.isNotEmpty) 'writeInResponse': custom,
-        'skipped': cancelled || (selIds.isEmpty && custom.isEmpty),
+        if (effectiveWriteIn.isNotEmpty) 'writeInResponse': effectiveWriteIn,
+        'skipped': cancelled || (selIds.isEmpty && effectiveWriteIn.isEmpty),
       });
     }
     widget.onSubmit(responses, cancelled: cancelled);

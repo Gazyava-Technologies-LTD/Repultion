@@ -86,6 +86,8 @@ class WorkspaceController {
     required this._callLoadDirectory,
     required this._watch,
     required this._recordBreadcrumb,
+    this._readActiveCascadeId,
+    this._readActiveIsCloud,
   });
 
   final bool Function(String) _callIsFileDirty;
@@ -109,6 +111,14 @@ class WorkspaceController {
   final Future<void> Function(String) _callLoadDirectory;
   final void Function(String, String, String, Map<String, dynamic>) _watch;
   final void Function(String) _recordBreadcrumb;
+  final String? Function()? _readActiveCascadeId;
+  final bool Function()? _readActiveIsCloud;
+
+  String? get _activeCloudConversationId {
+    if (_readActiveIsCloud?.call() != true) return null;
+    final id = _readActiveCascadeId?.call()?.trim();
+    return (id != null && id.isNotEmpty) ? id : null;
+  }
   List<String> trackedWorkspaces = const [];
   String? currentDirUri;
   List<WorkspaceEntry> _dirEntries = const [];
@@ -545,9 +555,11 @@ class WorkspaceController {
         request == _directoryRequest &&
         generation == workspaceGeneration;
     try {
+      final cloudId = _activeCloudConversationId;
       final resp = await _rpc('ReadDir', {
         'uri': dirUri,
         'userInitiated': true,
+        'conversationId': ?cloudId,
       });
       if (!isCurrent()) return;
       final entries =
@@ -661,10 +673,15 @@ class WorkspaceController {
                 fileEdits[key]?.revision == discardRevision &&
                 !savingOpenedFile));
     try {
+      final cloudId = _activeCloudConversationId;
+      final preferServer =
+          cloudId != null ||
+          (_session.activeRemoteId != null &&
+              _session.activeRemoteId!.isNotEmpty);
       final localFile = File(fsPath);
-      final target = await fileTargetKey(fsPath);
-      final stat = await localFile.stat();
-      if (stat.type == FileSystemEntityType.notFound) {
+      final target = preferServer ? fileKey(fsPath) : await fileTargetKey(fsPath);
+      final stat = preferServer ? null : await localFile.stat();
+      if (stat != null && stat.type == FileSystemEntityType.notFound) {
         try {
           await localFile.resolveSymbolicLinks();
         } on FileSystemException catch (e) {
@@ -673,7 +690,8 @@ class WorkspaceController {
           if (!isMissing) rethrow;
         }
       }
-      final sizeBytes = stat.type == FileSystemEntityType.file
+      final sizeBytes =
+          stat != null && stat.type == FileSystemEntityType.file
           ? stat.size
           : null;
       final tooLarge =
@@ -687,11 +705,22 @@ class WorkspaceController {
 
       List<int>? disk;
       List<int>? base;
-      if (kind != FilePreviewKind.image && kind != FilePreviewKind.binary) {
-        disk = await readWorkingFile(localFile);
+      if (kind == FilePreviewKind.image) {
+        if ((preferServer ||
+                (stat != null && stat.type == FileSystemEntityType.notFound)) &&
+            _session.serverStatus.isRunning) {
+          usedServer = true;
+          base = await _readServerFile(
+            normalizedUri,
+            maxBytes: maxImagePreviewBytes,
+          );
+        }
+      } else if (kind != FilePreviewKind.binary) {
+        disk = preferServer ? null : await readWorkingFile(localFile);
         base = disk;
         if (disk == null &&
-            stat.type == FileSystemEntityType.notFound &&
+            (preferServer ||
+                (stat != null && stat.type == FileSystemEntityType.notFound)) &&
             (!fileEdits.containsKey(key) ||
                 (discardRevision != null && fileEdits[key]?.remote == true)) &&
             _session.serverStatus.isRunning) {
@@ -705,8 +734,9 @@ class WorkspaceController {
           base = null;
         }
       }
-      final diskTarget = await fileTargetKey(fsPath);
-      final localAppeared = usedServer && await localFile.exists();
+      final diskTarget = preferServer ? target : await fileTargetKey(fsPath);
+      final localAppeared =
+          !preferServer && usedServer && await localFile.exists();
       if (!isCurrent()) return false;
       if (workingTreeRevision != currentWorkingTreeRevision || localAppeared) {
         return await _openFile(
@@ -736,7 +766,8 @@ class WorkspaceController {
         final editKind = classifyFilePreviewKind(fsPath);
         if (!tooLarge || editKind != FilePreviewKind.image) kind = editKind;
         // A server-only file is checked with ReadFile before the next write.
-        if (!latestEdit.remote || stat.type != FileSystemEntityType.notFound) {
+        if (!latestEdit.remote ||
+            (stat != null && stat.type != FileSystemEntityType.notFound)) {
           if (!tooLarge &&
               !latestEdit.remote &&
               diskTarget == latestEdit.target &&
@@ -977,14 +1008,19 @@ class WorkspaceController {
     }
   }
 
-  Future<List<int>?> _readServerFile(String uri) async {
+  Future<List<int>?> _readServerFile(
+    String uri, {
+    int maxBytes = maxTextPreviewBytes,
+  }) async {
+    final cloudId = _activeCloudConversationId;
     final response = await _rpc('ReadFile', {
       'uri': uri,
       'userInitiated': true,
+      'conversationId': ?cloudId,
     });
     final content = response['content']?.toString();
     if (content == null) return null;
-    if (content.length > (maxTextPreviewBytes + 2) ~/ 3 * 4) {
+    if (content.length > (maxBytes + 2) ~/ 3 * 4) {
       throw const FormatException('File exceeds the preview byte limit');
     }
     final List<int> bytes;
@@ -992,10 +1028,10 @@ class WorkspaceController {
       bytes = base64.decode(content);
     } on FormatException {
       final text = utf8.encode(content);
-      if (text.length <= maxTextPreviewBytes) return text;
+      if (text.length <= maxBytes) return text;
       throw const FormatException('File exceeds the preview byte limit');
     }
-    if (bytes.length > maxTextPreviewBytes) {
+    if (bytes.length > maxBytes) {
       throw const FormatException('File exceeds the preview byte limit');
     }
     return bytes;

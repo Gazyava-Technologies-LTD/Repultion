@@ -1397,6 +1397,8 @@ class AgyController extends ControllerNotifications
     callLoadDirectory: loadDirectory,
     watch: _streams.watch,
     recordBreadcrumb: _tray.recordBreadcrumb,
+    readActiveCascadeId: () => activeCascadeId,
+    readActiveIsCloud: () => activeIsCloud,
   );
 
   @override

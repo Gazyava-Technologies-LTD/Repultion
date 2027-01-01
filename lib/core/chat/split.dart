@@ -230,6 +230,13 @@ class SplitChatController {
     final account = _state.conversationAccountRevision;
     try {
       final parentId = _state.activeCascadeId;
+      final parentSummary = parentId != null ? _state.summaryFor(parentId) : null;
+      if (_state.activeIsCloud || parentSummary?.isCloud == true) {
+        _session.lastError =
+            'Side questions (/btw) are not supported in Cloud conversations.';
+        _notify({ChangeSlice.server}, shellVisible: true);
+        return false;
+      }
       final selModel =
           _state.splitModelOverride ?? _state.modelForConversation(parentId);
       if (selModel != null &&
@@ -240,7 +247,6 @@ class SplitChatController {
         _notify({ChangeSlice.server});
         return false;
       }
-      final parentSummary = parentId != null ? _state.summaryFor(parentId) : null;
       final lastStepIndex = _state.activeStepsByIndex.isNotEmpty
           ? _state.activeStepsByIndex.keys.last
           : ((parentSummary?.stepCount ?? 0) > 0

@@ -142,7 +142,10 @@ async fn replacing_stream_discards_queued_message_and_close() {
 #[test]
 fn start_stream_rejects_oversized_body_before_server_check() {
     let (_data_dir, service) = test_service();
-    let huge_body = format!(r#"{{"blob":"{}"}}"#, "a".repeat(16 * 1024 * 1024));
+    let huge_body = format!(
+        r#"{{"blob":"{}"}}"#,
+        "a".repeat(crate::connect::MAX_RPC_REQUEST_BYTES)
+    );
     let error = service
         .start_stream(
             "s1".to_string(),

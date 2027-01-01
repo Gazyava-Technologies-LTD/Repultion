@@ -1632,7 +1632,13 @@ class ChatController {
       }
       _notify(_state.conversationSlicesFor(id));
     } catch (e, st) {
-      _reportCaught('INTERACTION', e, st, 'ERROR');
+      final keys = interactionPayload.keys.join(',');
+      _reportCaught(
+        'INTERACTION',
+        'cascadeId=$id stepIndex=$stepIndex keys=[$keys]: $e',
+        st,
+        'ERROR',
+      );
       if (_session.disposed || context != _session.serverContext) return;
       if (!_state.endPendingInteraction(id, stepIndex, token)) return;
       _session.lastError = 'Failed to submit response: $e';
@@ -1701,9 +1707,16 @@ class ChatController {
 
     if (uri.isNotEmpty && _session.serverStatus.isRunning) {
       try {
+        final cloudId =
+            _state.activeIsCloud &&
+                _state.activeCascadeId != null &&
+                _state.activeCascadeId!.isNotEmpty
+            ? _state.activeCascadeId
+            : null;
         final resp = await _rpc('ReadFile', {
           'uri': uri,
           'userInitiated': true,
+          'conversationId': ?cloudId,
         });
         final rawContent = resp['content'];
         if (rawContent is String && rawContent.isNotEmpty) {

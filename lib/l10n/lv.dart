@@ -1200,6 +1200,8 @@ const latvian = <String, String>{
   'Side Question: {0}': 'Papildjautājums: {0}',
   'Side Question (/btw)': 'Papildjautājums (/btw)',
   'Side Questions': 'Papildjautājumi',
+  'Side questions (/btw) are not supported in Cloud conversations.':
+      'Papildjautājumi (/btw) mākoņa sarunās netiek atbalstīti.',
   'Side-by-Side': 'Blakus',
   'Sidecar': 'Palīgprocess',
   'Sidecars': 'Palīgprocesi',

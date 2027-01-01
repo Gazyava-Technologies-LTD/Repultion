@@ -1489,6 +1489,8 @@ const russian = <String, String>{
   'Side Question: {0}': 'Побочный вопрос: {0}',
   'Side Question (/btw)': 'Побочный вопрос (/btw)',
   'Side Questions': 'Побочные вопросы',
+  'Side questions (/btw) are not supported in Cloud conversations.':
+      'Побочные вопросы (/btw) не поддерживаются в облачных чатах.',
   'Side-by-Side': 'Рядом',
   'Sidecar': 'Сайдкар',
   'Sidecars': 'Сайдкары',

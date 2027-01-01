@@ -96,12 +96,21 @@ class FilePreviews {
   Widget buildImagePreview(
     BuildContext context,
     String fsPath,
-    int? sizeBytes,
-  ) {
+    int? sizeBytes, {
+    List<int>? bytes,
+    bool isRemote = false,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final file = File(fsPath);
-    final sizeLabel = _formatBytes(sizeBytes);
+    final hasMemoryBytes = bytes != null && bytes.isNotEmpty;
+    final showLocalActions = !isRemote;
+    final sizeLabel = _formatBytes(sizeBytes ?? bytes?.length);
+    final cacheWidth = boundedImageCachePxForDpr(
+      1920,
+      MediaQuery.devicePixelRatioOf(context),
+      maxPx: 2560,
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -113,19 +122,29 @@ class FilePreviews {
             child: Center(
               child: Padding(
                 padding: const EdgeInsets.all(12),
-                child: Image.file(
-                  file,
-                  fit: BoxFit.contain,
-                  cacheWidth: boundedImageCachePxForDpr(
-                    1920,
-                    MediaQuery.devicePixelRatioOf(context),
-                    maxPx: 2560,
-                  ),
-                  errorBuilder: (_, _, _) => Text(
-                    context.tr('Unable to load image.'),
-                    style: textTheme.bodySmall?.copyWith(color: scheme.error),
-                  ),
-                ),
+                child: hasMemoryBytes
+                    ? Image.memory(
+                        Uint8List.fromList(bytes),
+                        fit: BoxFit.contain,
+                        cacheWidth: cacheWidth,
+                        errorBuilder: (_, _, _) => Text(
+                          context.tr('Unable to load image.'),
+                          style: textTheme.bodySmall?.copyWith(
+                            color: scheme.error,
+                          ),
+                        ),
+                      )
+                    : Image.file(
+                        file,
+                        fit: BoxFit.contain,
+                        cacheWidth: cacheWidth,
+                        errorBuilder: (_, _, _) => Text(
+                          context.tr('Unable to load image.'),
+                          style: textTheme.bodySmall?.copyWith(
+                            color: scheme.error,
+                          ),
+                        ),
+                      ),
               ),
             ),
           ),
@@ -143,23 +162,25 @@ class FilePreviews {
                 ),
               ),
               const Spacer(),
-              TextButton.icon(
-                onPressed: () => _revealInFileManager(fsPath),
-                icon: const Icon(Symbols.folder_open_rounded, size: 15),
-                label: Text(context.tr('Reveal')),
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
+              if (showLocalActions) ...[
+                TextButton.icon(
+                  onPressed: () => _revealInFileManager(fsPath),
+                  icon: const Icon(Symbols.folder_open_rounded, size: 15),
+                  label: Text(context.tr('Reveal')),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 4),
-              FilledButton.tonalIcon(
-                onPressed: () => _openExternally(context, fsPath),
-                icon: const Icon(Symbols.open_in_new_rounded, size: 15),
-                label: Text(context.tr('Open')),
-                style: FilledButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
+                const SizedBox(width: 4),
+                FilledButton.tonalIcon(
+                  onPressed: () => _openExternally(context, fsPath),
+                  icon: const Icon(Symbols.open_in_new_rounded, size: 15),
+                  label: Text(context.tr('Open')),
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
                 ),
-              ),
+              ],
             ],
           ),
         ),

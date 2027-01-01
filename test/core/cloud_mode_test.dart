@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:agy_client/core/models.dart';
+import 'package:agy_client/ui/pages/inspector_panel.dart';
+import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/composer_popovers.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -17,6 +20,8 @@ class _CloudBackend extends FakeNativeBackend {
   int listEnvironmentsCalls = 0;
   final List<(String method, Map<String, dynamic> body)> rpcCalls = [];
   final Map<String, List<Map<String, dynamic>>> stepsById = {};
+  final Map<String, String> readFileBase64ByUri = {};
+  final Map<String, List<Map<String, dynamic>>> readDirEntriesByUri = {};
   int _cascadeSeq = 0;
 
   @override
@@ -75,6 +80,22 @@ class _CloudBackend extends FakeNativeBackend {
         respond(
           ok: true,
           data: {'steps': stepsById[body['cascadeId']] ?? const []},
+        );
+        return;
+      case 'ReadFile':
+        final uri = body['uri']?.toString() ?? '';
+        final b64 = readFileBase64ByUri[uri];
+        if (b64 != null) {
+          respond(ok: true, data: {'content': b64});
+        } else {
+          respond(ok: false, error: 'not found: $uri');
+        }
+        return;
+      case 'ReadDir':
+        final uri = body['uri']?.toString() ?? '';
+        respond(
+          ok: true,
+          data: {'entries': readDirEntriesByUri[uri] ?? const []},
         );
         return;
       default:
@@ -689,6 +710,120 @@ void main() {
           'turn 2',
           'Full streamed reply for turn 2. (final)',
         ],
+      );
+    },
+  );
+
+  testWidgets(
+    'Cloud conversation rejects /btw cleanly without calling StartCascade and isolates file tree + ReadFile with conversationId',
+    (tester) async {
+      // Valid 1x1 transparent PNG.
+      const tinyPngBase64 =
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+      final backend = _CloudBackend()
+        ..readFileBase64ByUri['file:///home/antigravity/yandex-port/omnibox.patch'] =
+            base64Encode(utf8.encode('diff --git a/a b/a\n'))
+        ..readFileBase64ByUri['file:///home/antigravity/pasted_image.png'] =
+            tinyPngBase64
+        ..readDirEntriesByUri['file:///home/antigravity'] = [
+          {
+            'uri': 'file:///home/antigravity/yandex-port',
+            'fileType': 'FILE_TYPE_DIRECTORY',
+          },
+          {
+            'uri': 'file:///home/antigravity/pasted_image.png',
+            'fileType': 'FILE_TYPE_FILE',
+          },
+        ];
+      final ctrl = HermeticTestController(backend: backend);
+      addTearDown(ctrl.dispose);
+
+      await _pumpFuture(tester, ctrl.initialize());
+      // Pretend a foreign local workspace ('raltch') was open previously.
+      ctrl.updateClientSettings(
+        ctrl.settings.copyWith(
+          activeWorkspaceUri: 'file:///D:/Progs/Github/raltch',
+        ),
+      );
+      ctrl.setExecutionMode('cloud');
+      final cloudId = await _pumpFuture(tester, ctrl.createNewConversation());
+      expect(cloudId, isNotNull);
+      await _pumpFuture(tester, ctrl.selectConversation(cloudId!));
+
+      // 1. /btw side question in Cloud returns false with clear error and does NOT call StartCascade.
+      backend.rpcCalls.clear();
+      final ok = await _pumpFuture(tester, ctrl.askSideQuestion('how long?'));
+      expect(ok, isFalse);
+      expect(
+        ctrl.lastError,
+        'Side questions (/btw) are not supported in Cloud conversations.',
+      );
+      expect(
+        backend.rpcCalls.where((c) => c.$1 == 'StartCascade'),
+        isEmpty,
+      );
+
+      // 2. Opening a Cloud text file sends ReadFile with conversationId.
+      backend.rpcCalls.clear();
+      await _pumpFuture(
+        tester,
+        ctrl.openFile('file:///home/antigravity/yandex-port/omnibox.patch'),
+      );
+      final textRead = backend.rpcCalls.firstWhere((c) => c.$1 == 'ReadFile');
+      expect(textRead.$2['conversationId'], cloudId);
+      expect(ctrl.openedFileContent, 'diff --git a/a b/a\n');
+
+      // 3. Opening a Cloud image sends ReadFile with conversationId and stores image bytes for Image.memory.
+      backend.rpcCalls.clear();
+      await _pumpFuture(
+        tester,
+        ctrl.openFile('file:///home/antigravity/pasted_image.png'),
+      );
+      final imgRead = backend.rpcCalls.firstWhere((c) => c.$1 == 'ReadFile');
+      expect(imgRead.$2['conversationId'], cloudId);
+      expect(ctrl.openedFileBase, isNotNull);
+      expect(ctrl.openedFileBase, isNotEmpty);
+
+      // 4. Files inspector in Cloud renders the Cloud tree (NOT foreign 'raltch')
+      //    and renders the Cloud PNG via Image.memory instead of failing Image.file.
+      backend.rpcCalls.clear();
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAgyTheme(
+            seedColor: Colors.blue,
+            brightness: Brightness.dark,
+          ),
+          home: Scaffold(
+            body: InspectorPanel(
+              controller: ctrl,
+              activeTab: InspectorTab.files,
+              onTabChanged: (_) {},
+              onClose: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final cloudReadDirs = backend.rpcCalls
+          .where((c) => c.$1 == 'ReadDir')
+          .toList();
+      expect(cloudReadDirs, isNotEmpty);
+      expect(cloudReadDirs.first.$2['uri'], 'file:///home/antigravity');
+      expect(cloudReadDirs.first.$2['conversationId'], cloudId);
+      expect(find.text('raltch'), findsNothing);
+      expect(find.text('yandex-port'), findsOneWidget);
+      expect(find.text('Unable to load image.'), findsNothing);
+      final imageWidget = tester.widget<Image>(find.byType(Image).first);
+      expect(imageWidget.image, isA<ResizeImage>());
+      expect(
+        (imageWidget.image as ResizeImage).imageProvider,
+        isA<MemoryImage>(),
       );
     },
   );

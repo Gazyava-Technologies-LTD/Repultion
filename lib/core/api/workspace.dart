@@ -34,6 +34,10 @@ mixin WorkspaceApi {
 
   String get openedFileContent => workspaceController.openedFileContent;
 
+  List<int>? get openedFileBase => workspaceController.openedFileBase;
+
+  bool get openedFileRemote => workspaceController.openedFileRemote;
+
   bool isFileDirty(String uri) => workspaceController.isFileDirty(uri);
 
   bool get openedFileDirty => workspaceController.openedFileDirty;
