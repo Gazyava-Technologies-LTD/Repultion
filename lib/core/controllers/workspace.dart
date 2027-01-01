@@ -88,6 +88,7 @@ class WorkspaceController {
     required this._recordBreadcrumb,
     this._readActiveCascadeId,
     this._readActiveIsCloud,
+    this._readActiveConversationSummary,
   });
 
   final bool Function(String) _callIsFileDirty;
@@ -113,12 +114,37 @@ class WorkspaceController {
   final void Function(String) _recordBreadcrumb;
   final String? Function()? _readActiveCascadeId;
   final bool Function()? _readActiveIsCloud;
+  final ConversationSummary? Function()? _readActiveConversationSummary;
 
-  String? get _activeCloudConversationId {
+  String? get activeCloudConversationId {
     if (_readActiveIsCloud?.call() != true) return null;
     final id = _readActiveCascadeId?.call()?.trim();
     return (id != null && id.isNotEmpty) ? id : null;
   }
+
+  String? get _activeCloudConversationId => activeCloudConversationId;
+
+  String? get activeCloudWorkspaceUri {
+    if (activeCloudConversationId == null) return null;
+    final summaryUris = _readActiveConversationSummary?.call()?.workspaceUris;
+    if (summaryUris != null) {
+      for (final uri in summaryUris) {
+        final trimmed = uri.trim();
+        if (trimmed.isNotEmpty) {
+          return trimmed.startsWith('file://')
+              ? trimmed
+              : pathToFileUri(trimmed);
+        }
+      }
+    }
+    return 'file:///home/antigravity';
+  }
+
+  String? get activeVcsWorkspaceUri =>
+      activeCloudConversationId != null
+          ? activeCloudWorkspaceUri
+          : _session.settings.activeWorkspaceUri;
+
   List<String> trackedWorkspaces = const [];
   String? currentDirUri;
   List<WorkspaceEntry> _dirEntries = const [];
@@ -129,6 +155,8 @@ class WorkspaceController {
   final _sweptReviewRoots = <String>{};
   String? _vcsStreamId;
   String? _vcsWorkspaceUri;
+  String? _vcsConversationId;
+  int _vcsWatchSeq = 0;
   String? openedFileUri;
   String openedFileContent = '';
   List<int>? openedFileBase;
@@ -387,13 +415,74 @@ class WorkspaceController {
     final stream = _vcsStreamId;
     _vcsStreamId = null;
     _vcsWorkspaceUri = null;
+    _vcsConversationId = null;
     _vcsState = const VcsState();
     if (stream != null) _stopWatch(stream);
     _releaseInactiveCaches();
   }
 
+  void _ensureVcsWatch({
+    required String? targetUri,
+    required String? cloudConversationId,
+    bool notifyOnReset = false,
+  }) {
+    if (_session.disposed || !_session.serverStatus.isRunning) return;
+    if (targetUri == null || targetUri.isEmpty) {
+      if (_vcsStreamId != null) {
+        final previous = _vcsStreamId!;
+        _vcsStreamId = null;
+        _vcsWorkspaceUri = null;
+        _vcsConversationId = null;
+        _vcsState = const VcsState();
+        _stopWatch(previous);
+        if (notifyOnReset) _notify({ChangeSlice.workspace});
+      }
+      return;
+    }
+    if (_vcsStreamId != null &&
+        _vcsWorkspaceUri == targetUri &&
+        _vcsConversationId == cloudConversationId) {
+      return;
+    }
+    final previous = _vcsStreamId;
+    final stream = cloudConversationId == null
+        ? 'vcs_state_$workspaceGeneration'
+        : 'vcs_state_${workspaceGeneration}_${++_vcsWatchSeq}';
+    _vcsStreamId = stream;
+    _vcsWorkspaceUri = targetUri;
+    _vcsConversationId = cloudConversationId;
+    _vcsState = const VcsState();
+    if (previous != null) _stopWatch(previous);
+    _watch(stream, kLanguageServerService, 'WatchVersionControlState', {
+      'workspaceUri': targetUri,
+      'conversationId': ?cloudConversationId,
+    });
+    if (notifyOnReset) _notify({ChangeSlice.workspace});
+  }
+
+  void syncVcsWatchForConversation() {
+    if (_session.disposed || !_session.serverStatus.isRunning) return;
+    final cloudId = activeCloudConversationId;
+    final targetUri = cloudId != null
+        ? activeCloudWorkspaceUri
+        : (_session.settings.activeWorkspaceUri ?? currentDirUri);
+    _ensureVcsWatch(
+      targetUri: targetUri,
+      cloudConversationId: cloudId,
+      notifyOnReset: true,
+    );
+  }
+
   void restoreWatch() {
     if (_session.disposed || !_session.serverStatus.isRunning) return;
+    final cloudId = activeCloudConversationId;
+    if (cloudId != null) {
+      _ensureVcsWatch(
+        targetUri: activeCloudWorkspaceUri,
+        cloudConversationId: cloudId,
+      );
+      return;
+    }
     final targetUri = currentDirUri;
     if (targetUri == null || targetUri.isEmpty) return;
     final context = _session.serverContext;
@@ -410,16 +499,7 @@ class WorkspaceController {
         return <String, dynamic>{};
       }),
     );
-    if (_vcsStreamId == null || _vcsWorkspaceUri != targetUri) {
-      final previous = _vcsStreamId;
-      final stream = 'vcs_state_$generation';
-      _vcsStreamId = stream;
-      _vcsWorkspaceUri = targetUri;
-      if (previous != null) _stopWatch(previous);
-      _watch(stream, kLanguageServerService, 'WatchVersionControlState', {
-        'workspaceUri': targetUri,
-      });
-    }
+    _ensureVcsWatch(targetUri: targetUri, cloudConversationId: null);
   }
 
   Future<void> openWorkspace(String fsPathOrUri) async {
@@ -529,13 +609,8 @@ class WorkspaceController {
           !_session.serverStatus.isRunning) {
         return;
       }
-      if (_vcsStreamId == null || _vcsWorkspaceUri != targetUri) {
-        final stream = 'vcs_state_$generation';
-        _vcsStreamId = stream;
-        _vcsWorkspaceUri = targetUri;
-        _watch(stream, kLanguageServerService, 'WatchVersionControlState', {
-          'workspaceUri': targetUri,
-        });
+      if (activeCloudConversationId == null) {
+        _ensureVcsWatch(targetUri: targetUri, cloudConversationId: null);
       }
     }
     _notify({ChangeSlice.workspace});
@@ -1167,6 +1242,7 @@ class WorkspaceController {
           a.repoPath == b.repoPath &&
           a.commitsAhead == b.commitsAhead &&
           a.commitsBehind == b.commitsBehind &&
+          a.environmentState == b.environmentState &&
           _vcsChangesEqual(a.stagedChanges, b.stagedChanges) &&
           _vcsChangesEqual(a.workingChanges, b.workingChanges));
 
@@ -1174,7 +1250,8 @@ class WorkspaceController {
       !_session.disposed &&
       _vcsStatesEqual(snapshot, _vcsState) &&
       _vcsWorkspaceUri != null &&
-      _vcsWorkspaceUri == _session.settings.activeWorkspaceUri;
+      _vcsWorkspaceUri == activeVcsWorkspaceUri &&
+      _vcsConversationId == activeCloudConversationId;
 
   void applyVcsEvent(
     String streamId,
@@ -1182,7 +1259,8 @@ class WorkspaceController {
     Set<ChangeSlice> slices,
   ) {
     if (streamId == _vcsStreamId &&
-        _vcsWorkspaceUri == _session.settings.activeWorkspaceUri) {
+        _vcsWorkspaceUri == activeVcsWorkspaceUri &&
+        _vcsConversationId == activeCloudConversationId) {
       _vcsState = VcsState.fromJson(payload);
       slices.add(ChangeSlice.workspace);
       return;

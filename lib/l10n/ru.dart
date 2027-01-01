@@ -2227,4 +2227,5 @@ const russian = <String, String>{
   'Active conversation tokens': 'Токены активного диалога',
   'Exact local token count (unaffected by shared quota).':
       'Точный локальный подсчёт токенов (не зависит от общего лимита).',
+  'Remote environment is stopped.': 'Удалённая среда остановлена.',
 };

@@ -82,18 +82,71 @@ class GitService {
     VcsState? snapshot,
   }) => _changeGitIndex('GitUnstage', path, snapshot);
 
+  String? get _cloudConversationId => _workspace.activeCloudConversationId;
+
+  bool get _isRemoteVcs =>
+      _cloudConversationId != null ||
+      (_session.activeRemoteId != null && _session.activeRemoteId!.isNotEmpty);
+
+  String? get _effectiveVcsWorkspaceUri => _workspace.activeVcsWorkspaceUri;
+
+  static String _resolveGitTargetUri(String pathOrUri, String workspaceUri) {
+    final trimmed = pathOrUri.trim();
+    if (trimmed.isEmpty) return workspaceUri;
+    if (trimmed.startsWith('file://')) return trimmed;
+    final cleanRel = trimmed.replaceAll('\\', '/').replaceFirst(RegExp(r'^/+'), '');
+    if (trimmed.startsWith('/') && !RegExp(r'^/[A-Za-z]:').hasMatch(trimmed)) {
+      return Uri(scheme: 'file', path: trimmed).toString();
+    }
+    if (workspaceUri.startsWith('file://')) {
+      final base = workspaceUri.endsWith('/')
+          ? workspaceUri.substring(0, workspaceUri.length - 1)
+          : workspaceUri;
+      final encodedRel = cleanRel
+          .split('/')
+          .where((seg) => seg.isNotEmpty)
+          .map(Uri.encodeComponent)
+          .join('/');
+      return encodedRel.isEmpty ? base : '$base/$encodedRel';
+    }
+    return pathToFileUri(p.join(workspaceUri, trimmed));
+  }
+
+  static List<int>? _decodeRpcFileBytes(Object? raw) {
+    if (raw == null) return null;
+    final str = raw.toString();
+    if (str.isEmpty) return const [];
+    try {
+      return base64.decode(str);
+    } on FormatException {
+      return utf8.encode(str);
+    }
+  }
+
+  static bool _isNotFoundError(Object error) {
+    final msg = error.toString().toLowerCase();
+    return msg.contains('not_found') ||
+        msg.contains('not found') ||
+        msg.contains('does not exist') ||
+        msg.contains('no such file') ||
+        msg.contains('code 5');
+  }
+
   Future<({bool ok, String output})> _changeGitIndex(
     String method,
     String path,
     VcsState? snapshot,
   ) async {
-    final ws = _session.settings.activeWorkspaceUri;
+    final ws = _effectiveVcsWorkspaceUri;
+    final cloudId = _cloudConversationId;
+    final isRemote = _isRemoteVcs;
     final context = _session.serverContext;
     final generation = _workspace.workspaceGeneration;
     bool current() =>
         !_session.disposed &&
         context == _session.serverContext &&
-        generation == _workspace.workspaceGeneration;
+        generation == _workspace.workspaceGeneration &&
+        _cloudConversationId == cloudId;
     ({bool ok, String output}) fail(String output) {
       if (current()) {
         _session.lastError = output;
@@ -106,17 +159,28 @@ class GitService {
       return fail('No active Git workspace with a running language server.');
     }
     _session.lastError = null;
-    if (snapshot != null &&
-        (await _gitRootForSnapshot(snapshot) == null ||
-            !current() ||
-            !_isCurrentVcsSnapshot(snapshot))) {
-      return fail('The Git repository changed before the operation could run.');
+    if (snapshot != null) {
+      if (isRemote) {
+        if (!_isCurrentVcsSnapshot(snapshot)) {
+          return fail(
+            'The Git repository changed before the operation could run.',
+          );
+        }
+      } else if (await _gitRootForSnapshot(snapshot) == null ||
+          !current() ||
+          !_isCurrentVcsSnapshot(snapshot)) {
+        return fail(
+          'The Git repository changed before the operation could run.',
+        );
+      }
     }
 
     try {
+      final targetUri = _resolveGitTargetUri(path, ws);
       final result = await _rpc(method, {
         'workspaceUri': ws,
-        'paths': [path],
+        'uris': [targetUri],
+        'conversationId': ?cloudId,
       });
       if (!current()) return fail('The Git workspace changed during $method.');
       final (ok, output) = _gitRpcResult(result);
@@ -149,7 +213,8 @@ class GitService {
   }
 
   Future<bool> gitCommit(String message) async {
-    final ws = _session.settings.activeWorkspaceUri;
+    final ws = _effectiveVcsWorkspaceUri;
+    final cloudId = _cloudConversationId;
     final trimmed = message.trim();
     if (ws == null || trimmed.isEmpty || !_session.serverStatus.isRunning) {
       return false;
@@ -159,13 +224,15 @@ class GitService {
     bool current() =>
         !_session.disposed &&
         context == _session.serverContext &&
-        generation == _workspace.workspaceGeneration;
+        generation == _workspace.workspaceGeneration &&
+        _cloudConversationId == cloudId;
     _session.lastError = null;
     _notify({});
     try {
       final result = await _rpc('GitCommit', {
         'workspaceUri': ws,
         'message': trimmed,
+        'conversationId': ?cloudId,
       });
       if (!current()) return false;
       final (ok, output) = _gitRpcResult(result);
@@ -184,11 +251,15 @@ class GitService {
   }
 
   Future<String?> generateCommitMessage() async {
-    final ws = _session.settings.activeWorkspaceUri;
+    final ws = _effectiveVcsWorkspaceUri;
+    final cloudId = _cloudConversationId;
     if (ws == null || !_session.serverStatus.isRunning) return null;
     final context = _session.serverContext;
     try {
-      final resp = await _rpc('GenerateCommitMessage', {'workspaceUri': ws});
+      final resp = await _rpc('GenerateCommitMessage', {
+        'workspaceUri': ws,
+        'conversationId': ?cloudId,
+      });
       if (_session.disposed || context != _session.serverContext) return null;
       return resp['message']?.toString() ?? resp['commitMessage']?.toString();
     } catch (e) {
@@ -315,14 +386,51 @@ class GitService {
     return (ok: result.ok, output: output);
   }
 
-  Future<({bool ok, String output})> gitFetch() =>
-      _runGitAction(['fetch', '--all', '--prune'], network: true);
+  Future<({bool ok, String output})> gitFetch() {
+    if (_cloudConversationId != null) {
+      return Future.value((
+        ok: false,
+        output: 'This Git action is not available in Cloud conversations.',
+      ));
+    }
+    return _runGitAction(['fetch', '--all', '--prune'], network: true);
+  }
 
-  Future<({bool ok, String output})> gitPull() =>
-      _runWorkingTreeGit(['pull'], network: true);
+  Future<({bool ok, String output})> gitPull() {
+    if (_cloudConversationId != null) {
+      return Future.value((
+        ok: false,
+        output: 'This Git action is not available in Cloud conversations.',
+      ));
+    }
+    return _runWorkingTreeGit(['pull'], network: true);
+  }
 
-  Future<({bool ok, String output})> gitPush() =>
-      _runGitAction(['push'], network: true);
+  Future<({bool ok, String output})> gitPush() async {
+    if (_isRemoteVcs) {
+      final ws = _effectiveVcsWorkspaceUri;
+      final cloudId = _cloudConversationId;
+      if (_session.disposed || ws == null || !_session.serverStatus.isRunning) {
+        return (
+          ok: false,
+          output: 'No active Git workspace with a running language server.',
+        );
+      }
+      try {
+        final result = await _rpc('GitPush', {
+          'workspaceUri': ws,
+          'conversationId': ?cloudId,
+        });
+        final (ok, output) = _gitRpcResult(result);
+        final reviewUrl = result['reviewUrl']?.toString().trim() ?? '';
+        final message = output.isNotEmpty ? output : reviewUrl;
+        return (ok: ok, output: message);
+      } catch (e) {
+        return (ok: false, output: e.toString());
+      }
+    }
+    return _runGitAction(['push'], network: true);
+  }
 
   bool matchesActiveRepo(String? expectedRepoPath) {
     final workspace = activeRepoFsPath;
@@ -348,6 +456,7 @@ class GitService {
   Future<List<({String name, bool isCurrent})>> gitListBranches({
     String? expectedRepoPath,
   }) async {
+    if (_cloudConversationId != null) return const [];
     final workspace = activeRepoFsPath;
     if (_session.disposed || workspace == null) return const [];
     if (!_matchesExpectedRepo(workspace, expectedRepoPath)) return const [];
@@ -381,13 +490,28 @@ class GitService {
   Future<({bool ok, String output})> gitCheckoutBranch(
     String name, {
     String? expectedRepoPath,
-  }) => _runWorkingTreeGit(
-    ['switch', '--no-guess', '--', name],
-    expectedRepoPath: expectedRepoPath,
-  );
+  }) {
+    if (_cloudConversationId != null) {
+      return Future.value((
+        ok: false,
+        output: 'This Git action is not available in Cloud conversations.',
+      ));
+    }
+    return _runWorkingTreeGit(
+      ['switch', '--no-guess', '--', name],
+      expectedRepoPath: expectedRepoPath,
+    );
+  }
 
-  Future<({bool ok, String output})> gitCreateBranch(String name) =>
-      _runWorkingTreeGit(['switch', '-c', name.trim()]);
+  Future<({bool ok, String output})> gitCreateBranch(String name) {
+    if (_cloudConversationId != null) {
+      return Future.value((
+        ok: false,
+        output: 'This Git action is not available in Cloud conversations.',
+      ));
+    }
+    return _runWorkingTreeGit(['switch', '-c', name.trim()]);
+  }
 
   Future<({bool ok, String output})> _runWorkingTreeGit(
     List<String> args, {
@@ -597,6 +721,43 @@ class GitService {
     bool Function()? isCurrent,
     FutureOr<void> Function()? debugBeforeIndexCheck,
   }) async {
+    if (_isRemoteVcs) {
+      final ws = _effectiveVcsWorkspaceUri;
+      final cloudId = _cloudConversationId;
+      if (_session.disposed ||
+          ws == null ||
+          !_session.serverStatus.isRunning ||
+          (snapshot != null && !_isCurrentVcsSnapshot(snapshot))) {
+        return (ok: false, output: 'The Git repository changed');
+      }
+      final context = _session.serverContext;
+      final generation = _workspace.workspaceGeneration;
+      if (confirmDiscard != null && !await confirmDiscard()) {
+        return (ok: false, output: 'Cancelled');
+      }
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          generation != _workspace.workspaceGeneration ||
+          _cloudConversationId != cloudId ||
+          !(isCurrent?.call() ?? true) ||
+          (snapshot != null && !_isCurrentVcsSnapshot(snapshot))) {
+        return (ok: false, output: 'The Git repository changed');
+      }
+      try {
+        final targetUri = _resolveGitTargetUri(relPath, ws);
+        final result = await _rpc('GitDiscard', {
+          'workspaceUri': ws,
+          'uris': [targetUri],
+          'unstagedOnly': true,
+          'conversationId': ?cloudId,
+        });
+        final (ok, output) = _gitRpcResult(result);
+        if (ok) await _refreshActiveDiffs();
+        return (ok: ok, output: output);
+      } catch (e) {
+        return (ok: false, output: e.toString());
+      }
+    }
     final workspace = activeRepoFsPath;
     if (workspace == null ||
         _session.disposed ||
@@ -875,10 +1036,89 @@ class GitService {
     return false;
   }
 
+  Future<List<int>?> _readRemoteVcsContent(
+    String uri, {
+    required String? cloudId,
+    bool staged = false,
+    String? commitId,
+  }) async {
+    try {
+      final resp = await _rpc('GetVersionControlFileContent', {
+        'uri': uri,
+        if (staged) 'staged': true,
+        if (!staged && commitId != null) 'commitId': commitId,
+        'conversationId': ?cloudId,
+      });
+      return _decodeRpcFileBytes(resp['content']);
+    } catch (e) {
+      if (_isNotFoundError(e)) return null;
+      _reportCaught('VCS_FILE_CONTENT', e, null, 'DEBUG');
+      return null;
+    }
+  }
+
+  Future<List<int>?> _readRemoteWorkingContent(
+    String uri, {
+    required String? cloudId,
+  }) async {
+    try {
+      final resp = await _rpc('ReadFile', {
+        'uri': uri,
+        'userInitiated': true,
+        'conversationId': ?cloudId,
+      });
+      return _decodeRpcFileBytes(resp['content']);
+    } catch (e) {
+      if (_isNotFoundError(e)) return null;
+      _reportCaught('VCS_READ_FILE', e, null, 'DEBUG');
+      return null;
+    }
+  }
+
   Future<({List<int>? original, List<int>? modified})?> gitChangeDiff(
     VcsState snapshot,
     VcsChangeItem change,
   ) async {
+    if (_isRemoteVcs) {
+      final ws = _effectiveVcsWorkspaceUri;
+      final cloudId = _cloudConversationId;
+      if (_session.disposed ||
+          ws == null ||
+          !_session.serverStatus.isRunning ||
+          !_isCurrentVcsSnapshot(snapshot)) {
+        return null;
+      }
+      final context = _session.serverContext;
+      final uri = _resolveGitTargetUri(change.targetPathOrUri, ws);
+      final List<int>? original;
+      final List<int>? modified;
+      if (change.staged) {
+        original = await _readRemoteVcsContent(
+          uri,
+          cloudId: cloudId,
+          commitId: 'HEAD',
+        );
+        modified = await _readRemoteVcsContent(
+          uri,
+          cloudId: cloudId,
+          staged: true,
+        );
+      } else {
+        original = await _readRemoteVcsContent(
+          uri,
+          cloudId: cloudId,
+          staged: true,
+        );
+        modified = await _readRemoteWorkingContent(uri, cloudId: cloudId);
+      }
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          _cloudConversationId != cloudId ||
+          !_isCurrentVcsSnapshot(snapshot)) {
+        return null;
+      }
+      return (original: original, modified: modified);
+    }
     final generation = _workspace.workspaceGeneration;
     final repo = await _gitRootForSnapshot(snapshot);
     if (repo == null ||
@@ -932,6 +1172,7 @@ class GitService {
 
   Future<List<({String hash, String subject, String author, String when})>>
   gitLog({int limit = 20}) async {
+    if (_cloudConversationId != null) return const [];
     final res = await _runGit([
       'log',
       '-n',
@@ -949,13 +1190,27 @@ class GitService {
     return out;
   }
 
-  Future<({bool ok, String output})> gitStashPush([String message = '']) =>
-      _runWorkingTreeGit(
-        message.trim().isEmpty
-            ? ['stash', 'push', '-u']
-            : ['stash', 'push', '-u', '-m', message.trim()],
-      );
+  Future<({bool ok, String output})> gitStashPush([String message = '']) {
+    if (_cloudConversationId != null) {
+      return Future.value((
+        ok: false,
+        output: 'This Git action is not available in Cloud conversations.',
+      ));
+    }
+    return _runWorkingTreeGit(
+      message.trim().isEmpty
+          ? ['stash', 'push', '-u']
+          : ['stash', 'push', '-u', '-m', message.trim()],
+    );
+  }
 
-  Future<({bool ok, String output})> gitStashPop() =>
-      _runWorkingTreeGit(['stash', 'pop']);
+  Future<({bool ok, String output})> gitStashPop() {
+    if (_cloudConversationId != null) {
+      return Future.value((
+        ok: false,
+        output: 'This Git action is not available in Cloud conversations.',
+      ));
+    }
+    return _runWorkingTreeGit(['stash', 'pop']);
+  }
 }

@@ -1918,4 +1918,5 @@ const latvian = <String, String>{
   'Active conversation tokens': 'Aktīvās sarunas tokeni',
   'Exact local token count (unaffected by shared quota).':
       'Precīzs lokālais tokenu skaits (neietekmē koplietotā kvota).',
+  'Remote environment is stopped.': 'Attālā vide ir apturēta.',
 };

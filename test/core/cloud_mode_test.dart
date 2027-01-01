@@ -19,11 +19,25 @@ class _CloudBackend extends FakeNativeBackend {
   bool authValid = true;
   int listEnvironmentsCalls = 0;
   final List<(String method, Map<String, dynamic> body)> rpcCalls = [];
+  final List<(String id, String method, Map<String, dynamic> body)>
+  streamCalls = [];
   final Map<String, List<Map<String, dynamic>>> stepsById = {};
   final Map<String, String> stepsErrorById = {};
   final Map<String, String> readFileBase64ByUri = {};
+  final Map<String, String> vcsContentBase64ByKey = {};
   final Map<String, List<Map<String, dynamic>>> readDirEntriesByUri = {};
   int _cascadeSeq = 0;
+
+  @override
+  void startStream(
+    String streamId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    streamCalls.add((streamId, method, Map<String, dynamic>.from(body)));
+    super.startStream(streamId, service, method, body);
+  }
 
   @override
   void rpcAsync(
@@ -104,6 +118,18 @@ class _CloudBackend extends FakeNativeBackend {
           ok: true,
           data: {'entries': readDirEntriesByUri[uri] ?? const []},
         );
+        return;
+      case 'GetVersionControlFileContent':
+        final uri = body['uri']?.toString() ?? '';
+        final key = body['staged'] == true
+            ? 'staged:$uri'
+            : '${body['commitId'] ?? ''}:$uri';
+        final b64 = vcsContentBase64ByKey[key];
+        if (b64 != null) {
+          respond(ok: true, data: {'content': b64});
+        } else {
+          respond(ok: false, error: 'not_found: $key');
+        }
         return;
       default:
         respond(ok: true, data: const {});
@@ -854,6 +880,127 @@ void main() {
       expect(ctrl.lastError, isNull);
       expect(ctrl.activeCascadeId, 'cloud-conv-1');
       expect(ctrl.loadingConversation, isFalse);
+    },
+  );
+
+  testWidgets(
+    'Cloud VCS/Git switches WatchVersionControlState and sends conversationId + uris for stage, commit, push, discard, and diff',
+    (tester) async {
+      final backend = _CloudBackend()
+        ..vcsContentBase64ByKey['staged:file:///home/antigravity/src/app.dart'] =
+            base64Encode(utf8.encode('old\n'))
+        ..readFileBase64ByUri['file:///home/antigravity/src/app.dart'] =
+            base64Encode(utf8.encode('new\n'));
+      final ctrl = HermeticTestController(backend: backend);
+      addTearDown(ctrl.dispose);
+
+      await _pumpFuture(tester, ctrl.initialize());
+      ctrl.updateClientSettings(
+        ctrl.settings.copyWith(
+          activeWorkspaceUri: 'file:///D:/Progs/Github/raltch',
+        ),
+      );
+      ctrl.setExecutionMode('cloud');
+      final cloudId = await _pumpFuture(tester, ctrl.createNewConversation());
+      expect(cloudId, isNotNull);
+      await _pumpFuture(tester, ctrl.selectConversation(cloudId!));
+
+      final vcsWatch = backend.streamCalls.lastWhere(
+        (s) => s.$2 == 'WatchVersionControlState',
+      );
+      expect(vcsWatch.$3['workspaceUri'], 'file:///home/antigravity');
+      expect(vcsWatch.$3['conversationId'], cloudId);
+
+      // Push VCS event from cloudproxy into the active stream.
+      backend.enqueueEvent(
+        CoreEvent(
+          type: 'streamMessage',
+          raw: {
+            'streamId': vcsWatch.$1,
+            'payload': {
+              'environmentState': 'ENVIRONMENT_STATE_STOPPED',
+              'state': {
+                'vcsType': 'VCS_TYPE_GIT',
+                'currentRef': 'main',
+                'repoPath': '/home/antigravity',
+                'workingDirectoryChanges': [
+                  {
+                    'uri': 'file:///home/antigravity/src/app.dart',
+                    'path': 'src/app.dart',
+                    'status': 'M',
+                  },
+                ],
+              },
+            },
+          },
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(ctrl.vcsState.currentRef, 'main');
+      expect(ctrl.vcsState.isEnvironmentStopped, isTrue);
+      expect(ctrl.vcsState.workingChanges.single.uri,
+          'file:///home/antigravity/src/app.dart');
+
+      // Stage, commit, push, discard, and inline diff must all use RPC with conversationId + uris.
+      backend.rpcCalls.clear();
+      expect(
+        await _pumpFuture(
+          tester,
+          ctrl.gitStage('src/app.dart', snapshot: ctrl.vcsState),
+        ),
+        isTrue,
+      );
+      final stageCall = backend.rpcCalls.firstWhere((c) => c.$1 == 'GitStage');
+      expect(stageCall.$2['workspaceUri'], 'file:///home/antigravity');
+      expect(stageCall.$2['conversationId'], cloudId);
+      expect(stageCall.$2['uris'], ['file:///home/antigravity/src/app.dart']);
+      expect(stageCall.$2.containsKey('paths'), isFalse);
+
+      expect(await _pumpFuture(tester, ctrl.gitCommit('feat: cloud')), isTrue);
+      final commitCall =
+          backend.rpcCalls.firstWhere((c) => c.$1 == 'GitCommit');
+      expect(commitCall.$2['workspaceUri'], 'file:///home/antigravity');
+      expect(commitCall.$2['conversationId'], cloudId);
+      expect(commitCall.$2['message'], 'feat: cloud');
+
+      final pushRes = await _pumpFuture(tester, ctrl.gitPush());
+      expect(pushRes.ok, isTrue);
+      final pushCall = backend.rpcCalls.firstWhere((c) => c.$1 == 'GitPush');
+      expect(pushCall.$2['workspaceUri'], 'file:///home/antigravity');
+      expect(pushCall.$2['conversationId'], cloudId);
+
+      final discardRes = await _pumpFuture(
+        tester,
+        ctrl.gitDiscardFile(
+          'src/app.dart',
+          snapshot: ctrl.vcsState,
+          confirmDiscard: () async => true,
+        ),
+      );
+      expect(discardRes.ok, isTrue);
+      final discardCall =
+          backend.rpcCalls.firstWhere((c) => c.$1 == 'GitDiscard');
+      expect(discardCall.$2['workspaceUri'], 'file:///home/antigravity');
+      expect(discardCall.$2['conversationId'], cloudId);
+      expect(discardCall.$2['uris'], ['file:///home/antigravity/src/app.dart']);
+      expect(discardCall.$2['unstagedOnly'], isTrue);
+
+      final diff = await _pumpFuture(
+        tester,
+        ctrl.gitChangeDiff(ctrl.vcsState, ctrl.vcsState.workingChanges.single),
+      );
+      expect(diff, isNotNull);
+      expect(utf8.decode(diff!.original!), 'old\n');
+      expect(utf8.decode(diff.modified!), 'new\n');
+      final vcsContentCall = backend.rpcCalls.firstWhere(
+        (c) => c.$1 == 'GetVersionControlFileContent',
+      );
+      expect(vcsContentCall.$2['conversationId'], cloudId);
+      expect(vcsContentCall.$2['staged'], isTrue);
+
+      // Local-only git actions must not touch the foreign local workspace.
+      expect(await _pumpFuture(tester, ctrl.gitListBranches()), isEmpty);
+      expect((await _pumpFuture(tester, ctrl.gitFetch())).ok, isFalse);
     },
   );
 }

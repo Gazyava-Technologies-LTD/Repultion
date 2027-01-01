@@ -61,18 +61,23 @@ class VcsChangeItem {
     required this.path,
     required this.status,
     this.staged = false,
+    this.uri = '',
   });
 
   final String path;
   final String status;
   final bool staged;
+  final String uri;
+
+  String get targetPathOrUri => uri.isNotEmpty ? uri : path;
 
   factory VcsChangeItem.fromJson(Map<String, dynamic> json, {bool staged = false}) =>
       VcsChangeItem(
         path: json['path']?.toString() ??
-            json['uri']?.toString() ??
             json['relativePath']?.toString() ??
+            json['uri']?.toString() ??
             '',
+        uri: json['uri']?.toString() ?? '',
         status: json['status']?.toString() ?? json['changeType']?.toString() ?? 'M',
         staged: staged,
       );
@@ -87,6 +92,7 @@ class VcsState {
     this.commitsBehind = 0,
     this.stagedChanges = const [],
     this.workingChanges = const [],
+    this.environmentState = '',
   });
 
   final String vcsType;
@@ -96,6 +102,11 @@ class VcsState {
   final int commitsBehind;
   final List<VcsChangeItem> stagedChanges;
   final List<VcsChangeItem> workingChanges;
+  final String environmentState;
+
+  bool get isEnvironmentStopped =>
+      environmentState == 'ENVIRONMENT_STATE_STOPPED' ||
+      environmentState == '1';
 
   factory VcsState.fromJson(Map<String, dynamic> json) {
     final st = (json['state'] as Map<String, dynamic>?) ?? json;
@@ -115,6 +126,7 @@ class VcsState {
       commitsBehind: (st['commitsBehind'] as num?)?.toInt() ?? 0,
       stagedChanges: staged,
       workingChanges: working,
+      environmentState: json['environmentState']?.toString() ?? '',
     );
   }
 }

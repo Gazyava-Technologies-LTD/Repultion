@@ -77,6 +77,9 @@ mixin WorkspaceApi {
 
   VcsState get vcsState => workspaceController.vcsState;
 
+  String? get activeVcsWorkspaceUri =>
+      workspaceController.activeVcsWorkspaceUri;
+
   bool get gitWorkingTreeBusy => workspaceController.gitWorkingTreeBusy;
 
   Future<void> refreshWorkspaces() => workspaceController.refreshWorkspaces();

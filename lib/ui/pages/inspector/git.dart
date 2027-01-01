@@ -26,6 +26,7 @@ class InspectorGitTab extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([
       ctrl.workspaceChanges,
+      ctrl.conversationChanges,
       ctrl.serverChanges,
       ctrl.settingsChanges,
     ]),
@@ -36,6 +37,7 @@ class InspectorGitTab extends StatelessWidget {
     final vcs = ctrl.vcsState;
     final scope = state.gitScope!;
     if (!scope.matches(ctrl)) return const SizedBox.shrink();
+    final isCloud = ctrl.activeIsCloud;
     if (state.needsGitMeta(vcs) && !state.gitBusy) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (state.isGitScopeCurrent(scope) &&
@@ -49,6 +51,34 @@ class InspectorGitTab extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
       children: [
+        if (vcs.isEnvironmentStopped) ...[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.surfaceContainerHigh,
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+            ),
+            child: Row(
+              spacing: 8,
+              children: [
+                Icon(
+                  Symbols.cloud_off_rounded,
+                  size: 16,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+                Expanded(
+                  child: Text(
+                    context.tr('Remote environment is stopped.'),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+        ],
         _branchSelector(context, vcs, scope),
         if (vcs.currentRef.isNotEmpty) ...[
           const SizedBox(height: 4),
@@ -61,8 +91,9 @@ class InspectorGitTab extends StatelessWidget {
           _inlineDiff(context),
         ],
         ..._changedFiles(context, vcs, scope),
-        if (state.gitCommits.isNotEmpty) ..._recentCommits(context),
-        if (vcs.repoPath.isNotEmpty) ..._worktreeSection(context, vcs, scope),
+        if (!isCloud && state.gitCommits.isNotEmpty) ..._recentCommits(context),
+        if (!isCloud && vcs.repoPath.isNotEmpty)
+          ..._worktreeSection(context, vcs, scope),
       ],
     );
   }
@@ -113,9 +144,11 @@ class InspectorGitTab extends StatelessWidget {
               maximumSize: WidgetStatePropertyAll(Size(280, double.infinity)),
             ),
             builder: (context, menu, child) => Tooltip(
-              message: context.tr('Switch or manage branches'),
+              message: ctrl.activeIsCloud
+                  ? vcs.currentRef
+                  : context.tr('Switch or manage branches'),
               child: InkWell(
-                onTap: vcs.currentRef.isEmpty || state.gitBusy
+                onTap: ctrl.activeIsCloud || vcs.currentRef.isEmpty || state.gitBusy
                     ? null
                     : () => menu.isOpen ? menu.close() : menu.open(),
                 child: child,
@@ -137,7 +170,7 @@ class InspectorGitTab extends StatelessWidget {
                           ?.copyWith(fontWeight: FontWeight.w600),
                     ),
                   ),
-                  if (vcs.currentRef.isNotEmpty) ...[
+                  if (!ctrl.activeIsCloud && vcs.currentRef.isNotEmpty) ...[
                     const SizedBox(width: 4),
                     Icon(
                       Symbols.keyboard_arrow_down_rounded,
@@ -205,16 +238,20 @@ class InspectorGitTab extends StatelessWidget {
         spacing: 6,
         runSpacing: 6,
         children: [
-          action(Symbols.sync_rounded, context.tr('Fetch'), ctrl.gitFetch),
-          action(Symbols.download_rounded, context.tr('Pull'), ctrl.gitPull),
+          if (!ctrl.activeIsCloud) ...[
+            action(Symbols.sync_rounded, context.tr('Fetch'), ctrl.gitFetch),
+            action(Symbols.download_rounded, context.tr('Pull'), ctrl.gitPull),
+          ],
           action(Symbols.upload_rounded, context.tr('Push'), ctrl.gitPush),
-          action(Symbols.inventory_2_rounded, context.tr('Stash'), ctrl.gitStashPush),
-          action(
-            Symbols.unarchive_rounded,
-            context.tr('Pop'),
-            ctrl.gitStashPop,
-            resultLabel: context.tr('Stash pop'),
-          ),
+          if (!ctrl.activeIsCloud) ...[
+            action(Symbols.inventory_2_rounded, context.tr('Stash'), ctrl.gitStashPush),
+            action(
+              Symbols.unarchive_rounded,
+              context.tr('Pop'),
+              ctrl.gitStashPop,
+              resultLabel: context.tr('Stash pop'),
+            ),
+          ],
         ],
       ),
     );
@@ -441,7 +478,9 @@ class InspectorGitTab extends StatelessWidget {
         }
 
         return ctrl.gitDiscardFile(
-          change.path,
+          (ctrl.activeIsCloud || ctrl.activeRemote != null)
+              ? change.targetPathOrUri
+              : change.path,
           snapshot: vcs,
           confirmDelete: () => confirm(delete: true),
           confirmDiscard: () => confirm(delete: false),
@@ -498,8 +537,8 @@ class InspectorGitTab extends StatelessWidget {
         ctrl,
         stage ? context.tr('Stage') : context.tr('Unstage'),
         () => stage
-            ? ctrl.gitStage(change.path, snapshot: vcs)
-            : ctrl.gitUnstage(change.path, snapshot: vcs),
+            ? ctrl.gitStage(change.targetPathOrUri, snapshot: vcs)
+            : ctrl.gitUnstage(change.targetPathOrUri, snapshot: vcs),
       );
       if (error != null && isCurrent() && context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

@@ -966,7 +966,10 @@ class AgyController extends ControllerNotifications
     callForkConversation: forkConversation,
     callExportConversationMarkdown: exportConversationMarkdown,
     refreshSlashCommands: refreshSlashCommands,
-    onActiveConversationChanged: voiceController.handleActiveConversationChanged,
+    onActiveConversationChanged: (nextCascadeId) {
+      voiceController.handleActiveConversationChanged(nextCascadeId);
+      workspaceController.syncVcsWatchForConversation();
+    },
     interactionNow: _interactionNow,
     interactionAnswerTimeout: _interactionAnswerTimeout,
   );
@@ -1399,6 +1402,7 @@ class AgyController extends ControllerNotifications
     recordBreadcrumb: _tray.recordBreadcrumb,
     readActiveCascadeId: () => activeCascadeId,
     readActiveIsCloud: () => activeIsCloud,
+    readActiveConversationSummary: () => activeConversationSummary,
   );
 
   @override
