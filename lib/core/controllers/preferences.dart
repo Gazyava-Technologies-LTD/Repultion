@@ -177,13 +177,22 @@ class ServerPreferences {
     if (_session.serverStatus.isRunning) {
       final context = _session.serverContext;
       try {
-        var wroteViaJetbox = false;
+        var cloudRpcSucceeded = false;
         try {
           await rpc('UpdatePermissionSettings', {'preset': preset});
+          cloudRpcSucceeded = true;
         } catch (e) {
           if (!_isUnsupportedPermissionRpcError(e)) rethrow;
+        }
+        // UpdatePermissionSettings routes to cloudproxy (BACKEND_TYPE_REMOTE_AICODE)
+        // on language_server 2.x and never writes local/SSH jetbox_state_store.
+        // Always persist the full preset bundle via JetboxWriteState so local
+        // and SSH hosts actually apply Turbo/Auto/Request Review.
+        try {
           await _writePermissionPresetToJetbox(preset);
-          wroteViaJetbox = true;
+        } catch (e) {
+          if (!cloudRpcSucceeded) rethrow;
+          _reportCaught('PERMISSIONS_JETBOX_SYNC', e, null, 'DEBUG');
         }
         if (_session.disposed ||
             context != _session.serverContext ||
@@ -198,7 +207,7 @@ class ServerPreferences {
         if (cascadeId != null && cascadeId.isNotEmpty) {
           unawaited(_startConversationPermissionSync(cascadeId, preset));
         }
-        if (!wroteViaJetbox) {
+        if (cloudRpcSucceeded) {
           await _refreshServerSettings();
         } else if (_session.activeRemoteId == null) {
           unawaited(loadGeminiUserSettings());
@@ -510,7 +519,6 @@ class ServerPreferences {
           await rpc('UpdatePermissionSettings', {'preset': desiredPreset});
         } catch (e) {
           if (!_isUnsupportedPermissionRpcError(e)) rethrow;
-          await _writePermissionPresetToJetbox(desiredPreset);
         }
         if (_session.disposed || context != _session.serverContext) return;
         _confirmedGlobalPermissionPreset = desiredPreset;
@@ -520,6 +528,20 @@ class ServerPreferences {
           remotePreset != 'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
         _confirmedGlobalPermissionPreset = remotePreset;
         _globalPermissionPreset = remotePreset;
+      }
+      // GetPermissionSettings/UpdatePermissionSettings route to cloudproxy on
+      // language_server 2.x, so remotePreset matching desiredPreset only proves
+      // cloud settings match — the SSH host's own jetbox_state_store can still
+      // hold its default approval policy. Always sync JetboxWriteState on SSH.
+      final jetboxPreset = _globalPermissionPreset;
+      if (jetboxPreset.isNotEmpty &&
+          jetboxPreset != 'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
+        try {
+          await _writePermissionPresetToJetbox(jetboxPreset);
+        } catch (e) {
+          _reportCaught('PERMISSIONS_JETBOX_REMOTE_SYNC', e, null, 'DEBUG');
+        }
+        if (_session.disposed || context != _session.serverContext) return;
       }
       _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
     } catch (e) {

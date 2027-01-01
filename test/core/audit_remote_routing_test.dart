@@ -386,6 +386,57 @@ void main() {
       );
     },
   );
+  test(
+    'SSH connect still writes Turbo via JetboxWriteState even when cloudproxy GetPermissionSettings already returns TURBO',
+    () async {
+      final backend = _RoutingBackend()
+        ..firstRemoteGlobalPreset = 'AGENT_PERMISSION_PRESET_TURBO';
+      final controller = await _initializeController(backend);
+
+      await controller.setPermissionPreset(
+        'AGENT_PERMISSION_PRESET_TURBO',
+        saveAsGlobal: true,
+      );
+      expect(
+        backend.rpcBodies['JetboxWriteState:$kLanguageServerService'],
+        {
+          'userConfig': {
+            'userSettings': {
+              'permissionPreset': 'AGENT_PERMISSION_PRESET_TURBO',
+              'autoExecutionPolicy': 'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER',
+              'nonWorkspaceFileAccessPolicy': 'AGENT_SETTING_POLICY_ALLOW',
+              'enableTerminalSandbox': false,
+            },
+          },
+        },
+      );
+
+      backend.rpcCalls.clear();
+      backend.rpcBodies.clear();
+
+      // Remote GetPermissionSettings returns TURBO (from cloudproxy), so
+      // remotePreset == desiredPreset — SSH host's own jetbox_state_store
+      // must STILL receive JetboxWriteState with the full Turbo patch.
+      await controller.selectRemoteHost('rem-1');
+      expect(
+        backend.rpcCalls,
+        contains(('JetboxWriteState', _firstRemoteService)),
+      );
+      expect(
+        backend.rpcBodies['JetboxWriteState:$_firstRemoteService'],
+        {
+          'userConfig': {
+            'userSettings': {
+              'permissionPreset': 'AGENT_PERMISSION_PRESET_TURBO',
+              'autoExecutionPolicy': 'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER',
+              'nonWorkspaceFileAccessPolicy': 'AGENT_SETTING_POLICY_ALLOW',
+              'enableTerminalSandbox': false,
+            },
+          },
+        },
+      );
+    },
+  );
 }
 
 Future<_RoutingController> _initializeController(
@@ -426,6 +477,7 @@ class _RoutingBackend extends FakeNativeBackend {
 
   bool unimplementedPermissionRpcs = false;
   bool rejectConversationScopedPermissions = false;
+  String firstRemoteGlobalPreset = 'AGENT_PERMISSION_PRESET_AUTO';
   final rpcCalls = <(String method, String service)>[];
   final rpcBodies = <String, Map<String, dynamic>>{};
   final streams = <({String streamId, String service, String terminalId})>[];
@@ -483,7 +535,7 @@ class _RoutingBackend extends FakeNativeBackend {
             if (method == 'StartCascade') 'cascadeId': 'ssh-c1',
             if (method == 'GetPermissionSettings' &&
                 service == _firstRemoteService)
-              'globalPreset': 'AGENT_PERMISSION_PRESET_AUTO',
+              'globalPreset': firstRemoteGlobalPreset,
             if (method == 'ListTerminals')
               'terminals': [
                 if (service == _firstRemoteService ||
