@@ -2026,6 +2026,101 @@ class ChatController {
     }
   }
 
+  /// Resolves an active Battle Mode / Best-of-N session via `EndBattleMode`.
+  Future<bool> endBattleMode({
+    required String sourceConversationId,
+    String winnerConversationId = '',
+    String endType = 'BATTLE_END_TYPE_WINNER',
+    String mergeStrategy = 'MERGE_STRATEGY_SAFE_MERGE',
+    bool forceStopRunning = true,
+  }) async {
+    if (sourceConversationId.isEmpty || !_session.serverStatus.isRunning) {
+      return false;
+    }
+    try {
+      await _rpc('EndBattleMode', {
+        'sourceConversationId': sourceConversationId,
+        'winnerConversationId': winnerConversationId,
+        'endType': endType,
+        'mergeStrategy': mergeStrategy,
+        'forceStopRunning': forceStopRunning,
+      });
+      if (_session.disposed) return true;
+      unawaited(_history.refreshConversations());
+      unawaited(refreshActiveDiffs());
+      _notify({ChangeSlice.mainConversation, ChangeSlice.sidebar});
+      return true;
+    } catch (e) {
+      if (!_session.disposed) {
+        _session.lastError = 'EndBattleMode failed: $e';
+        _notify({});
+      }
+      return false;
+    }
+  }
+
+  /// Eliminates one arm from an active Battle Mode session via
+  /// `EliminateBattleModeArm`.
+  Future<BattleModeInfo?> eliminateBattleModeArm({
+    required String sourceConversationId,
+    required String eliminatedConversationId,
+  }) async {
+    if (sourceConversationId.isEmpty ||
+        eliminatedConversationId.isEmpty ||
+        !_session.serverStatus.isRunning) {
+      return null;
+    }
+    try {
+      final resp = await _rpc('EliminateBattleModeArm', {
+        'sourceConversationId': sourceConversationId,
+        'eliminatedConversationId': eliminatedConversationId,
+      });
+      final updated = BattleModeInfo.fromJson(
+        resp['battleModeInfo'] ?? resp['battle_mode_info'],
+      );
+      if (!_session.disposed) {
+        unawaited(_history.refreshConversations());
+        _notify({ChangeSlice.mainConversation, ChangeSlice.sidebar});
+      }
+      return updated;
+    } catch (e) {
+      if (!_session.disposed) {
+        _session.lastError = 'EliminateBattleModeArm failed: $e';
+        _notify({});
+      }
+      return null;
+    }
+  }
+
+  /// Computes changed files between a Battle Mode arm worktree and its parent
+  /// workspace via `GetBattleWorktreeDiff`.
+  Future<List<VcsChangeItem>> getBattleWorktreeDiff({
+    required String armWorkspaceUri,
+    required String parentWorkspaceUri,
+  }) async {
+    if (armWorkspaceUri.isEmpty ||
+        parentWorkspaceUri.isEmpty ||
+        !_session.serverStatus.isRunning) {
+      return const [];
+    }
+    try {
+      final resp = await _rpc('GetBattleWorktreeDiff', {
+        'armWorkspaceUri': armWorkspaceUri,
+        'parentWorkspaceUri': parentWorkspaceUri,
+      });
+      final raw =
+          (resp['fileChanges'] ?? resp['file_changes']) as List<dynamic>? ??
+          const [];
+      return raw
+          .whereType<Map<String, dynamic>>()
+          .map(VcsChangeItem.fromJson)
+          .toList(growable: false);
+    } catch (e) {
+      _reportCaught('BATTLE_WORKTREE_DIFF', e, null, 'DEBUG');
+      return const [];
+    }
+  }
+
   void resetConversationState() {
     _state.projects = const [];
     _state.conversationRefreshRequest++;

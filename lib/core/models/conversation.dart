@@ -35,6 +35,63 @@ enum ConversationIndicator {
   none,
 }
 
+/// Battle Mode / Best-of-N metadata attached to a parent conversation.
+class BattleModeInfo {
+  const BattleModeInfo({
+    this.childrenConversationIds = const [],
+    this.winningConversationId = '',
+    this.endType = '',
+    this.battleId = '',
+    this.startStepIndex,
+    this.endStepIndex,
+  });
+
+  final List<String> childrenConversationIds;
+  final String winningConversationId;
+  final String endType;
+  final String battleId;
+  final int? startStepIndex;
+  final int? endStepIndex;
+
+  bool get isActive {
+    if (childrenConversationIds.isEmpty) return false;
+    if (winningConversationId.isNotEmpty) return false;
+    final upper = endType.trim().toUpperCase();
+    return upper.isEmpty || upper == '0' || upper.contains('UNSPECIFIED');
+  }
+
+  static BattleModeInfo? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final rawChildren =
+        raw['childrenConversationIds'] ?? raw['children_conversation_ids'];
+    final children = <String>[
+      if (rawChildren is List)
+        for (final item in rawChildren)
+          if (item != null && item.toString().trim().isNotEmpty)
+            item.toString().trim(),
+    ];
+    final winner =
+        (raw['winningConversationId'] ?? raw['winning_conversation_id'] ?? '')
+            .toString()
+            .trim();
+    final endType = (raw['endType'] ?? raw['end_type'] ?? '').toString().trim();
+    final battleId = (raw['battleId'] ?? raw['battle_id'] ?? '')
+        .toString()
+        .trim();
+    if (children.isEmpty && winner.isEmpty && battleId.isEmpty) return null;
+    return BattleModeInfo(
+      childrenConversationIds: List<String>.unmodifiable(children),
+      winningConversationId: winner,
+      endType: endType,
+      battleId: battleId,
+      startStepIndex:
+          (raw['startStepIndex'] ?? raw['start_step_index'] as num?)?.toInt(),
+      endStepIndex:
+          (raw['endStepIndex'] ?? raw['end_step_index'] as num?)?.toInt(),
+    );
+  }
+}
+
 class ConversationSummary {
   const ConversationSummary({
     required this.cascadeId,
@@ -60,6 +117,7 @@ class ConversationSummary {
     this.isSubagent = false,
     this.trajectoryType = '',
     this.latestExecutorTerminationReason = '',
+    this.battleModeInfo,
   });
 
   final String cascadeId;
@@ -85,6 +143,7 @@ class ConversationSummary {
   final bool isSubagent;
   final String trajectoryType;
   final String latestExecutorTerminationReason;
+  final BattleModeInfo? battleModeInfo;
 
   /// True for child subagent trajectories (`image-generator`, `research`,
   /// `browser`, `swarm`) and internal helper trajectories (`/btw`, commit msg,
@@ -233,6 +292,9 @@ class ConversationSummary {
       isSubagent: isSubagent,
       trajectoryType: trajType,
       latestExecutorTerminationReason: terminationReason,
+      battleModeInfo: BattleModeInfo.fromJson(
+        json['battleModeInfo'] ?? json['battle_mode_info'],
+      ),
     );
   }
 
@@ -259,6 +321,7 @@ class ConversationSummary {
     bool? isSubagent,
     String? trajectoryType,
     String? latestExecutorTerminationReason,
+    BattleModeInfo? battleModeInfo,
   }) => ConversationSummary(
     cascadeId: cascadeId,
     trajectoryId: trajectoryId ?? this.trajectoryId,
@@ -284,6 +347,7 @@ class ConversationSummary {
     trajectoryType: trajectoryType ?? this.trajectoryType,
     latestExecutorTerminationReason:
         latestExecutorTerminationReason ?? this.latestExecutorTerminationReason,
+    battleModeInfo: battleModeInfo ?? this.battleModeInfo,
   );
 }
 

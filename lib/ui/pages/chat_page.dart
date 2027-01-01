@@ -13,7 +13,7 @@ import '../../core/agy_controller.dart';
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
 import '../../core/services/notifications.dart' show formatHomeGreeting;
-import '../theme.dart' show agyFieldDecoration;
+import '../theme.dart' show agyFieldDecoration, kCodeFontFamily;
 import '../widgets/agy_animated_size.dart';
 import '../widgets/agy_search_field.dart';
 import '../widgets/chat_step_card.dart';
@@ -609,6 +609,14 @@ class _ChatPageState extends State<_ChatPageContent> {
                 )
               : const SizedBox.shrink(),
         ),
+        if (!isEmptyDraft &&
+            ctrl.activeConversationSummary?.battleModeInfo?.isActive == true)
+          _buildBattleModeBanner(
+            context,
+            ctrl,
+            ctrl.activeConversationSummary!,
+            horizontalInset,
+          ),
         Expanded(
           child: isEmptyDraft
               ? _buildEmptyHero(context, ctrl)
@@ -625,6 +633,220 @@ class _ChatPageState extends State<_ChatPageContent> {
                 ),
         ),
       ],
+    );
+  }
+
+  Widget _buildBattleModeBanner(
+    BuildContext context,
+    AgyController ctrl,
+    ConversationSummary summary,
+    double horizontalInset,
+  ) {
+    final info = summary.battleModeInfo;
+    if (info == null || !info.isActive) return const SizedBox.shrink();
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final parentWs = summary.workspaceUris.firstOrNull ?? '';
+
+    Future<void> showArmDiff(String armId, String armWs, String label) async {
+      final changes = await ctrl.getBattleWorktreeDiff(
+        armWorkspaceUri: armWs,
+        parentWorkspaceUri: parentWs,
+      );
+      if (!context.mounted) return;
+      await showManagedDialog<void>(
+        context: context,
+        builder: (dCtx) => AlertDialog(
+          title: Text(dCtx.tr('Worktree diff: {0}', [label])),
+          content: SizedBox(
+            width: 440,
+            child: changes.isEmpty
+                ? Text(dCtx.tr('No worktree file changes yet.'))
+                : ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 280),
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: changes.length,
+                      itemBuilder: (_, i) {
+                        final c = changes[i];
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Text(
+                            '${c.status}  ${c.path}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.bodySmall?.copyWith(
+                              fontFamily: kCodeFontFamily,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => popRouteOnce(dCtx),
+              child: Text(dCtx.tr('Close')),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(horizontalInset, 4, horizontalInset, 6),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: ctrl.settings.conversationMaxWidth,
+          ),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: scheme.secondaryContainer.withValues(alpha: 0.45),
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+              border: Border.all(
+                color: scheme.outlineVariant.withValues(alpha: 0.5),
+              ),
+            ),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Icon(Symbols.swords_rounded, size: 16, color: scheme.primary),
+                Text(
+                  context.tr('Best of N ({0})', [
+                    info.childrenConversationIds.length,
+                  ]),
+                  style: textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: scheme.onSurface,
+                  ),
+                ),
+                for (var i = 0; i < info.childrenConversationIds.length; i++)
+                  Builder(
+                    builder: (context) {
+                      final armId = info.childrenConversationIds[i];
+                      final armSummary = ctrl.conversations
+                          .where((c) => c.cascadeId == armId)
+                          .firstOrNull;
+                      final armLabel =
+                          (armSummary?.title.isNotEmpty == true &&
+                              armSummary!.title != 'New Conversation')
+                          ? armSummary.title
+                          : context.tr('Variant {0}', [i + 1]);
+                      final armWs =
+                          armSummary?.workspaceUris.firstOrNull ?? '';
+                      return Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerHigh,
+                          borderRadius: ExpressiveShape.radius(
+                            ExpressiveShape.small,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            InkWell(
+                              onTap: () => unawaited(
+                                ctrl.openSplitConversation(armId),
+                              ),
+                              borderRadius: ExpressiveShape.radius(
+                                ExpressiveShape.extraSmall,
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                  vertical: 2,
+                                ),
+                                child: Text(
+                                  armLabel,
+                                  style: textTheme.labelSmall?.copyWith(
+                                    color: scheme.onSurface,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            if (armWs.isNotEmpty && parentWs.isNotEmpty)
+                              IconButton(
+                                tooltip: context.tr('Compare worktree diff'),
+                                visualDensity: VisualDensity.compact,
+                                constraints: const BoxConstraints.tightFor(
+                                  width: 24,
+                                  height: 24,
+                                ),
+                                padding: EdgeInsets.zero,
+                                iconSize: 14,
+                                onPressed: () =>
+                                    unawaited(showArmDiff(armId, armWs, armLabel)),
+                                icon: const Icon(Symbols.difference_rounded),
+                              ),
+                            IconButton(
+                              tooltip: context.tr('Pick winner'),
+                              visualDensity: VisualDensity.compact,
+                              constraints: const BoxConstraints.tightFor(
+                                width: 24,
+                                height: 24,
+                              ),
+                              padding: EdgeInsets.zero,
+                              iconSize: 14,
+                              onPressed: () => unawaited(
+                                ctrl.endBattleMode(
+                                  sourceConversationId: summary.cascadeId,
+                                  winnerConversationId: armId,
+                                ),
+                              ),
+                              icon: Icon(
+                                Symbols.check_circle_rounded,
+                                color: scheme.primary,
+                              ),
+                            ),
+                            if (info.childrenConversationIds.length > 1)
+                              IconButton(
+                                tooltip: context.tr('Eliminate variant'),
+                                visualDensity: VisualDensity.compact,
+                                constraints: const BoxConstraints.tightFor(
+                                  width: 24,
+                                  height: 24,
+                                ),
+                                padding: EdgeInsets.zero,
+                                iconSize: 14,
+                                onPressed: () => unawaited(
+                                  ctrl.eliminateBattleModeArm(
+                                    sourceConversationId: summary.cascadeId,
+                                    eliminatedConversationId: armId,
+                                  ),
+                                ),
+                                icon: const Icon(Symbols.close_rounded),
+                              ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                TextButton(
+                  onPressed: () => unawaited(
+                    ctrl.endBattleMode(
+                      sourceConversationId: summary.cascadeId,
+                      endType: 'BATTLE_END_TYPE_KILL',
+                      mergeStrategy: 'MERGE_STRATEGY_DISCARD',
+                    ),
+                  ),
+                  child: Text(context.tr('Cancel battle')),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 

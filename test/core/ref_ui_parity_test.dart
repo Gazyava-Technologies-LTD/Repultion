@@ -258,4 +258,64 @@ void main() {
     expect(discCall.$2['workspaceUri'], 'file:///workspace');
     expect(discCall.$2['uris'], ['file:///workspace/lib/app.dart']);
   });
+
+  test('Battle Mode RPCs EndBattleMode, EliminateBattleModeArm, and GetBattleWorktreeDiff work end-to-end', () async {
+    final backend = _ParityBackend()
+      ..rpcDataByMethod['EliminateBattleModeArm'] = {
+        'battleModeInfo': {
+          'battleId': 'battle-1',
+          'childrenConversationIds': ['arm-2'],
+          'endType': 'BATTLE_END_TYPE_UNSPECIFIED',
+        },
+      }
+      ..rpcDataByMethod['GetBattleWorktreeDiff'] = {
+        'fileChanges': [
+          {
+            'uri': 'file:///worktree/lib/main.dart',
+            'path': 'lib/main.dart',
+            'status': 'M',
+          },
+        ],
+      };
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    backend.rpcCalls.clear();
+
+    final summary = ConversationSummary.fromMapEntry('parent-1', {
+      'summary': 'Battle parent',
+      'battleModeInfo': {
+        'battleId': 'battle-1',
+        'childrenConversationIds': ['arm-1', 'arm-2'],
+        'endType': 'BATTLE_END_TYPE_UNSPECIFIED',
+      },
+    });
+    expect(summary.battleModeInfo?.isActive, isTrue);
+    expect(summary.battleModeInfo?.childrenConversationIds, ['arm-1', 'arm-2']);
+
+    final diff = await ctrl.getBattleWorktreeDiff(
+      armWorkspaceUri: 'file:///worktree',
+      parentWorkspaceUri: 'file:///workspace',
+    );
+    expect(diff, hasLength(1));
+    expect(diff.first.path, 'lib/main.dart');
+
+    final remaining = await ctrl.eliminateBattleModeArm(
+      sourceConversationId: 'parent-1',
+      eliminatedConversationId: 'arm-1',
+    );
+    expect(remaining?.childrenConversationIds, ['arm-2']);
+
+    final ended = await ctrl.endBattleMode(
+      sourceConversationId: 'parent-1',
+      winnerConversationId: 'arm-2',
+    );
+    expect(ended, isTrue);
+    final endCall = backend.rpcCalls.firstWhere((c) => c.$1 == 'EndBattleMode');
+    expect(endCall.$2['sourceConversationId'], 'parent-1');
+    expect(endCall.$2['winnerConversationId'], 'arm-2');
+    expect(endCall.$2['endType'], 'BATTLE_END_TYPE_WINNER');
+    expect(endCall.$2['mergeStrategy'], 'MERGE_STRATEGY_SAFE_MERGE');
+  });
 }

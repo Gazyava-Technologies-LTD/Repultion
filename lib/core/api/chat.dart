@@ -592,6 +592,36 @@ mixin ChatApi {
     fileUris: fileUris,
   );
 
+  Future<bool> endBattleMode({
+    required String sourceConversationId,
+    String winnerConversationId = '',
+    String endType = 'BATTLE_END_TYPE_WINNER',
+    String mergeStrategy = 'MERGE_STRATEGY_SAFE_MERGE',
+    bool forceStopRunning = true,
+  }) => chatController.endBattleMode(
+    sourceConversationId: sourceConversationId,
+    winnerConversationId: winnerConversationId,
+    endType: endType,
+    mergeStrategy: mergeStrategy,
+    forceStopRunning: forceStopRunning,
+  );
+
+  Future<BattleModeInfo?> eliminateBattleModeArm({
+    required String sourceConversationId,
+    required String eliminatedConversationId,
+  }) => chatController.eliminateBattleModeArm(
+    sourceConversationId: sourceConversationId,
+    eliminatedConversationId: eliminatedConversationId,
+  );
+
+  Future<List<VcsChangeItem>> getBattleWorktreeDiff({
+    required String armWorkspaceUri,
+    required String parentWorkspaceUri,
+  }) => chatController.getBattleWorktreeDiff(
+    armWorkspaceUri: armWorkspaceUri,
+    parentWorkspaceUri: parentWorkspaceUri,
+  );
+
   void selectSplitModel(ModelOption model) => splitChat.selectSplitModel(model);
 
   Future<void> openSplitConversation(

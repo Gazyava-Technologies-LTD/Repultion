@@ -2238,4 +2238,11 @@ const russian = <String, String>{
   'Download failed: {0}': 'Ошибка скачивания: {0}',
   'Files affected ({0})': 'Затронутые файлы ({0})',
   'Load earlier messages ({0})': 'Загрузить ранние сообщения ({0})',
+  'Worktree diff: {0}': 'Дифф worktree: {0}',
+  'No worktree file changes yet.': 'В worktree пока нет изменений файлов.',
+  'Variant {0}': 'Вариант {0}',
+  'Compare worktree diff': 'Сравнить дифф worktree',
+  'Pick winner': 'Выбрать победителем',
+  'Eliminate variant': 'Исключить вариант',
+  'Cancel battle': 'Отменить сравнение',
 };

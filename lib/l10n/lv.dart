@@ -1929,4 +1929,11 @@ const latvian = <String, String>{
   'Download failed: {0}': 'Lejupielāde neizdevās: {0}',
   'Files affected ({0})': 'Skartie faili ({0})',
   'Load earlier messages ({0})': 'Ielādēt agrākus ziņojumus ({0})',
+  'Worktree diff: {0}': 'Worktree atšķirības: {0}',
+  'No worktree file changes yet.': 'Worktree vēl nav failu izmaiņu.',
+  'Variant {0}': 'Variants {0}',
+  'Compare worktree diff': 'Salīdzināt worktree atšķirības',
+  'Pick winner': 'Izvēlēties uzvarētāju',
+  'Eliminate variant': 'Izslēgt variantu',
+  'Cancel battle': 'Atcelt salīdzināšanu',
 };

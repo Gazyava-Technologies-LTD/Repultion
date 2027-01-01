@@ -822,6 +822,7 @@ class ConversationHistory {
             : prev.workspaceUris,
         isCloud: next.isCloud || prev.isCloud,
         projectId: next.projectId.isNotEmpty ? next.projectId : prev.projectId,
+        battleModeInfo: next.battleModeInfo ?? prev.battleModeInfo,
       );
     }
     return next;
