@@ -17,13 +17,12 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
-    'auth, login and model RPCs stay local while a remote host is active',
+    'auth, login and model RPCs route to the active SSH remote host while quota and remote-control stay local',
     () {
       final session = ServerSession()..activeRemoteId = 'rem-1';
       for (final method in [
         'GetAuthStatus',
         'GetUserStatus',
-        'RetrieveUserQuotaSummary',
         'Login',
         'AuthLogout',
         'CancelLogin',
@@ -31,7 +30,20 @@ void main() {
         'SubmitLoginAuthCode',
         'GetCascadeModelConfigData',
         'GetCascadeModelConfigs',
+        'ListTerminals',
+      ]) {
+        expect(
+          session.resolveServiceForRpc(kLanguageServerService, method),
+          startsWith('remote/rem-1/'),
+          reason: method,
+        );
+      }
+      for (final method in [
+        'RetrieveUserQuotaSummary',
         'GetRemoteControlInfo',
+        'MintRemoteControlPairingSecret',
+        'SubscribeRemoteControlSessions',
+        'UnpairRemoteControlDevice',
       ]) {
         expect(
           session.resolveServiceForRpc(kLanguageServerService, method),
@@ -39,10 +51,6 @@ void main() {
           reason: method,
         );
       }
-      expect(
-        session.resolveServiceForRpc(kLanguageServerService, 'ListTerminals'),
-        startsWith('remote/rem-1/'),
-      );
     },
   );
 
@@ -437,6 +445,60 @@ void main() {
       );
     },
   );
+
+  test(
+    'selecting an SSH remote refreshes remote auth and model catalog without overwriting local account profile',
+    () async {
+      final backend = _RoutingBackend()
+        ..localModels = [
+          {
+            'label': 'Local Model',
+            'modelOrAlias': {'model': 'MODEL_PLACEHOLDER_M556'},
+          },
+        ]
+        ..firstRemoteModels = [
+          {
+            'label': 'Remote SSH Model',
+            'modelOrAlias': {'model': 'MODEL_PLACEHOLDER_M101'},
+          },
+        ];
+      final controller = await _initializeController(backend);
+      await controller.refreshAuthAndProfile();
+      await controller.refreshModels();
+      expect(controller.models.map((m) => m.id), ['MODEL_PLACEHOLDER_M556']);
+      expect(controller.activeAccount.email, 'local@example.com');
+
+      backend.rpcCalls.clear();
+      await controller.selectRemoteHost('rem-1');
+
+      expect(
+        backend.rpcCalls,
+        containsAll([
+          ('GetAuthStatus', _firstRemoteService),
+          ('GetUserStatus', _firstRemoteService),
+          ('GetCascadeModelConfigData', _firstRemoteService),
+        ]),
+      );
+      expect(controller.models.map((m) => m.id), ['MODEL_PLACEHOLDER_M101']);
+      expect(controller.authStatus.userEmail, 'remote@example.com');
+      // Local account profile in settings must remain intact.
+      expect(controller.activeAccount.email, 'local@example.com');
+
+      backend.rpcCalls.clear();
+      await controller.selectRemoteHost(null);
+
+      expect(
+        backend.rpcCalls,
+        containsAll([
+          ('GetAuthStatus', kLanguageServerService),
+          ('GetUserStatus', kLanguageServerService),
+          ('GetCascadeModelConfigData', kLanguageServerService),
+        ]),
+      );
+      expect(controller.models.map((m) => m.id), ['MODEL_PLACEHOLDER_M556']);
+      expect(controller.authStatus.userEmail, 'local@example.com');
+    },
+  );
 }
 
 Future<_RoutingController> _initializeController(
@@ -478,6 +540,8 @@ class _RoutingBackend extends FakeNativeBackend {
   bool unimplementedPermissionRpcs = false;
   bool rejectConversationScopedPermissions = false;
   String firstRemoteGlobalPreset = 'AGENT_PERMISSION_PRESET_AUTO';
+  List<Map<String, dynamic>>? localModels;
+  List<Map<String, dynamic>>? firstRemoteModels;
   final rpcCalls = <(String method, String service)>[];
   final rpcBodies = <String, Map<String, dynamic>>{};
   final streams = <({String streamId, String service, String terminalId})>[];
@@ -533,6 +597,24 @@ class _RoutingBackend extends FakeNativeBackend {
           'ok': true,
           'data': <String, dynamic>{
             if (method == 'StartCascade') 'cascadeId': 'ssh-c1',
+            if (method == 'GetAuthStatus' &&
+                (localModels != null || firstRemoteModels != null))
+              'authResult': {'hasValidAuth': true},
+            if (method == 'GetUserStatus' &&
+                (localModels != null || firstRemoteModels != null))
+              'userStatus': {
+                'email': service == _firstRemoteService
+                    ? 'remote@example.com'
+                    : 'local@example.com',
+              },
+            if (method == 'GetCascadeModelConfigData' &&
+                service == _firstRemoteService &&
+                firstRemoteModels != null)
+              'clientModelConfigs': firstRemoteModels,
+            if (method == 'GetCascadeModelConfigData' &&
+                service == kLanguageServerService &&
+                localModels != null)
+              'clientModelConfigs': localModels,
             if (method == 'GetPermissionSettings' &&
                 service == _firstRemoteService)
               'globalPreset': firstRemoteGlobalPreset,

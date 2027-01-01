@@ -819,16 +819,23 @@ agy_main() {{
     if [ -r "/proc/$agy_pid/cmdline" ]; then
       grep -qa language_server "/proc/$agy_pid/cmdline" 2>/dev/null || return 1
     fi
+    agy_live_ver=$(printf '%s' "$agy_json" | sed -n 's/.*"lsVersion"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
     return 0
   }}
 
+  agy_old_pid=
+  agy_old_json=
   if agy_read_live_disc; then
-    agy_emit READY "$agy_json"
-    while kill -0 "$agy_pid" 2>/dev/null; do
-      sleep 5
-      printf '\n' 2>/dev/null || exit 0
-    done
-    exit 0
+    if [ -z "$agy_url" ] || [ -z "$agy_live_ver" ] || [ "$agy_live_ver" = "$agy_version" ]; then
+      agy_emit READY "$agy_json"
+      while kill -0 "$agy_pid" 2>/dev/null; do
+        sleep 5
+        printf '\n' 2>/dev/null || exit 0
+      done
+      exit 0
+    fi
+    agy_old_pid="$agy_pid"
+    agy_old_json="$agy_json"
   fi
 
   mkdir -p "$agy_root/bin" "$agy_datadir" "$agy_daemon" 2>/dev/null ||
@@ -861,6 +868,14 @@ agy_main() {{
           agy_fail "Failed to install remote language_server binary"
       else
         rm -f "$agy_tmp" 2>/dev/null
+        if [ -n "$agy_old_pid" ] && kill -0 "$agy_old_pid" 2>/dev/null; then
+          agy_emit READY "$agy_old_json"
+          while kill -0 "$agy_old_pid" 2>/dev/null; do
+            sleep 5
+            printf '\n' 2>/dev/null || exit 0
+          done
+          exit 0
+        fi
         if [ -n "$agy_existing" ]; then
           agy_bin="$agy_existing"
         else
@@ -874,9 +889,19 @@ agy_main() {{
     fi
   fi
 
+  if [ -n "$agy_old_pid" ] && kill -0 "$agy_old_pid" 2>/dev/null; then
+    kill "$agy_old_pid" 2>/dev/null || true
+    agy_stop_wait=0
+    while [ "$agy_stop_wait" -lt 10 ] && kill -0 "$agy_old_pid" 2>/dev/null; do
+      sleep 1
+      agy_stop_wait=$((agy_stop_wait + 1))
+    done
+  fi
+
   rm -f "$agy_disc" 2>/dev/null
   agy_emit STATUS starting
   if grep -qa ANTIGRAVITY_SERVER_CSRF_TOKEN "$agy_bin" 2>/dev/null; then
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \
     ANTIGRAVITY_SERVER_CSRF_TOKEN="$agy_tok" \
     nohup "$agy_bin" \
       --standalone \
@@ -893,6 +918,7 @@ agy_main() {{
       --workspace_id {wsid} \
       </dev/null >>"$agy_log" 2>&1 &
   else
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \
     nohup "$agy_bin" \
       --standalone \
       --override_ide_name antigravity \
@@ -1330,6 +1356,19 @@ mod tests {
 
         assert!(parse_ready_payload("{}").is_err());
         assert!(parse_ready_payload("not-json").is_err());
+    }
+
+    #[test]
+    fn bootstrap_script_forces_file_token_storage_and_upgrades_stale_version() {
+        let artifacts = LinuxArtifacts {
+            version: "2.43.1".to_string(),
+            url_x64: "https://example.com/ls-x64".to_string(),
+            url_arm64: "https://example.com/ls-arm64".to_string(),
+        };
+        let script = build_bootstrap_script("__AGY__", "tok-123", &artifacts);
+        assert!(script.contains("AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1"));
+        assert!(script.contains("agy_live_ver"));
+        assert!(script.contains("kill \"$agy_old_pid\""));
     }
 
     #[tokio::test]

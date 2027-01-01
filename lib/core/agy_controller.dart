@@ -1378,6 +1378,7 @@ class AgyController extends ControllerNotifications
     _rpc.clearPendingRpcs('Remote host changed');
     _clearTransientRunState();
     _streams.stopProfileWatches();
+    accountController.resetForRemoteSwitch();
     workspaceController.resetWorkspaceWatch();
     chatController.resetConversationState();
     terminalController.resetTerminals();
@@ -1385,10 +1386,10 @@ class AgyController extends ControllerNotifications
       activeIsCloud: () => activeIsCloud,
       watchPlugins: pluginController.watchPlugins,
     );
-    if (!accountController.authChecked) unawaited(refreshAuthAndProfile());
-    if (accountController.models.isEmpty) unawaited(refreshModels());
     unawaited(refreshQuota(forceRefresh: false));
     await Future.wait([
+      refreshAuthAndProfile(),
+      refreshModels(),
       serverPreferences.syncPermissionsForRemoteHost(),
       refreshConversations(),
       refreshWorkspaces(),
