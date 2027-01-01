@@ -283,6 +283,9 @@ class WorkspaceController {
   bool get openedFileDirty =>
       openedFileUri != null && _callIsFileDirty(openedFileUri!);
 
+  bool get openedFileReadOnly =>
+      openedFileReadOnlyEncoding || activeCloudConversationId != null;
+
   bool get savingOpenedFile =>
       openedFileUri != null &&
       (savingFiles.contains(fileKey(openedFileUri!)) ||
@@ -879,7 +882,7 @@ class WorkspaceController {
   void updateOpenedFileContent(String next) {
     final uri = openedFileUri;
     if (uri == null ||
-        openedFileReadOnlyEncoding ||
+        openedFileReadOnly ||
         openedFileKind == FilePreviewKind.binary ||
         openedFileKind == FilePreviewKind.image ||
         next == openedFileContent) {
@@ -944,6 +947,12 @@ class WorkspaceController {
   Future<void> saveOpenedFile() async {
     final uri = openedFileUri;
     if (uri == null || !_session.serverStatus.isRunning) return;
+    if (activeCloudConversationId != null) {
+      _session.lastError =
+          'Editing files is not supported in Cloud conversations.';
+      _notify({});
+      return;
+    }
     if (gitWorkingTreeBusy) {
       _session.lastError =
           'Git operation in progress, try again when it finishes.';

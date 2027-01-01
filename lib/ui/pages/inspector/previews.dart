@@ -191,8 +191,9 @@ class FilePreviews {
   Widget buildBinaryFileCard(
     BuildContext context,
     String fsPath,
-    int? sizeBytes,
-  ) {
+    int? sizeBytes, {
+    bool isRemote = false,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final ext = p.extension(fsPath).toLowerCase();
@@ -243,24 +244,26 @@ class FilePreviews {
                   color: scheme.onSurfaceVariant,
                 ),
               ),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                alignment: WrapAlignment.center,
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: () => _revealInFileManager(fsPath),
-                    icon: const Icon(Symbols.folder_open_rounded, size: 16),
-                    label: Text(context.tr('Reveal in File Manager')),
-                  ),
-                  FilledButton.tonalIcon(
-                    onPressed: () => _openExternally(context, fsPath),
-                    icon: const Icon(Symbols.open_in_new_rounded, size: 16),
-                    label: Text(context.tr('Open Externally')),
-                  ),
-                ],
-              ),
+              if (!isRemote) ...[
+                const SizedBox(height: 16),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () => _revealInFileManager(fsPath),
+                      icon: const Icon(Symbols.folder_open_rounded, size: 16),
+                      label: Text(context.tr('Reveal in File Manager')),
+                    ),
+                    FilledButton.tonalIcon(
+                      onPressed: () => _openExternally(context, fsPath),
+                      icon: const Icon(Symbols.open_in_new_rounded, size: 16),
+                      label: Text(context.tr('Open Externally')),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),

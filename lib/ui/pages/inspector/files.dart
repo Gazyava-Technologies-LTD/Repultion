@@ -1461,7 +1461,7 @@ class InspectorFilesTab extends StatelessWidget {
     }
   }
 
-  bool get _editing => state.editMode && !ctrl.openedFileReadOnlyEncoding;
+  bool get _editing => state.editMode && !ctrl.openedFileReadOnly;
 
   Widget _fileTabs(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -1740,7 +1740,7 @@ class InspectorFilesTab extends StatelessWidget {
             ),
           ),
         ] else if (ctrl.openedFileKind == FilePreviewKind.text &&
-            !ctrl.openedFileReadOnlyEncoding) ...[
+            !ctrl.openedFileReadOnly) ...[
           TextButton(
             onPressed: () => state.updatePanel(() {
               state.editMode = !state.editMode;
@@ -1992,18 +1992,21 @@ class InspectorFilesTab extends StatelessWidget {
   );
 
   Widget _fileContent(BuildContext context) {
+    final isRemoteFile =
+        ctrl.openedFileRemote || ctrl.activeIsCloud || ctrl.activeRemote != null;
     return switch (ctrl.openedFileKind) {
       FilePreviewKind.image => state.previews.buildImagePreview(
         context,
         fileUriToPath(ctrl.openedFileUri!),
         ctrl.openedFileSizeBytes,
         bytes: ctrl.openedFileBase,
-        isRemote: ctrl.openedFileRemote,
+        isRemote: isRemoteFile,
       ),
       FilePreviewKind.binary => state.previews.buildBinaryFileCard(
         context,
         fileUriToPath(ctrl.openedFileUri!),
         ctrl.openedFileSizeBytes,
+        isRemote: isRemoteFile,
       ),
       FilePreviewKind.markdown || FilePreviewKind.notebook
           when state.previewMode =>

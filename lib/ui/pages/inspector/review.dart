@@ -757,7 +757,9 @@ class InspectorReviewTab extends StatelessWidget {
             state.diffs.collapsedDiffUris.add(uri);
           }
         }),
-        onRevertFile: (uri) async {
+        onRevertFile: (ctrl.activeIsCloud || ctrl.activeRemote != null)
+            ? null
+            : (uri) async {
           final target = diffs.where((d) => d.uri == uri).firstOrNull;
           if (target == null) return;
           final confirmed = await showManagedDialog<bool>(
@@ -795,7 +797,9 @@ class InspectorReviewTab extends StatelessWidget {
             }
           }
         },
-        onRevertHunk: (uri, hunkIdx) async {
+        onRevertHunk: (ctrl.activeIsCloud || ctrl.activeRemote != null)
+            ? null
+            : (uri, hunkIdx) async {
           if (state.confirmingRevertHunk) return;
           final target = diffs.where((d) => d.uri == uri).firstOrNull;
           final rendered = reviewFiles

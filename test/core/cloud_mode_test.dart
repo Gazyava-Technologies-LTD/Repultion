@@ -1049,4 +1049,95 @@ void main() {
       ]);
     },
   );
+
+  testWidgets(
+    'Cloud files are read-only, binary previews hide local actions, and Review revert refuses local FS writes',
+    (tester) async {
+      final backend = _CloudBackend()
+        ..readFileBase64ByUri['file:///home/antigravity/notes.txt'] =
+            base64Encode(utf8.encode('hello cloud\n'))
+        ..readDirEntriesByUri['file:///home/antigravity'] = [
+          {
+            'uri': 'file:///home/antigravity/notes.txt',
+            'fileType': 'FILE_TYPE_FILE',
+          },
+          {
+            'uri': 'file:///home/antigravity/setup.exe',
+            'fileType': 'FILE_TYPE_FILE',
+          },
+        ];
+      final ctrl = HermeticTestController(backend: backend);
+      addTearDown(ctrl.dispose);
+
+      await _pumpFuture(tester, ctrl.initialize());
+      ctrl.setExecutionMode('cloud');
+      final cloudId = await _pumpFuture(tester, ctrl.createNewConversation());
+      expect(cloudId, isNotNull);
+      await _pumpFuture(tester, ctrl.selectConversation(cloudId!));
+
+      await _pumpFuture(
+        tester,
+        ctrl.openFile('file:///home/antigravity/notes.txt'),
+      );
+      expect(ctrl.openedFileReadOnly, isTrue);
+
+      backend.rpcCalls.clear();
+      ctrl.updateOpenedFileContent('mutated');
+      expect(ctrl.openedFileContent, 'hello cloud\n');
+      expect(ctrl.openedFileDirty, isFalse);
+      await _pumpFuture(tester, ctrl.saveOpenedFile());
+      expect(backend.rpcCalls.where((c) => c.$1 == 'WriteFile'), isEmpty);
+
+      // Review revert in Cloud must fail cleanly without touching the local FS.
+      final reverted = await _pumpFuture(
+        tester,
+        ctrl.revertFileDiff(
+          const FileDiffItem(
+            uri: 'file:///home/antigravity/notes.txt',
+            originalContent: 'old',
+            modifiedContent: 'new',
+          ),
+        ),
+      );
+      expect(reverted, isFalse);
+      expect(
+        ctrl.lastError,
+        'Reverting file diffs is not supported in remote conversations.',
+      );
+
+      // Binary preview in Cloud must not show local Reveal/Open buttons, and text files must not show Edit.
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAgyTheme(
+            seedColor: Colors.blue,
+            brightness: Brightness.dark,
+          ),
+          home: Scaffold(
+            body: InspectorPanel(
+              controller: ctrl,
+              activeTab: InspectorTab.files,
+              onTabChanged: (_) {},
+              onClose: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Edit'), findsNothing);
+
+      await _pumpFuture(
+        tester,
+        ctrl.openFile('file:///home/antigravity/setup.exe'),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Reveal in File Manager'), findsNothing);
+      expect(find.text('Open Externally'), findsNothing);
+    },
+  );
 }

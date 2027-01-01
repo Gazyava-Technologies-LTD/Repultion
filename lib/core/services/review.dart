@@ -375,6 +375,18 @@ class ReviewService {
     }
 
     try {
+      final isRemote =
+          _workspace.activeCloudConversationId != null ||
+          (_session.activeRemoteId != null &&
+              _session.activeRemoteId!.isNotEmpty);
+      if (isRemote) {
+        if (!_session.disposed) {
+          _session.lastError =
+              'Reverting file diffs is not supported in remote conversations.';
+          _notify({});
+        }
+        return false;
+      }
       final kind = WorkspaceController.classifyFilePreviewKind(
         fileUriToPath(uri),
       );

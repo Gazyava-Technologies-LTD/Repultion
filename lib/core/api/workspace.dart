@@ -45,6 +45,8 @@ mixin WorkspaceApi {
   bool get openedFileReadOnlyEncoding =>
       workspaceController.openedFileReadOnlyEncoding;
 
+  bool get openedFileReadOnly => workspaceController.openedFileReadOnly;
+
   int get fileOpenRequest => workspaceController.openRequest;
 
   int? fileEditRevision(String uri) =>
