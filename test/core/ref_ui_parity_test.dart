@@ -378,4 +378,94 @@ void main() {
     );
     expect(unpairCall.$2['clientInstanceId'], 'phone-1');
   });
+
+  test('Custom marketplaces, customization states, DeleteSkill, and MCP resources/prompts RPCs work cleanly', () async {
+    final backend = _ParityBackend()
+      ..rpcDataByMethod['ListCustomMarketplaces'] = {
+        'marketplaces': [
+          {
+            'name': 'team-plugins',
+            'source': 'https://github.com/org/plugins.git',
+            'gitRef': 'main',
+            'autoSync': true,
+          },
+        ],
+      }
+      ..rpcDataByMethod['GetCustomizationStates'] = {
+        'states': [
+          {
+            'path': '/workspace/.agent/rules/style.md',
+            'name': 'style',
+            'kind': 'rule',
+            'enabled': true,
+          },
+        ],
+      }
+      ..rpcDataByMethod['ListMcpResources'] = {
+        'resources': [
+          {
+            'serverName': 'docs',
+            'uri': 'docs://guide/intro',
+            'name': 'Intro Guide',
+            'mimeType': 'text/markdown',
+          },
+        ],
+      }
+      ..rpcDataByMethod['GetMcpPrompt'] = {
+        'description': 'Summarize docs',
+        'messages': [
+          {
+            'role': 'user',
+            'content': {'type': 'text', 'text': 'Please summarize the guide.'},
+          },
+        ],
+      };
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    backend.rpcCalls.clear();
+
+    final markets = await ctrl.refreshCustomMarketplaces();
+    expect(markets, hasLength(1));
+    expect(markets.first.name, 'team-plugins');
+
+    expect(
+      await ctrl.addCustomMarketplace(
+        source: 'https://github.com/org/extra.git',
+        gitRef: 'v1',
+      ),
+      isTrue,
+    );
+    expect(await ctrl.syncCustomMarketplace('team-plugins'), isTrue);
+    expect(await ctrl.removeCustomMarketplace('team-plugins'), isTrue);
+    expect(ctrl.customMarketplaces, isEmpty);
+
+    final states = await ctrl.refreshCustomizationStates(
+      workspaceUris: const ['file:///workspace'],
+    );
+    expect(states, hasLength(1));
+    expect(states.first.name, 'style');
+
+    expect(
+      await ctrl.updateCustomization(
+        path: '/workspace/.agent/rules/style.md',
+        operation: 'UPDATE',
+      ),
+      isTrue,
+    );
+    expect(await ctrl.deleteSkill('custom-skill'), isTrue);
+
+    final resources = await ctrl.listMcpResources(serverName: 'docs');
+    expect(resources, hasLength(1));
+    expect(resources.first.displayLabel, 'Intro Guide');
+
+    final prompt = await ctrl.getMcpPrompt(
+      serverName: 'docs',
+      name: 'summarize',
+    );
+    expect(prompt, isNotNull);
+    expect(prompt!.previewText, contains('Summarize docs'));
+    expect(prompt.previewText, contains('Please summarize the guide.'));
+  });
 }

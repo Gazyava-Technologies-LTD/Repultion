@@ -43,6 +43,7 @@ class PluginMcp {
   _callStartPluginAuthSignIn;
 
   List<McpServerItem> _mcpServers = const [];
+  final Map<String, List<McpResourceItem>> _resourcesByServer = {};
   final Set<String> _togglingServers = {};
   final Set<String> _reloadingServers = {};
   final Set<String> _signingInServers = {};
@@ -50,6 +51,65 @@ class PluginMcp {
   bool _mcpLoading = false;
 
   List<McpServerItem> get mcpServers => _mcpServers;
+
+  List<McpResourceItem> mcpResourcesFor(String serverName) =>
+      _resourcesByServer[serverName] ?? const [];
+
+  Future<List<McpResourceItem>> listMcpResources({
+    String? serverName,
+    String query = '',
+  }) async {
+    if (_session.disposed || !_session.serverStatus.isRunning) {
+      return const [];
+    }
+    final context = _session.serverContext;
+    try {
+      final resp = await _rpc('ListMcpResources', {
+        if (serverName != null && serverName.isNotEmpty)
+          'serverName': serverName,
+        if (query.isNotEmpty) 'query': query,
+      });
+      if (_session.disposed || context != _session.serverContext) {
+        return const [];
+      }
+      final raw = resp['resources'] as List<dynamic>? ?? const [];
+      final items = List<McpResourceItem>.unmodifiable(
+        raw.whereType<Map<String, dynamic>>().map(McpResourceItem.fromJson),
+      );
+      if (serverName != null && serverName.isNotEmpty) {
+        _resourcesByServer[serverName] = items;
+        _notify({ChangeSlice.extensions});
+      }
+      return items;
+    } catch (e) {
+      _reportCaught('MCP_RESOURCES', e, null, 'DEBUG');
+      return const [];
+    }
+  }
+
+  Future<McpPromptResult?> getMcpPrompt({
+    required String serverName,
+    required String name,
+    Map<String, String> arguments = const {},
+  }) async {
+    if (_session.disposed ||
+        serverName.isEmpty ||
+        name.isEmpty ||
+        !_session.serverStatus.isRunning) {
+      return null;
+    }
+    try {
+      final resp = await _rpc('GetMcpPrompt', {
+        'serverName': serverName,
+        'name': name,
+        'arguments': arguments,
+      });
+      return McpPromptResult.fromJson(resp);
+    } catch (e) {
+      _reportCaught('MCP_PROMPT', e, null, 'DEBUG');
+      return null;
+    }
+  }
 
   bool get mcpLoading =>
       _mcpLoading &&
@@ -362,6 +422,7 @@ class PluginMcp {
   void reset() {
     _mcpRefreshSeq++;
     _mcpServers = const [];
+    _resourcesByServer.clear();
     _togglingServers.clear();
     _reloadingServers.clear();
     _signingInServers.clear();

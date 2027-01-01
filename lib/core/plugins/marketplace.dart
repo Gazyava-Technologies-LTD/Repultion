@@ -39,6 +39,8 @@ class PluginMarketplace {
   List<MarketplaceItem> _marketplaceItems = const [];
   List<MarketplaceShelfGroup> _marketplaceShelves = const [];
   List<MarketplaceBundleInfo> _marketplaceBundles = const [];
+  List<CustomMarketplaceItem> _customMarketplaces = const [];
+  bool _customMarketplacesLoading = false;
   bool _marketplaceLoading = false;
   String? _marketplaceError;
   int _marketplaceRequestSeq = 0;
@@ -63,6 +65,133 @@ class PluginMarketplace {
   List<MarketplaceItem> get marketplaceItems => _marketplaceItems;
   List<MarketplaceShelfGroup> get marketplaceShelves => _marketplaceShelves;
   List<MarketplaceBundleInfo> get marketplaceBundles => _marketplaceBundles;
+  List<CustomMarketplaceItem> get customMarketplaces => _customMarketplaces;
+  bool get customMarketplacesLoading => _customMarketplacesLoading;
+
+  Future<List<CustomMarketplaceItem>> refreshCustomMarketplaces() async {
+    if (_session.disposed || !_session.serverStatus.isRunning) {
+      return const [];
+    }
+    final context = _session.serverContext;
+    _customMarketplacesLoading = true;
+    _notify({ChangeSlice.extensions});
+    try {
+      final resp = pluginRpcResponse(
+        await _rpc('ListCustomMarketplaces', const {}),
+      );
+      if (_session.disposed || context != _session.serverContext) {
+        return const [];
+      }
+      _customMarketplaces = rpcItems(
+        resp['marketplaces'] ?? resp['customMarketplaces'],
+        CustomMarketplaceItem.fromJson,
+      );
+      return _customMarketplaces;
+    } catch (e) {
+      _reportCaught('CUSTOM_MARKETPLACES', e, null, 'DEBUG');
+      return _customMarketplaces;
+    } finally {
+      if (!_session.disposed && context == _session.serverContext) {
+        _customMarketplacesLoading = false;
+        _notify({ChangeSlice.extensions});
+      }
+    }
+  }
+
+  Future<bool> addCustomMarketplace({
+    required String source,
+    String gitRef = '',
+    List<String> sparsePaths = const [],
+    bool autoSync = false,
+    bool validateOnly = false,
+  }) async {
+    final trimmed = source.trim();
+    if (_session.disposed ||
+        trimmed.isEmpty ||
+        !_session.serverStatus.isRunning) {
+      return false;
+    }
+    final context = _session.serverContext;
+    try {
+      final resp = await _rpc('AddCustomMarketplace', {
+        'source': trimmed,
+        'gitRef': gitRef.trim(),
+        'sparsePaths': sparsePaths,
+        'autoSync': autoSync,
+        'validateOnly': validateOnly,
+      });
+      if (_session.disposed || context != _session.serverContext) return true;
+      checkExtensionResponse(
+        pluginRpcResponse(resp),
+        'Could not add custom marketplace.',
+      );
+      if (!validateOnly) {
+        await refreshCustomMarketplaces();
+      }
+      return true;
+    } catch (e) {
+      if (!_session.disposed && context == _session.serverContext) {
+        _session.lastError = e.toString();
+        _notify({ChangeSlice.extensions}, shellVisible: true);
+      }
+      return false;
+    }
+  }
+
+  Future<bool> syncCustomMarketplace(String name) async {
+    final trimmed = name.trim();
+    if (_session.disposed ||
+        trimmed.isEmpty ||
+        !_session.serverStatus.isRunning) {
+      return false;
+    }
+    final context = _session.serverContext;
+    try {
+      final resp = await _rpc('SyncCustomMarketplace', {'name': trimmed});
+      if (_session.disposed || context != _session.serverContext) return true;
+      checkExtensionResponse(
+        pluginRpcResponse(resp),
+        'Could not sync custom marketplace.',
+      );
+      await refreshCustomMarketplaces();
+      return true;
+    } catch (e) {
+      if (!_session.disposed && context == _session.serverContext) {
+        _session.lastError = e.toString();
+        _notify({ChangeSlice.extensions}, shellVisible: true);
+      }
+      return false;
+    }
+  }
+
+  Future<bool> removeCustomMarketplace(String name) async {
+    final trimmed = name.trim();
+    if (_session.disposed ||
+        trimmed.isEmpty ||
+        !_session.serverStatus.isRunning) {
+      return false;
+    }
+    final context = _session.serverContext;
+    try {
+      final resp = await _rpc('RemoveCustomMarketplace', {'name': trimmed});
+      if (_session.disposed || context != _session.serverContext) return true;
+      checkExtensionResponse(
+        pluginRpcResponse(resp),
+        'Could not remove custom marketplace.',
+      );
+      _customMarketplaces = List.unmodifiable(
+        _customMarketplaces.where((m) => m.name != trimmed),
+      );
+      _notify({ChangeSlice.extensions});
+      return true;
+    } catch (e) {
+      if (!_session.disposed && context == _session.serverContext) {
+        _session.lastError = e.toString();
+        _notify({ChangeSlice.extensions}, shellVisible: true);
+      }
+      return false;
+    }
+  }
 
   bool get marketplaceLoading => _marketplaceLoading;
 
@@ -692,6 +821,8 @@ class PluginMarketplace {
     _marketplaceItems = const [];
     _marketplaceShelves = const [];
     _marketplaceBundles = const [];
+    _customMarketplaces = const [];
+    _customMarketplacesLoading = false;
     _marketplaceLoading = false;
     _marketplaceError = null;
     _marketplaceRequest = null;

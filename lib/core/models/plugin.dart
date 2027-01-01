@@ -18,6 +18,135 @@ class McpPromptItem {
   final String description;
 }
 
+class McpResourceItem {
+  const McpResourceItem({
+    required this.uri,
+    this.serverName = '',
+    this.name = '',
+    this.description = '',
+    this.mimeType = '',
+  });
+
+  final String uri;
+  final String serverName;
+  final String name;
+  final String description;
+  final String mimeType;
+
+  String get displayLabel => name.trim().isNotEmpty ? name.trim() : uri;
+
+  factory McpResourceItem.fromJson(Map<String, dynamic> json) =>
+      McpResourceItem(
+        uri: (json['uri'] ?? '').toString(),
+        serverName:
+            (json['serverName'] ?? json['server_name'] ?? '').toString(),
+        name: (json['name'] ?? '').toString(),
+        description: (json['description'] ?? '').toString(),
+        mimeType: (json['mimeType'] ?? json['mime_type'] ?? '').toString(),
+      );
+}
+
+class McpPromptResult {
+  const McpPromptResult({
+    this.description = '',
+    this.messages = const [],
+  });
+
+  final String description;
+  final List<Map<String, dynamic>> messages;
+
+  String get previewText {
+    final parts = <String>[];
+    if (description.trim().isNotEmpty) parts.add(description.trim());
+    for (final msg in messages) {
+      final content = msg['content'];
+      if (content is Map) {
+        final text = content['text']?.toString().trim() ?? '';
+        if (text.isNotEmpty) parts.add(text);
+      } else if (content is String && content.trim().isNotEmpty) {
+        parts.add(content.trim());
+      }
+    }
+    return parts.join('\n\n');
+  }
+
+  factory McpPromptResult.fromJson(Map<String, dynamic> json) {
+    final rawMsgs = json['messages'] as List<dynamic>? ?? const [];
+    return McpPromptResult(
+      description: (json['description'] ?? '').toString(),
+      messages: List<Map<String, dynamic>>.unmodifiable(
+        rawMsgs.whereType<Map<String, dynamic>>(),
+      ),
+    );
+  }
+}
+
+class CustomMarketplaceItem {
+  const CustomMarketplaceItem({
+    required this.name,
+    this.source = '',
+    this.gitRef = '',
+    this.sparsePaths = const [],
+    this.autoSync = false,
+    this.pluginCount = 0,
+    this.error = '',
+  });
+
+  final String name;
+  final String source;
+  final String gitRef;
+  final List<String> sparsePaths;
+  final bool autoSync;
+  final int pluginCount;
+  final String error;
+
+  factory CustomMarketplaceItem.fromJson(Map<String, dynamic> json) {
+    final rawPaths =
+        (json['sparsePaths'] ?? json['sparse_paths']) as List<dynamic>? ??
+        const [];
+    return CustomMarketplaceItem(
+      name: (json['name'] ?? json['id'] ?? '').toString(),
+      source: (json['source'] ?? json['url'] ?? '').toString(),
+      gitRef: (json['gitRef'] ?? json['git_ref'] ?? '').toString(),
+      sparsePaths: List<String>.unmodifiable(
+        rawPaths.map((e) => e.toString()).where((s) => s.isNotEmpty),
+      ),
+      autoSync: json['autoSync'] == true || json['auto_sync'] == true,
+      pluginCount:
+          (json['pluginCount'] ?? json['plugin_count'] as num?)?.toInt() ?? 0,
+      error: (json['error'] ?? '').toString(),
+    );
+  }
+}
+
+class CustomizationStateItem {
+  const CustomizationStateItem({
+    required this.path,
+    this.name = '',
+    this.kind = '',
+    this.scope = '',
+    this.enabled = true,
+    this.description = '',
+  });
+
+  final String path;
+  final String name;
+  final String kind;
+  final String scope;
+  final bool enabled;
+  final String description;
+
+  factory CustomizationStateItem.fromJson(Map<String, dynamic> json) =>
+      CustomizationStateItem(
+        path: (json['path'] ?? json['filePath'] ?? '').toString(),
+        name: (json['name'] ?? '').toString(),
+        kind: (json['kind'] ?? json['type'] ?? '').toString(),
+        scope: (json['scope'] ?? '').toString(),
+        enabled: json['disabled'] != true && json['enabled'] != false,
+        description: (json['description'] ?? '').toString(),
+      );
+}
+
 class McpServerItem {
   const McpServerItem({
     required this.name,

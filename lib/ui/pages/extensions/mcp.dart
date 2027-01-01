@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
 import '../../theme.dart';
+import '../../widgets/dialog_lifecycle.dart';
 import '../../widgets/plugin_chat_widgets.dart';
 
 import 'controls.dart';
@@ -233,6 +234,31 @@ Widget _buildMcpRow(
                 ),
             ],
           ),
+          if (srv.prompts.isNotEmpty || srv.isReady) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                if (srv.isReady)
+                  ActionChip(
+                    avatar: const Icon(Symbols.folder_open_rounded, size: 14),
+                    label: Text(context.tr('Resources')),
+                    onPressed: () => unawaited(
+                      _showMcpResourcesDialog(context, ctrl, srv.name),
+                    ),
+                  ),
+                for (final prompt in srv.prompts)
+                  ActionChip(
+                    avatar: const Icon(Symbols.chat_bubble_outline_rounded, size: 14),
+                    label: Text(prompt.name),
+                    onPressed: () => unawaited(
+                      _showMcpPromptDialog(context, ctrl, srv.name, prompt),
+                    ),
+                  ),
+              ],
+            ),
+          ],
         ],
       ],
     ),
@@ -348,5 +374,123 @@ Widget buildMcpList(
         ),
       ],
     ],
+  );
+}
+
+Future<void> _showMcpResourcesDialog(
+  BuildContext context,
+  AgyController ctrl,
+  String serverName,
+) async {
+  final future = ctrl.listMcpResources(serverName: serverName);
+  await showManagedDialog<void>(
+    context: context,
+    builder: (dCtx) => AlertDialog(
+      title: Text(dCtx.tr('MCP resources: {0}', [serverName])),
+      content: SizedBox(
+        width: 480,
+        child: FutureBuilder<List<McpResourceItem>>(
+          future: future,
+          builder: (dCtx, snap) {
+            if (snap.connectionState == ConnectionState.waiting) {
+              return const Padding(
+                padding: EdgeInsets.symmetric(vertical: 20),
+                child: Center(child: CircularProgressIndicator()),
+              );
+            }
+            final items = snap.data ?? const [];
+            if (items.isEmpty) {
+              return Text(
+                dCtx.tr('No resources reported by this MCP server.'),
+                style: Theme.of(dCtx).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(dCtx).colorScheme.onSurfaceVariant,
+                ),
+              );
+            }
+            return ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 300),
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: items.length,
+                separatorBuilder: (_, _) => const Divider(height: 1),
+                itemBuilder: (_, i) {
+                  final r = items[i];
+                  return ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      r.displayLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      r.description.isNotEmpty ? r.description : r.uri,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(dCtx).textTheme.labelSmall?.copyWith(
+                        fontFamily: r.description.isEmpty
+                            ? kCodeFontFamily
+                            : null,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            );
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => popRouteOnce(dCtx),
+          child: Text(dCtx.tr('Close')),
+        ),
+      ],
+    ),
+  );
+}
+
+Future<void> _showMcpPromptDialog(
+  BuildContext context,
+  AgyController ctrl,
+  String serverName,
+  McpPromptItem prompt,
+) async {
+  final future = ctrl.getMcpPrompt(serverName: serverName, name: prompt.name);
+  await showManagedDialog<void>(
+    context: context,
+    builder: (dCtx) => AlertDialog(
+      title: Text(dCtx.tr('MCP prompt: {0}', [prompt.name])),
+      content: SizedBox(
+        width: 480,
+        child: FutureBuilder<McpPromptResult?>(
+          future: future,
+          builder: (dCtx, snap) {
+            if (snap.connectionState == ConnectionState.waiting) {
+              return const Padding(
+                padding: EdgeInsets.symmetric(vertical: 20),
+                child: Center(child: CircularProgressIndicator()),
+              );
+            }
+            final text = snap.data?.previewText ?? '';
+            return ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 300),
+              child: SingleChildScrollView(
+                child: SelectableText(
+                  text.isNotEmpty ? text : dCtx.tr('Empty prompt response.'),
+                  style: Theme.of(dCtx).textTheme.bodySmall,
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => popRouteOnce(dCtx),
+          child: Text(dCtx.tr('Close')),
+        ),
+      ],
+    ),
   );
 }

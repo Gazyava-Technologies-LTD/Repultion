@@ -106,6 +106,12 @@ Widget buildMarketplaceTab(
                   icon: const Icon(Symbols.refresh_rounded, size: 16),
                   label: Text(context.tr('Reload')),
                 ),
+                OutlinedButton.icon(
+                  onPressed: () =>
+                      unawaited(_showCustomMarketplacesDialog(context, ctrl)),
+                  icon: const Icon(Symbols.storefront_rounded, size: 16),
+                  label: Text(context.tr('Sources')),
+                ),
               ],
             ),
             if (shelves.isNotEmpty) ...[
@@ -767,4 +773,160 @@ Future<bool> launchSafeMarketplaceDocsUrl(
   final uri = Uri.tryParse(trimmed);
   if (uri == null) return false;
   return launchSafeExternalUri(uri, launcher: launcher);
+}
+
+Future<void> _showCustomMarketplacesDialog(
+  BuildContext context,
+  AgyController ctrl,
+) async {
+  unawaited(ctrl.refreshCustomMarketplaces());
+  final sourceCtrl = TextEditingController();
+  final refCtrl = TextEditingController();
+  var busy = false;
+  try {
+    await showManagedDialog<void>(
+      context: context,
+      builder: (dCtx) => StatefulBuilder(
+        builder: (dCtx, setDialogState) => ListenableBuilder(
+          listenable: ctrl.extensionsChanges,
+          builder: (dCtx, _) {
+            final sources = ctrl.customMarketplaces;
+            final scheme = Theme.of(dCtx).colorScheme;
+            final textTheme = Theme.of(dCtx).textTheme;
+            return AlertDialog(
+              title: Text(dCtx.tr('Custom marketplaces')),
+              content: SizedBox(
+                width: 480,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: TextField(
+                            controller: sourceCtrl,
+                            decoration: InputDecoration(
+                              hintText: dCtx.tr('Git URL or path'),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          flex: 2,
+                          child: TextField(
+                            controller: refCtrl,
+                            decoration: InputDecoration(
+                              hintText: dCtx.tr('Git ref (optional)'),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton.tonal(
+                          onPressed: busy
+                              ? null
+                              : () async {
+                                  final src = sourceCtrl.text.trim();
+                                  if (src.isEmpty) return;
+                                  setDialogState(() => busy = true);
+                                  final ok = await ctrl.addCustomMarketplace(
+                                    source: src,
+                                    gitRef: refCtrl.text.trim(),
+                                  );
+                                  if (ok) {
+                                    sourceCtrl.clear();
+                                    refCtrl.clear();
+                                  }
+                                  if (dCtx.mounted) {
+                                    setDialogState(() => busy = false);
+                                  }
+                                },
+                          child: Text(dCtx.tr('Add')),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    if (ctrl.customMarketplacesLoading && sources.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 16),
+                        child: Center(child: CircularProgressIndicator()),
+                      )
+                    else if (sources.isEmpty)
+                      Text(
+                        dCtx.tr('No custom marketplaces configured.'),
+                        style: textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      )
+                    else
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 260),
+                        child: ListView.separated(
+                          shrinkWrap: true,
+                          itemCount: sources.length,
+                          separatorBuilder: (_, _) => const Divider(height: 1),
+                          itemBuilder: (_, i) {
+                            final m = sources[i];
+                            return ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(
+                                m.name.isNotEmpty ? m.name : m.source,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              subtitle: Text(
+                                m.source,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.labelSmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    tooltip: dCtx.tr('Sync'),
+                                    iconSize: 16,
+                                    onPressed: () => unawaited(
+                                      ctrl.syncCustomMarketplace(m.name),
+                                    ),
+                                    icon: const Icon(Symbols.sync_rounded),
+                                  ),
+                                  IconButton(
+                                    tooltip: dCtx.tr('Remove'),
+                                    iconSize: 16,
+                                    onPressed: () => unawaited(
+                                      ctrl.removeCustomMarketplace(m.name),
+                                    ),
+                                    icon: const Icon(Symbols.delete_rounded),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => popRouteOnce(dCtx),
+                  child: Text(dCtx.tr('Close')),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  } finally {
+    sourceCtrl.dispose();
+    refCtrl.dispose();
+  }
 }

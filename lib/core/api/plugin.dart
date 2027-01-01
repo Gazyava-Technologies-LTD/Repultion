@@ -72,6 +72,18 @@ mixin PluginApi {
 
   List<CustomizationItem> get workflows => pluginController.workflows;
 
+  List<CustomizationStateItem> get customizationStates =>
+      pluginController.customizationStates;
+
+  List<CustomMarketplaceItem> get customMarketplaces =>
+      pluginController.marketplace.customMarketplaces;
+
+  bool get customMarketplacesLoading =>
+      pluginController.marketplace.customMarketplacesLoading;
+
+  List<McpResourceItem> mcpResourcesFor(String serverName) =>
+      pluginController.mcp.mcpResourcesFor(serverName);
+
   CustomizationTokenBase get customizationTokenBase =>
       pluginController.customizationTokenBase;
 
@@ -139,6 +151,68 @@ mixin PluginApi {
 
   Future<void> toggleMcpServer(String serverName, bool enable) =>
       pluginController.mcp.toggleMcpServer(serverName, enable);
+
+  Future<List<McpResourceItem>> listMcpResources({
+    String? serverName,
+    String query = '',
+  }) => pluginController.mcp.listMcpResources(
+    serverName: serverName,
+    query: query,
+  );
+
+  Future<McpPromptResult?> getMcpPrompt({
+    required String serverName,
+    required String name,
+    Map<String, String> arguments = const {},
+  }) => pluginController.mcp.getMcpPrompt(
+    serverName: serverName,
+    name: name,
+    arguments: arguments,
+  );
+
+  Future<List<CustomMarketplaceItem>> refreshCustomMarketplaces() =>
+      pluginController.marketplace.refreshCustomMarketplaces();
+
+  Future<bool> addCustomMarketplace({
+    required String source,
+    String gitRef = '',
+    List<String> sparsePaths = const [],
+    bool autoSync = false,
+    bool validateOnly = false,
+  }) => pluginController.marketplace.addCustomMarketplace(
+    source: source,
+    gitRef: gitRef,
+    sparsePaths: sparsePaths,
+    autoSync: autoSync,
+    validateOnly: validateOnly,
+  );
+
+  Future<bool> syncCustomMarketplace(String name) =>
+      pluginController.marketplace.syncCustomMarketplace(name);
+
+  Future<bool> removeCustomMarketplace(String name) =>
+      pluginController.marketplace.removeCustomMarketplace(name);
+
+  Future<List<CustomizationStateItem>> refreshCustomizationStates({
+    List<String>? workspaceUris,
+  }) => pluginController.refreshCustomizationStates(
+    workspaceUris: workspaceUris,
+  );
+
+  Future<bool> updateCustomization({
+    required String path,
+    required String operation,
+    Map<String, dynamic>? agent,
+    Map<String, dynamic>? plugin,
+  }) => pluginController.updateCustomization(
+    path: path,
+    operation: operation,
+    agent: agent,
+    plugin: plugin,
+  );
+
+  Future<bool> deleteSkill(String skillId) =>
+      pluginController.deleteSkill(skillId);
 
   Future<void> refreshCustomizations() =>
       pluginController.refreshCustomizations();

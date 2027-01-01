@@ -128,6 +128,7 @@ class PluginController {
   List<CustomizationItem> _skills = const [];
   List<CustomizationItem> _rules = const [];
   List<CustomizationItem> _workflows = const [];
+  List<CustomizationStateItem> _customizationStates = const [];
 
   CustomizationTokenBase _customizationTokenBase =
       const CustomizationTokenBase();
@@ -146,6 +147,94 @@ class PluginController {
   List<CustomizationItem> get skills => _skills;
   List<CustomizationItem> get rules => _rules;
   List<CustomizationItem> get workflows => _workflows;
+  List<CustomizationStateItem> get customizationStates => _customizationStates;
+
+  Future<List<CustomizationStateItem>> refreshCustomizationStates({
+    List<String>? workspaceUris,
+  }) async {
+    if (_session.disposed || !_session.serverStatus.isRunning) {
+      return const [];
+    }
+    final context = _session.serverContext;
+    try {
+      final resp = await _rpc(
+        'GetCustomizationStates',
+        {'workspaceUris': workspaceUris ?? _activePluginWorkspaceUris},
+        kLanguageServerService,
+        const Duration(seconds: 15),
+      );
+      if (_session.disposed || context != _session.serverContext) {
+        return const [];
+      }
+      _customizationStates = rpcItems(
+        resp['states'],
+        CustomizationStateItem.fromJson,
+      );
+      _notify({ChangeSlice.extensions});
+      return _customizationStates;
+    } catch (e) {
+      _reportCaught('CUSTOMIZATION_STATES', e, null, 'DEBUG');
+      return _customizationStates;
+    }
+  }
+
+  Future<bool> updateCustomization({
+    required String path,
+    required String operation,
+    Map<String, dynamic>? agent,
+    Map<String, dynamic>? plugin,
+  }) async {
+    if (_session.disposed ||
+        path.trim().isEmpty ||
+        !_session.serverStatus.isRunning) {
+      return false;
+    }
+    final context = _session.serverContext;
+    try {
+      await _rpc('UpdateCustomization', {
+        'path': path.trim(),
+        'operation': operation,
+        'agent': ?agent,
+        'plugin': ?plugin,
+      });
+      if (_session.disposed || context != _session.serverContext) return true;
+      unawaited(_callRefreshCustomizations());
+      unawaited(refreshCustomizationStates());
+      return true;
+    } catch (e) {
+      if (!_session.disposed && context == _session.serverContext) {
+        _session.lastError = 'UpdateCustomization failed: $e';
+        _notify({ChangeSlice.extensions}, shellVisible: true);
+      }
+      return false;
+    }
+  }
+
+  Future<bool> deleteSkill(String skillId) async {
+    final trimmed = skillId.trim();
+    if (_session.disposed ||
+        trimmed.isEmpty ||
+        !_session.serverStatus.isRunning) {
+      return false;
+    }
+    final context = _session.serverContext;
+    try {
+      await _rpc('DeleteSkill', {'skillId': trimmed});
+      if (_session.disposed || context != _session.serverContext) return true;
+      _skills = List.unmodifiable(
+        _skills.where((s) => s.name != trimmed && s.path != trimmed),
+      );
+      _notify({ChangeSlice.extensions});
+      unawaited(_callRefreshCustomizations());
+      return true;
+    } catch (e) {
+      if (!_session.disposed && context == _session.serverContext) {
+        _session.lastError = 'DeleteSkill failed: $e';
+        _notify({ChangeSlice.extensions}, shellVisible: true);
+      }
+      return false;
+    }
+  }
 
   CustomizationTokenBase get customizationTokenBase => _customizationTokenBase;
 

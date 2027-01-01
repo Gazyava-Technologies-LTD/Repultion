@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import '../../../core/agy_controller.dart';
 import '../../../core/diag_reporter.dart';
 import '../../../core/models.dart';
+import '../../widgets/dialog_lifecycle.dart';
 
 import 'controls.dart';
 
@@ -95,6 +96,7 @@ Widget buildCustomizationsList(
         title: context.tr('Skills'),
         icon: Symbols.auto_fix_high_rounded,
         items: ctrl.skills,
+        onDelete: (item) => unawaited(ctrl.deleteSkill(item.name)),
       ),
       _CustomizationExpressiveSection(
         title: context.tr('Rules'),
@@ -125,11 +127,13 @@ class _CustomizationExpressiveSection extends StatelessWidget {
     required this.title,
     required this.icon,
     required this.items,
+    this.onDelete,
   });
 
   final String title;
   final IconData icon;
   final List<CustomizationItem> items;
+  final ValueChanged<CustomizationItem>? onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -187,6 +191,44 @@ class _CustomizationExpressiveSection extends StatelessWidget {
                                 context.tr('Built-in'),
                                 style: Theme.of(context).textTheme.labelSmall,
                               ),
+                            ),
+                          ] else if (onDelete != null) ...[
+                            const SizedBox(width: 4),
+                            IconButton(
+                              tooltip: context.tr('Delete skill'),
+                              iconSize: 16,
+                              visualDensity: VisualDensity.compact,
+                              constraints: const BoxConstraints.tightFor(
+                                width: 28,
+                                height: 28,
+                              ),
+                              padding: EdgeInsets.zero,
+                              onPressed: () async {
+                                final confirmed = await showManagedDialog<bool>(
+                                  context: context,
+                                  builder: (dCtx) => AlertDialog(
+                                    title: Text(
+                                      dCtx.tr('Delete skill "{0}"?', [
+                                        item.name,
+                                      ]),
+                                    ),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () =>
+                                            popRouteOnce(dCtx, false),
+                                        child: Text(dCtx.tr('Cancel')),
+                                      ),
+                                      FilledButton(
+                                        onPressed: () =>
+                                            popRouteOnce(dCtx, true),
+                                        child: Text(dCtx.tr('Delete')),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                                if (confirmed == true) onDelete!(item);
+                              },
+                              icon: const Icon(Symbols.delete_outline_rounded),
                             ),
                           ],
                         ],
