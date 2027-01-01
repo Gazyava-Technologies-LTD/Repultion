@@ -1524,4 +1524,61 @@ void main() {
       expect(find.byIcon(Symbols.link_rounded), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'artifactSnapshotsUpdate caches urlArtifactPayload URL so resolveUrlArtifact works even when VM is stopped',
+    (tester) async {
+      const artifactUri =
+          'file:///home/antigravity/.brain/build-output.zip.url.json';
+      final backend = _CloudBackend()
+        ..readFileErrorByUri[artifactUri] = 'VmNotRunning: sandbox is stopped';
+      final ctrl = HermeticTestController(backend: backend);
+      addTearDown(ctrl.dispose);
+
+      await _pumpFuture(tester, ctrl.initialize());
+      ctrl.setExecutionMode('cloud');
+      final cloudId = await _pumpFuture(tester, ctrl.createNewConversation());
+      expect(cloudId, isNotNull);
+      await _pumpFuture(tester, ctrl.selectConversation(cloudId!));
+
+      backend.enqueueEvent(
+        CoreEvent(
+          type: 'streamMessage',
+          raw: {
+            'streamId': 'agent_state',
+            'payload': {
+              'update': {
+                'conversationId': cloudId,
+                'artifactSnapshotsUpdate': {
+                  'artifactSnapshots': [
+                    {
+                      'artifactAbsoluteUri': artifactUri,
+                      'artifactName': 'build-output.zip.url.json',
+                      'urlArtifactPayload': {
+                        'url': 'https://storage.googleapis.com/downloads/build-output.zip',
+                        'title': 'build-output.zip',
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+
+      backend.rpcCalls.clear();
+      final resolved = await _pumpFuture(
+        tester,
+        ctrl.resolveUrlArtifact(artifactUri),
+      );
+      expect(
+        resolved,
+        'https://storage.googleapis.com/downloads/build-output.zip',
+      );
+      // Resolved straight from artifactSnapshotsUpdate cache without calling ReadFile.
+      expect(backend.rpcCalls.where((c) => c.$1 == 'ReadFile'), isEmpty);
+    },
+  );
 }

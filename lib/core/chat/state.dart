@@ -1735,6 +1735,66 @@ class ConversationState {
       stateFor(splitCascadeId).status.toUpperCase().contains('WAITING') ||
       splitStepsByIndex.values.any((s) => s.waitingForInteraction);
 
+  final Map<String, Map<String, ArtifactSnapshot>> _artifactSnapshotsByConv =
+      {};
+
+  static String _normalizeArtifactUriKey(String uri) {
+    var clean = uri.trim();
+    final hash = clean.indexOf('#');
+    if (hash >= 0) clean = clean.substring(0, hash);
+    return clean.toLowerCase();
+  }
+
+  /// Applies `artifactSnapshotsUpdate` from `StreamAgentStateUpdates`,
+  /// caching artifact metadata and `urlArtifactPayload` URLs even when the
+  /// remote VM later stops (`ref_ui/main.js`: `OJ`/`PJ`).
+  bool applyArtifactSnapshotsUpdate(String cascadeId, Object? rawUpdate) {
+    if (cascadeId.isEmpty || rawUpdate is! Map) return false;
+    final list =
+        (rawUpdate['artifactSnapshots'] ?? rawUpdate['artifact_snapshots'])
+            as List<dynamic>?;
+    if (list == null || list.isEmpty) return false;
+    final map = _artifactSnapshotsByConv.putIfAbsent(cascadeId, () => {});
+    var changed = false;
+    for (final raw in list) {
+      if (raw is! Map) continue;
+      final snap = ArtifactSnapshot.fromJson(
+        raw.map((k, v) => MapEntry(k.toString(), v)),
+      );
+      if (snap == null) continue;
+      final key = _normalizeArtifactUriKey(snap.artifactAbsoluteUri);
+      final prev = map[key];
+      if (prev == null ||
+          prev.url != snap.url ||
+          prev.title != snap.title ||
+          prev.summary != snap.summary ||
+          prev.artifactName != snap.artifactName ||
+          prev.userFacing != snap.userFacing ||
+          prev.requestFeedback != snap.requestFeedback) {
+        map[key] = snap;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  ArtifactSnapshot? artifactSnapshotFor(String? cascadeId, String uri) {
+    if (cascadeId == null || cascadeId.isEmpty || uri.isEmpty) return null;
+    final map = _artifactSnapshotsByConv[cascadeId];
+    if (map == null) return null;
+    return map[_normalizeArtifactUriKey(uri)];
+  }
+
+  String? artifactSnapshotUrlFor(String? cascadeId, String uri) {
+    final snap = artifactSnapshotFor(cascadeId, uri);
+    final url = snap?.url.trim() ?? '';
+    return url.isNotEmpty ? url : null;
+  }
+
+  void clearArtifactSnapshots() {
+    _artifactSnapshotsByConv.clear();
+  }
+
   final Map<String, Future<void>> _pendingStartCascades = {};
 
   /// Returns the in-flight `StartCascade` barrier for [cascadeId], if any

@@ -475,6 +475,83 @@ String? extractUrlArtifactTarget(String raw) {
   return null;
 }
 
+/// Snapshot of an artifact received via `StreamAgentStateUpdates`
+/// (`artifactSnapshotsUpdate`, mirroring `ArtifactSnapshot` / `OJ` in `ref_ui/main.js`).
+class ArtifactSnapshot {
+  const ArtifactSnapshot({
+    required this.artifactAbsoluteUri,
+    this.artifactName = '',
+    this.url = '',
+    this.title = '',
+    this.summary = '',
+    this.userFacing = true,
+    this.requestFeedback = false,
+  });
+
+  final String artifactAbsoluteUri;
+  final String artifactName;
+  final String url;
+  final String title;
+  final String summary;
+  final bool userFacing;
+  final bool requestFeedback;
+
+  bool get isUrlArtifact => isUrlArtifactUri(artifactAbsoluteUri) || url.isNotEmpty;
+
+  String get displayName {
+    if (title.isNotEmpty) return title;
+    final raw = artifactName.isNotEmpty
+        ? artifactName
+        : shortFileName(artifactAbsoluteUri);
+    return isUrlArtifactUri(artifactAbsoluteUri)
+        ? stripUrlArtifactExtension(raw)
+        : raw;
+  }
+
+  static ArtifactSnapshot? fromJson(Map<String, dynamic> json) {
+    final uri =
+        (json['artifactAbsoluteUri'] ?? json['artifact_absolute_uri'] ?? '')
+            .toString()
+            .trim();
+    if (uri.isEmpty) return null;
+    final name = (json['artifactName'] ?? json['artifact_name'] ?? '')
+        .toString()
+        .trim();
+    final meta = _asStringMap(
+      json['artifactMetadata'] ?? json['artifact_metadata'],
+    );
+    final urlPayload = _asStringMap(
+      json['urlArtifactPayload'] ?? json['url_artifact_payload'],
+    );
+    var parsedUrl = (urlPayload?['url'] ?? '').toString().trim();
+    if (parsedUrl.isEmpty && isUrlArtifactUri(uri)) {
+      final content = json['content']?.toString() ?? '';
+      if (content.isNotEmpty) {
+        parsedUrl = extractUrlArtifactTarget(content) ?? '';
+      }
+    }
+    final title = (urlPayload?['title'] ?? '').toString().trim();
+    final summary = (meta?['summary'] ?? meta?['Summary'] ?? '')
+        .toString()
+        .trim();
+    final explicitUserFacing =
+        meta?['userFacing'] ?? meta?['user_facing'] ?? meta?['UserFacing'];
+    final reqFeedback =
+        meta?['requestFeedback'] == true ||
+        meta?['request_feedback'] == true ||
+        meta?['RequestFeedback'] == true;
+    return ArtifactSnapshot(
+      artifactAbsoluteUri: uri,
+      artifactName: name,
+      url: parsedUrl,
+      title: title,
+      summary: summary,
+      userFacing: explicitUserFacing != false,
+      requestFeedback: reqFeedback,
+    );
+  }
+}
+
 class ChatStep {
   const ChatStep({
     required this.index,

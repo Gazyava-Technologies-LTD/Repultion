@@ -1885,6 +1885,7 @@ class ChatController {
     _state.clearTrajectoryIdCache();
     _state.clearInteractions();
     _state.clearStartCascadeBarriers();
+    _state.clearArtifactSnapshots();
     _lastWarmUpAt.clear();
     _state.conversationAccountRevision++;
     _state.activeSelectionRevision++;

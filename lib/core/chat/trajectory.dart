@@ -719,6 +719,13 @@ class TrajectoryController {
         splitId,
         extractTrajectoryId(mainUpd) ?? extractTrajectoryId(update),
       );
+      if (_state.applyArtifactSnapshotsUpdate(
+        splitId,
+        update['artifactSnapshotsUpdate'] ??
+            update['artifact_snapshots_update'],
+      )) {
+        slices.add(ChangeSlice.splitConversation);
+      }
       final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
       final fullyIdle = mainUpd?['fullyIdle'] ?? update['fullyIdle'];
       if (update.containsKey('activeHook') ||
@@ -905,6 +912,13 @@ class TrajectoryController {
         activeId,
         extractTrajectoryId(mainUpd) ?? extractTrajectoryId(update),
       );
+      if (_state.applyArtifactSnapshotsUpdate(
+        activeId,
+        update['artifactSnapshotsUpdate'] ??
+            update['artifact_snapshots_update'],
+      )) {
+        slices.add(ChangeSlice.mainConversation);
+      }
       final fullyIdle = mainUpd?['fullyIdle'] ?? update['fullyIdle'];
       final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
       final nextOpenElsewhere = ConversationState.parseOpenElsewhereUpdate(

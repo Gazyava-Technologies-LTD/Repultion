@@ -1446,6 +1446,9 @@ class AgyController extends ControllerNotifications
     readActiveConversationSummary: () => activeConversationSummary,
     warmUpCloudEnvironment: (cascadeId, {force = false}) =>
         chatController.warmUpCloudEnvironment(cascadeId, force: force),
+    readArtifactSnapshotUrl: (uri) =>
+        conversationState.artifactSnapshotUrlFor(activeCascadeId, uri) ??
+        conversationState.artifactSnapshotUrlFor(splitCascadeId, uri),
   );
 
   @override

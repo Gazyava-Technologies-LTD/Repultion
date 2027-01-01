@@ -1096,6 +1096,8 @@ class _ChatPageState extends State<_ChatPageContent> {
                             turnFooter: _buildTurnFooter(
                               context,
                               ctrl,
+                              steps: steps,
+                              step: entry.step!,
                               stepIndex: entry.step!.index,
                               turnChanges: turnChanges,
                               showRunningTasks:
@@ -1103,6 +1105,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                                   entryIndex == latestFinalResponseEntryIndex,
                               runningTaskCount: bgRunningCount,
                               activeGoalCount: activeGoalCount,
+                              onOpenArtifact: openFile,
                             ),
                             onOpenFile: openFile,
                             onOpenCustomization: _page.onOpenCustomization,
@@ -1371,45 +1374,150 @@ class _ChatPageState extends State<_ChatPageContent> {
     }
   }
 
+  List<ChatStep> _turnArtifactsForReply(
+    List<ChatStep> steps,
+    ChatStep replyStep,
+  ) {
+    final replyIdx = replyStep.index;
+    final replyTextLower = replyStep.text.toLowerCase();
+    final seen = <String>{};
+    final collected = <ChatStep>[];
+    for (var i = steps.length - 1; i >= 0; i--) {
+      final s = steps[i];
+      if (s.index >= replyIdx) continue;
+      if (s.kind == ChatStepKind.userInput) break;
+      if (!s.isArtifact || !(s.userFacing || s.isUrlArtifact)) continue;
+      final uri = s.fileUri?.trim() ?? '';
+      if (uri.isEmpty) continue;
+      final key = uri.toLowerCase();
+      if (!seen.add(key)) continue;
+      final cleanName = s.isUrlArtifact
+          ? stripUrlArtifactExtension(s.text)
+          : s.text;
+      // Match `ref_ui/main.js` `Xud`: skip artifacts already linked in the reply.
+      if (replyTextLower.contains(key) ||
+          (cleanName.isNotEmpty &&
+              replyTextLower.contains('](${cleanName.toLowerCase()})'))) {
+        continue;
+      }
+      collected.add(s);
+    }
+    return collected.reversed.toList();
+  }
+
   Widget? _buildTurnFooter(
     BuildContext context,
     AgyController ctrl, {
+    required List<ChatStep> steps,
+    required ChatStep step,
     required int stepIndex,
     required TurnChanges? turnChanges,
     required bool showRunningTasks,
     required int runningTaskCount,
     int activeGoalCount = 0,
+    required ValueChanged<String> onOpenArtifact,
   }) {
     final hasFiles = turnChanges != null && turnChanges.files > 0;
     final hasLiveStatus =
         showRunningTasks && (runningTaskCount > 0 || activeGoalCount > 0);
-    if (!hasFiles && !hasLiveStatus) return null;
-    final filesCard = hasFiles
-        ? _buildTurnFilesChangedCard(
-            stepIndex: stepIndex,
-            turnChanges: turnChanges,
-          )
-        : null;
-    final runningLink = hasLiveStatus
-        ? _buildInlineRunningTaskLink(
-            context,
-            ctrl,
-            runningTaskCount: runningTaskCount,
-            activeGoalCount: activeGoalCount,
-          )
-        : null;
-    if (filesCard != null && runningLink != null) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          filesCard,
-          const SizedBox(height: 6),
-          runningLink,
+    final turnArtifacts = _turnArtifactsForReply(steps, step);
+    final hasArtifacts = turnArtifacts.isNotEmpty;
+    if (!hasFiles && !hasLiveStatus && !hasArtifacts) return null;
+    final parts = <Widget>[
+      if (hasArtifacts)
+        _buildTurnArtifactCards(context, turnArtifacts, onOpenArtifact),
+      if (hasFiles)
+        _buildTurnFilesChangedCard(
+          stepIndex: stepIndex,
+          turnChanges: turnChanges,
+        ),
+      if (hasLiveStatus)
+        _buildInlineRunningTaskLink(
+          context,
+          ctrl,
+          runningTaskCount: runningTaskCount,
+          activeGoalCount: activeGoalCount,
+        ),
+    ];
+    if (parts.length == 1) return parts.single;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = 0; i < parts.length; i++) ...[
+          if (i > 0) const SizedBox(height: 6),
+          parts[i],
         ],
-      );
-    }
-    return filesCard ?? runningLink;
+      ],
+    );
+  }
+
+  Widget _buildTurnArtifactCards(
+    BuildContext context,
+    List<ChatStep> artifacts,
+    ValueChanged<String> onOpenArtifact,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Wrap(
+      key: const ValueKey('turn_artifact_cards'),
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (final art in artifacts)
+          Material(
+            color: scheme.surfaceContainerLow,
+            shape: RoundedRectangleBorder(
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+              side: BorderSide(
+                color: scheme.outlineVariant.withValues(alpha: 0.45),
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => onOpenArtifact(art.fileUri!),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      art.isUrlArtifact
+                          ? Symbols.link_rounded
+                          : Symbols.description_rounded,
+                      size: 15,
+                      color: scheme.primary,
+                    ),
+                    const SizedBox(width: 6),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 240),
+                      child: Text(
+                        art.isUrlArtifact
+                            ? stripUrlArtifactExtension(art.text)
+                            : art.text,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Symbols.open_in_new_rounded,
+                      size: 13,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
   }
 
   String _formatRunningTasksLabel(BuildContext context, int count) => context.tr(

@@ -91,6 +91,7 @@ class WorkspaceController {
     this._readActiveIsCloud,
     this._readActiveConversationSummary,
     this._warmUpCloudEnvironment,
+    this._readArtifactSnapshotUrl,
   });
 
   final bool Function(String) _callIsFileDirty;
@@ -119,6 +120,7 @@ class WorkspaceController {
   final ConversationSummary? Function()? _readActiveConversationSummary;
   final Future<void> Function(String cascadeId, {bool force})?
   _warmUpCloudEnvironment;
+  final String? Function(String uri)? _readArtifactSnapshotUrl;
 
   final Map<String, String> _urlArtifactCache = {};
 
@@ -140,6 +142,10 @@ class WorkspaceController {
     final direct = _validatedHttpUrl(knownUrl);
     if (direct != null) return direct;
     if (!isUrlArtifactUri(fileUri)) return null;
+    final fromSnapshot = _validatedHttpUrl(
+      _readArtifactSnapshotUrl?.call(fileUri),
+    );
+    if (fromSnapshot != null) return fromSnapshot;
     final parsed = parseFileLineFragment(fileUri);
     final path = fileUriToPath(parsed.cleanUri);
     if (path.isEmpty) return null;
