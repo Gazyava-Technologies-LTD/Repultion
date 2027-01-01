@@ -20,6 +20,7 @@ class _CloudBackend extends FakeNativeBackend {
   int listEnvironmentsCalls = 0;
   final List<(String method, Map<String, dynamic> body)> rpcCalls = [];
   final Map<String, List<Map<String, dynamic>>> stepsById = {};
+  final Map<String, String> stepsErrorById = {};
   final Map<String, String> readFileBase64ByUri = {};
   final Map<String, List<Map<String, dynamic>>> readDirEntriesByUri = {};
   int _cascadeSeq = 0;
@@ -77,9 +78,15 @@ class _CloudBackend extends FakeNativeBackend {
         respond(ok: true, data: const {});
         return;
       case 'GetCascadeTrajectorySteps':
+        final cid = body['cascadeId']?.toString() ?? '';
+        final err = stepsErrorById[cid];
+        if (err != null) {
+          respond(ok: false, error: err);
+          return;
+        }
         respond(
           ok: true,
-          data: {'steps': stepsById[body['cascadeId']] ?? const []},
+          data: {'steps': stepsById[cid] ?? const []},
         );
         return;
       case 'ReadFile':
@@ -825,6 +832,28 @@ void main() {
         (imageWidget.image as ResizeImage).imageProvider,
         isA<MemoryImage>(),
       );
+    },
+  );
+
+  testWidgets(
+    'freshly created Cloud conversation ignores transient trajectory not-found error on initial select',
+    (tester) async {
+      final backend = _CloudBackend()
+        ..stepsErrorById['cloud-conv-1'] =
+            'internal: failed to load trajectory cloud-conv-1: trajectory cloud-conv-1 not found in any store: file does not exist';
+      final ctrl = HermeticTestController(backend: backend);
+      addTearDown(ctrl.dispose);
+
+      await _pumpFuture(tester, ctrl.initialize());
+      ctrl.setExecutionMode('cloud');
+      final cloudId = await _pumpFuture(tester, ctrl.createNewConversation());
+      expect(cloudId, 'cloud-conv-1');
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // Fresh StartCascade must NOT show a red 'Failed to load conversation history' banner.
+      expect(ctrl.lastError, isNull);
+      expect(ctrl.activeCascadeId, 'cloud-conv-1');
+      expect(ctrl.loadingConversation, isFalse);
     },
   );
 }

@@ -111,6 +111,15 @@ class ChatController {
   final DateTime Function() _interactionNow;
   final Duration _interactionAnswerTimeout;
   String? _pendingDraftPromotionCascadeId;
+  final Set<String> _freshlyCreatedCascadeIds = {};
+
+  static bool _isMissingTrajectoryError(Object error) {
+    final msg = error.toString().toLowerCase();
+    return msg.contains('not found in any store') ||
+        msg.contains('file does not exist') ||
+        msg.contains('trajectory not found') ||
+        msg.contains('not_found');
+  }
 
   void setDraftProject(ProjectItem? proj) {
     if (proj != null) {
@@ -497,6 +506,8 @@ class ChatController {
     final promotingDraft =
         prevId == null && _pendingDraftPromotionCascadeId == cascadeId;
     _pendingDraftPromotionCascadeId = null;
+    final isFreshConversation =
+        _freshlyCreatedCascadeIds.remove(cascadeId) || promotingDraft;
     if (switching && prevId != null && _state.activeStepsByIndex.isNotEmpty) {
       _snapshotActiveConversation(prevId);
     }
@@ -621,14 +632,24 @@ class ChatController {
       }
       _state.failedHistoryLoads.remove(cascadeId);
     } catch (e) {
-      _reportCaught('SELECT_CONVERSATION', e);
-      if (isCurrent()) {
-        _state.failedHistoryLoads.add(cascadeId);
-        _state.loadingConversation = false;
-        _session.lastError = 'Failed to load conversation history: $e';
-        _notify({ChangeSlice.mainConversation}, shellVisible: true);
+      final isFreshOrPending =
+          isFreshConversation ||
+          _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
+      if (isFreshOrPending && _isMissingTrajectoryError(e)) {
+        // Freshly started Cloud/local conversations may not have materialized
+        // a persisted trajectory file yet while the first turn is streaming.
+        _reportCaught('SELECT_CONVERSATION', e, null, 'DEBUG');
+        _state.failedHistoryLoads.remove(cascadeId);
+      } else {
+        _reportCaught('SELECT_CONVERSATION', e);
+        if (isCurrent()) {
+          _state.failedHistoryLoads.add(cascadeId);
+          _state.loadingConversation = false;
+          _session.lastError = 'Failed to load conversation history: $e';
+          _notify({ChangeSlice.mainConversation}, shellVisible: true);
+        }
+        return;
       }
-      return;
     } finally {
       if (isCurrent()) _state.loadingConversation = false;
     }
@@ -865,6 +886,7 @@ class ChatController {
           _drafts.moveDraft(sourceDraft.key, _drafts.draftKey(id));
         }
         if (_state.activeSelectionRevision == selection) {
+          _freshlyCreatedCascadeIds.add(id);
           _pendingDraftPromotionCascadeId = sourceDraft != null ? id : null;
           try {
             unawaited(_callSelectConversation(id));
