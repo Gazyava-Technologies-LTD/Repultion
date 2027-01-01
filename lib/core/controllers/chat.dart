@@ -2121,6 +2121,41 @@ class ChatController {
     }
   }
 
+  /// Imports a Firebase Studio / signed project archive via
+  /// `ImportProjectFromUrl`.
+  Future<ImportedProjectResult?> importProjectFromUrl({
+    required String blobId,
+    required String signature,
+    String gcpGroupName = '',
+  }) async {
+    final trimmedBlob = blobId.trim();
+    final trimmedSig = signature.trim();
+    if (trimmedBlob.isEmpty ||
+        trimmedSig.isEmpty ||
+        !_session.serverStatus.isRunning) {
+      return null;
+    }
+    try {
+      final resp = await _rpc('ImportProjectFromUrl', {
+        'blobId': trimmedBlob,
+        'signature': trimmedSig,
+        if (gcpGroupName.trim().isNotEmpty)
+          'gcpGroupName': gcpGroupName.trim(),
+      });
+      final imported = ImportedProjectResult.fromJson(resp);
+      if (!_session.disposed) {
+        unawaited(_history.refreshConversations());
+      }
+      return imported;
+    } catch (e) {
+      if (!_session.disposed) {
+        _session.lastError = 'ImportProjectFromUrl failed: $e';
+        _notify({});
+      }
+      return null;
+    }
+  }
+
   void resetConversationState() {
     _state.projects = const [];
     _state.conversationRefreshRequest++;

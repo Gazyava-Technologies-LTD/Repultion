@@ -249,6 +249,15 @@ mixin WorkspaceApi {
 
   Future<({bool ok, String output})> gitStashPop() => gitService.gitStashPop();
 
+  Future<CommitDetails?> getCommitDetails(
+    String commitId, {
+    String? workspaceUri,
+  }) => gitService.getCommitDetails(commitId, workspaceUri: workspaceUri);
+
+  Future<List<GitHubPullRequestStatus>> getGitHubPullRequests(
+    List<GitHubPullRequestRef> refs,
+  ) => gitService.getGitHubPullRequests(refs);
+
   Future<bool> revertFileDiff(FileDiffItem diff, {String? patched}) =>
       reviewService.revertFileDiff(diff, patched: patched);
 

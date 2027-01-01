@@ -620,6 +620,7 @@ class InspectorGitTab extends StatelessWidget {
       _gitRows(context, [
         for (final cm in state.gitCommits)
           _gitRow(
+            onTap: () => unawaited(_showCommitDetailsDialog(context, cm)),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -659,6 +660,109 @@ class InspectorGitTab extends StatelessWidget {
           ),
       ]),
     ];
+  }
+
+  Future<void> _showCommitDetailsDialog(
+    BuildContext context,
+    ({String hash, String subject, String author, String when}) cm,
+  ) async {
+    final future = ctrl.getCommitDetails(cm.hash);
+    await showManagedDialog<void>(
+      context: context,
+      builder: (dCtx) {
+        final scheme = Theme.of(dCtx).colorScheme;
+        final textTheme = Theme.of(dCtx).textTheme;
+        return AlertDialog(
+          title: Text(
+            '${cm.hash} · ${cm.subject}',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+          content: SizedBox(
+            width: 480,
+            child: FutureBuilder<CommitDetails?>(
+              future: future,
+              builder: (dCtx, snap) {
+                if (snap.connectionState == ConnectionState.waiting) {
+                  return const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 20),
+                    child: Center(child: CircularProgressIndicator()),
+                  );
+                }
+                final details = snap.data;
+                if (details == null || details.changedFiles.isEmpty) {
+                  return Text(
+                    dCtx.tr('No changed files reported for this commit.'),
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  );
+                }
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      dCtx.tr('{0} files (+{1} / -{2})', [
+                        details.changedFiles.length,
+                        details.additions,
+                        details.deletions,
+                      ]),
+                      style: textTheme.labelMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 280),
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: details.changedFiles.length,
+                        separatorBuilder: (_, _) => const Divider(height: 1),
+                        itemBuilder: (_, i) {
+                          final f = details.changedFiles[i];
+                          return ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            onTap: f.uri.isEmpty
+                                ? null
+                                : () {
+                                    popRouteOnce(dCtx);
+                                    unawaited(ctrl.openFile(f.uri));
+                                  },
+                            title: Text(
+                              f.displayName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.bodySmall?.copyWith(
+                                fontFamily: kCodeFontFamily,
+                              ),
+                            ),
+                            trailing: Text(
+                              '+${f.additions} -${f.deletions}',
+                              style: textTheme.labelSmall?.copyWith(
+                                fontFamily: kCodeFontFamily,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => popRouteOnce(dCtx),
+              child: Text(dCtx.tr('Close')),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   List<Widget> _worktreeSection(

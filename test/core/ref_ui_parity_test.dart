@@ -468,4 +468,73 @@ void main() {
     expect(prompt!.previewText, contains('Summarize docs'));
     expect(prompt.previewText, contains('Please summarize the guide.'));
   });
+
+  test('GetCommitDetails, GetGitHubPullRequests, and ImportProjectFromUrl work end-to-end', () async {
+    final backend = _ParityBackend()
+      ..rpcDataByMethod['GetCommitDetails'] = {
+        'changedFiles': [
+          {
+            'uri': 'file:///workspace/lib/main.dart',
+            'operation': 'MODIFY',
+            'stats': {'additions': 12, 'deletions': 3},
+          },
+        ],
+        'parentCommitIds': ['abc000'],
+        'stats': {'additions': 12, 'deletions': 3},
+      }
+      ..rpcDataByMethod['GetGitHubPullRequests'] = {
+        'statuses': [
+          {
+            'ref': {
+              'host': 'github.com',
+              'owner': 'Gazyava-Technologies-LTD',
+              'repo': 'Repultion',
+              'number': 42,
+            },
+            'url': 'https://github.com/Gazyava-Technologies-LTD/Repultion/pull/42',
+            'title': 'Parity PR',
+            'state': 'OPEN',
+            'reviewState': 'APPROVED',
+          },
+        ],
+      }
+      ..rpcDataByMethod['ImportProjectFromUrl'] = {
+        'projectName': 'imported-app',
+        'projectRootUri': 'file:///imported-app',
+        'shouldDownloadFirebaseSkill': true,
+        'latestConversationId': 'conv-imported',
+      };
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    backend.rpcCalls.clear();
+
+    final details = await ctrl.getCommitDetails(
+      'def123',
+      workspaceUri: 'file:///workspace',
+    );
+    expect(details, isNotNull);
+    expect(details!.changedFiles, hasLength(1));
+    expect(details.additions, 12);
+    expect(details.deletions, 3);
+
+    final prRef = GitHubPullRequestRef.fromUrl(
+      'https://github.com/Gazyava-Technologies-LTD/Repultion/pull/42',
+    );
+    expect(prRef, isNotNull);
+    final statuses = await ctrl.getGitHubPullRequests([prRef!]);
+    expect(statuses, hasLength(1));
+    expect(statuses.first.title, 'Parity PR');
+    expect(statuses.first.reviewState, 'APPROVED');
+
+    final imported = await ctrl.importProjectFromUrl(
+      blobId: 'blob-1',
+      signature: 'sig-1',
+      gcpGroupName: 'grp-1',
+    );
+    expect(imported, isNotNull);
+    expect(imported!.projectName, 'imported-app');
+    expect(imported.latestConversationId, 'conv-imported');
+  });
 }

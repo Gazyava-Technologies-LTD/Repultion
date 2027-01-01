@@ -2264,4 +2264,6 @@ const russian = <String, String>{
   'No resources reported by this MCP server.': 'Этот MCP-сервер не вернул ресурсов.',
   'MCP prompt: {0}': 'Промпт MCP: {0}',
   'Empty prompt response.': 'Пустой ответ промпта.',
+  'No changed files reported for this commit.': 'Для этого коммита не найдено изменённых файлов.',
+  '{0} files (+{1} / -{2})': 'Файлов: {0} (+{1} / -{2})',
 };

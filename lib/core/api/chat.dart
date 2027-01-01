@@ -622,6 +622,16 @@ mixin ChatApi {
     parentWorkspaceUri: parentWorkspaceUri,
   );
 
+  Future<ImportedProjectResult?> importProjectFromUrl({
+    required String blobId,
+    required String signature,
+    String gcpGroupName = '',
+  }) => chatController.importProjectFromUrl(
+    blobId: blobId,
+    signature: signature,
+    gcpGroupName: gcpGroupName,
+  );
+
   void selectSplitModel(ModelOption model) => splitChat.selectSplitModel(model);
 
   Future<void> openSplitConversation(

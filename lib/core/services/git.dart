@@ -1213,4 +1213,46 @@ class GitService {
     }
     return _runWorkingTreeGit(['stash', 'pop']);
   }
+
+  /// Fetches commit changed files and line stats via `GetCommitDetails`.
+  Future<CommitDetails?> getCommitDetails(
+    String commitId, {
+    String? workspaceUri,
+  }) async {
+    final trimmed = commitId.trim();
+    if (trimmed.isEmpty || !_session.serverStatus.isRunning) return null;
+    final ws = workspaceUri ?? _effectiveVcsWorkspaceUri;
+    if (ws == null || ws.isEmpty) return null;
+    try {
+      final resp = await _rpc('GetCommitDetails', {
+        'workspaceUri': ws,
+        'commitId': trimmed,
+      });
+      return CommitDetails.fromJson(trimmed, resp);
+    } catch (e) {
+      _reportCaught('COMMIT_DETAILS', e, null, 'DEBUG');
+      return null;
+    }
+  }
+
+  /// Fetches GitHub PR statuses via `GetGitHubPullRequests`.
+  Future<List<GitHubPullRequestStatus>> getGitHubPullRequests(
+    List<GitHubPullRequestRef> refs,
+  ) async {
+    if (refs.isEmpty || !_session.serverStatus.isRunning) return const [];
+    try {
+      final resp = await _rpc('GetGitHubPullRequests', {
+        'pullRequests': [for (final r in refs) r.toJson()],
+      });
+      final raw = resp['statuses'] as List<dynamic>? ?? const [];
+      return List<GitHubPullRequestStatus>.unmodifiable(
+        raw
+            .whereType<Map<String, dynamic>>()
+            .map(GitHubPullRequestStatus.fromJson),
+      );
+    } catch (e) {
+      _reportCaught('GITHUB_PRS', e, null, 'DEBUG');
+      return const [];
+    }
+  }
 }

@@ -1955,4 +1955,6 @@ const latvian = <String, String>{
   'No resources reported by this MCP server.': 'Šis MCP serveris neziņoja par resursiem.',
   'MCP prompt: {0}': 'MCP uzvedne: {0}',
   'Empty prompt response.': 'Tukša uzvednes atbilde.',
+  'No changed files reported for this commit.': 'Šim komitam netika ziņots par mainītiem failiem.',
+  '{0} files (+{1} / -{2})': '{0} faili (+{1} / -{2})',
 };

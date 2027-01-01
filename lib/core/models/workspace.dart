@@ -93,6 +93,196 @@ class TurnDiffResult {
   }
 }
 
+class CommitChangedFile {
+  const CommitChangedFile({
+    required this.uri,
+    this.operation = '',
+    this.originalUri = '',
+    this.additions = 0,
+    this.deletions = 0,
+  });
+
+  final String uri;
+  final String operation;
+  final String originalUri;
+  final int additions;
+  final int deletions;
+
+  String get displayName => shortFileName(uri);
+
+  factory CommitChangedFile.fromJson(Map<String, dynamic> json) {
+    final stats = json['stats'] as Map<String, dynamic>?;
+    return CommitChangedFile(
+      uri: (json['uri'] ?? '').toString(),
+      operation: (json['operation'] ?? '').toString(),
+      originalUri:
+          (json['originalUri'] ?? json['original_uri'] ?? '').toString(),
+      additions: (stats?['additions'] as num?)?.toInt() ?? 0,
+      deletions: (stats?['deletions'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class CommitDetails {
+  const CommitDetails({
+    required this.commitId,
+    this.changedFiles = const [],
+    this.parentCommitIds = const [],
+    this.additions = 0,
+    this.deletions = 0,
+  });
+
+  final String commitId;
+  final List<CommitChangedFile> changedFiles;
+  final List<String> parentCommitIds;
+  final int additions;
+  final int deletions;
+
+  factory CommitDetails.fromJson(String commitId, Map<String, dynamic> json) {
+    final rawFiles =
+        (json['changedFiles'] ?? json['changed_files']) as List<dynamic>? ??
+        const [];
+    final rawParents =
+        (json['parentCommitIds'] ?? json['parent_commit_ids'])
+            as List<dynamic>? ??
+        const [];
+    final stats = json['stats'] as Map<String, dynamic>?;
+    return CommitDetails(
+      commitId: commitId,
+      changedFiles: List<CommitChangedFile>.unmodifiable(
+        rawFiles
+            .whereType<Map<String, dynamic>>()
+            .map(CommitChangedFile.fromJson),
+      ),
+      parentCommitIds: List<String>.unmodifiable(
+        rawParents.map((e) => e.toString()).where((s) => s.isNotEmpty),
+      ),
+      additions: (stats?['additions'] as num?)?.toInt() ?? 0,
+      deletions: (stats?['deletions'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class GitHubPullRequestRef {
+  const GitHubPullRequestRef({
+    this.host = 'github.com',
+    required this.owner,
+    required this.repo,
+    required this.number,
+  });
+
+  final String host;
+  final String owner;
+  final String repo;
+  final int number;
+
+  Map<String, dynamic> toJson() => {
+    'host': host,
+    'owner': owner,
+    'repo': repo,
+    'number': number,
+  };
+
+  static final RegExp _prUrlRe = RegExp(
+    r'^https?://([^/]+)/([^/]+)/([^/]+)/pull/(\d+)',
+    caseSensitive: false,
+  );
+
+  static GitHubPullRequestRef? fromUrl(String url) {
+    final match = _prUrlRe.firstMatch(url.trim());
+    if (match == null) return null;
+    final numVal = int.tryParse(match.group(4) ?? '');
+    if (numVal == null || numVal <= 0) return null;
+    return GitHubPullRequestRef(
+      host: match.group(1)!,
+      owner: match.group(2)!,
+      repo: match.group(3)!,
+      number: numVal,
+    );
+  }
+}
+
+class GitHubPullRequestStatus {
+  const GitHubPullRequestStatus({
+    this.host = 'github.com',
+    this.owner = '',
+    this.repo = '',
+    this.number = 0,
+    this.url = '',
+    this.title = '',
+    this.state = '',
+    this.reviewState = '',
+    this.draft = false,
+    this.merged = false,
+    this.errorMessage = '',
+  });
+
+  final String host;
+  final String owner;
+  final String repo;
+  final int number;
+  final String url;
+  final String title;
+  final String state;
+  final String reviewState;
+  final bool draft;
+  final bool merged;
+  final String errorMessage;
+
+  factory GitHubPullRequestStatus.fromJson(Map<String, dynamic> json) {
+    final ref = json['ref'] as Map<String, dynamic>?;
+    final err = json['error'] as Map<String, dynamic>?;
+    return GitHubPullRequestStatus(
+      host: (ref?['host'] ?? json['host'] ?? 'github.com').toString(),
+      owner: (ref?['owner'] ?? json['owner'] ?? '').toString(),
+      repo: (ref?['repo'] ?? json['repo'] ?? '').toString(),
+      number:
+          ((ref?['number'] ?? json['number'] ?? json['prNumber']) as num?)
+              ?.toInt() ??
+          0,
+      url: (json['url'] ?? '').toString(),
+      title: (json['title'] ?? '').toString(),
+      state: (json['state'] ?? '').toString(),
+      reviewState:
+          (json['reviewState'] ?? json['review_state'] ?? '').toString(),
+      draft: json['draft'] == true || json['isDraft'] == true,
+      merged: json['merged'] == true || json['isMerged'] == true,
+      errorMessage: (err?['message'] ?? '').toString(),
+    );
+  }
+}
+
+class ImportedProjectResult {
+  const ImportedProjectResult({
+    this.projectName = '',
+    this.projectRootUri = '',
+    this.shouldDownloadFirebaseSkill = false,
+    this.latestConversationId = '',
+  });
+
+  final String projectName;
+  final String projectRootUri;
+  final bool shouldDownloadFirebaseSkill;
+  final String latestConversationId;
+
+  factory ImportedProjectResult.fromJson(Map<String, dynamic> json) =>
+      ImportedProjectResult(
+        projectName:
+            (json['projectName'] ?? json['project_name'] ?? '').toString(),
+        projectRootUri:
+            (json['projectRootUri'] ?? json['project_root_uri'] ?? '')
+                .toString(),
+        shouldDownloadFirebaseSkill:
+            json['shouldDownloadFirebaseSkill'] == true ||
+            json['should_download_firebase_skill'] == true,
+        latestConversationId:
+            (json['latestConversationId'] ??
+                    json['latest_conversation_id'] ??
+                    '')
+                .toString(),
+      );
+}
+
 class WorkspaceEntry {
   const WorkspaceEntry({
     required this.uri,
