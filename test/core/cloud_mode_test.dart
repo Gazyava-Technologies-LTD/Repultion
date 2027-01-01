@@ -26,6 +26,7 @@ class _CloudBackend extends FakeNativeBackend {
   final Map<String, String> readFileBase64ByUri = {};
   final Map<String, String> vcsContentBase64ByKey = {};
   final Map<String, List<Map<String, dynamic>>> readDirEntriesByUri = {};
+  List<Map<String, dynamic>> searchFilesResults = const [];
   int _cascadeSeq = 0;
 
   @override
@@ -117,6 +118,12 @@ class _CloudBackend extends FakeNativeBackend {
         respond(
           ok: true,
           data: {'entries': readDirEntriesByUri[uri] ?? const []},
+        );
+        return;
+      case 'SearchFiles':
+        respond(
+          ok: true,
+          data: {'results': searchFilesResults},
         );
         return;
       case 'GetVersionControlFileContent':
@@ -1001,6 +1008,45 @@ void main() {
       // Local-only git actions must not touch the foreign local workspace.
       expect(await _pumpFuture(tester, ctrl.gitListBranches()), isEmpty);
       expect((await _pumpFuture(tester, ctrl.gitFetch())).ok, isFalse);
+    },
+  );
+
+  testWidgets(
+    'Cloud SearchFiles sends conversationId + Cloud workspaceUri and parses absoluteUri results',
+    (tester) async {
+      final backend = _CloudBackend()
+        ..searchFilesResults = [
+          {
+            'absoluteUri': 'file:///home/antigravity/yandex-port/omnibox.patch',
+            'workspaceUrisToRelativePaths': {
+              'file:///home/antigravity': 'yandex-port/omnibox.patch',
+            },
+          },
+        ];
+      final ctrl = HermeticTestController(backend: backend);
+      addTearDown(ctrl.dispose);
+
+      await _pumpFuture(tester, ctrl.initialize());
+      ctrl.updateClientSettings(
+        ctrl.settings.copyWith(
+          activeWorkspaceUri: 'file:///D:/Progs/Github/raltch',
+        ),
+      );
+      ctrl.setExecutionMode('cloud');
+      final cloudId = await _pumpFuture(tester, ctrl.createNewConversation());
+      expect(cloudId, isNotNull);
+      await _pumpFuture(tester, ctrl.selectConversation(cloudId!));
+
+      backend.rpcCalls.clear();
+      await _pumpFuture(tester, ctrl.searchFilesInWorkspace('omnibox'));
+
+      final call = backend.rpcCalls.firstWhere((c) => c.$1 == 'SearchFiles');
+      expect(call.$2['workspaceUri'], 'file:///home/antigravity');
+      expect(call.$2['conversationId'], cloudId);
+      expect(call.$2['query'], 'omnibox');
+      expect(ctrl.searchResults, [
+        'file:///home/antigravity/yandex-port/omnibox.patch',
+      ]);
     },
   );
 }

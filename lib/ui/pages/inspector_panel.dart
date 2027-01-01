@@ -916,8 +916,8 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   ) => (
     ctrl,
     ctrl.workspaceGeneration,
-    ctrl.settings.activeWorkspaceUri,
-    ctrl.currentDirUri,
+    ctrl.activeVcsWorkspaceUri,
+    ctrl.activeIsCloud ? ctrl.activeCascadeId : ctrl.currentDirUri,
   );
 
   @override
@@ -949,7 +949,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       setState(() {
         filenameSearchWorkspaceUri = q.isEmpty
             ? null
-            : ctrl.settings.activeWorkspaceUri;
+            : ctrl.activeVcsWorkspaceUri;
         _filenameSearching = filenameSearchWorkspaceUri != null;
       });
       await ctrl.searchFilesInWorkspace(q);
@@ -957,6 +957,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       setState(() => _filenameSearching = false);
       return;
     }
+    if (ctrl.activeIsCloud) return;
     final wsUri = ctrl.settings.activeWorkspaceUri ?? ctrl.currentDirUri;
     if (wsUri == null || q.isEmpty) return;
     setState(() => grepSearching = true);
@@ -1246,22 +1247,34 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       return const Center(child: CircularProgressIndicator());
     }
     final workspacePath = fileUriToPath(workspaceUri);
-    final results = ctrl.searchResults
-        .map(fileUriToPath)
-        .where((path) => path.isNotEmpty)
+    final rawResults = ctrl.searchResults
+        .where((raw) => fileUriToPath(raw).isNotEmpty)
         .toList();
-    if (workspacePath.isEmpty || results.isEmpty) {
+    if (workspacePath.isEmpty || rawResults.isEmpty) {
       return Center(child: Text(context.tr('No matching files')));
     }
+    final isPosixRemote = ctrl.activeIsCloud || workspacePath.startsWith('/');
     return ListView.builder(
       padding: const EdgeInsets.all(6),
-      itemCount: results.length,
+      itemCount: rawResults.length,
       itemBuilder: (context, index) {
-        final resultPath = results[index];
-        final path = p.isAbsolute(resultPath)
-            ? resultPath
-            : p.join(workspacePath, resultPath);
-        final uri = pathToFileUri(path);
+        final raw = rawResults[index];
+        final resultPath = fileUriToPath(raw);
+        final path = isPosixRemote
+            ? (p.posix.isAbsolute(resultPath)
+                  ? resultPath
+                  : p.posix.join(workspacePath, resultPath))
+            : (p.isAbsolute(resultPath)
+                  ? resultPath
+                  : p.join(workspacePath, resultPath));
+        final uri = raw.startsWith('file://')
+            ? raw
+            : (isPosixRemote
+                  ? Uri(scheme: 'file', path: path).toString()
+                  : pathToFileUri(path));
+        final relPath = isPosixRemote
+            ? p.posix.relative(path, from: workspacePath)
+            : p.relative(path, from: workspacePath);
         final theme = Theme.of(context);
         return InkWell(
           borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
@@ -1277,13 +1290,13 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        p.basename(path),
+                        isPosixRemote ? p.posix.basename(path) : p.basename(path),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall,
                       ),
                       Text(
-                        p.relative(path, from: workspacePath),
+                        relPath,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.labelSmall?.copyWith(
@@ -1305,7 +1318,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
 
   @override
   String relativeDirFor(String uri, AgyController ctrl) {
-    final wsUri = ctrl.settings.activeWorkspaceUri;
+    final wsUri = ctrl.activeVcsWorkspaceUri;
     final key = (uri, wsUri);
     final cached = _relativeDirCache[key];
     if (cached != null) return cached;

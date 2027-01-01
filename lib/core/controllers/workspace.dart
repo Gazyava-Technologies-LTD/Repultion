@@ -1170,7 +1170,8 @@ class WorkspaceController {
   /// Read-only workspace file search that does not mutate [searchResults] or
   /// notify [ChangeSlice.workspace].
   Future<List<String>> queryWorkspaceFiles(String query) async {
-    final ws = _session.settings.activeWorkspaceUri;
+    final ws = activeVcsWorkspaceUri;
+    final cloudId = activeCloudConversationId;
     final trimmedQuery = query.trim();
     if (ws == null ||
         trimmedQuery.isEmpty ||
@@ -1181,15 +1182,21 @@ class WorkspaceController {
       final resp = await _rpc('SearchFiles', {
         'workspaceUri': ws,
         'query': trimmedQuery,
+        'conversationId': ?cloudId,
       });
       final raw =
-          (resp['files'] ?? resp['uris'] ?? resp['results'])
+          (resp['results'] ?? resp['matches'] ?? resp['files'] ?? resp['uris'])
               as List<dynamic>? ??
           const [];
       return raw
           .map(
             (e) => e is Map
-                ? (e['uri'] ?? e['path'] ?? '').toString()
+                ? (e['absoluteUri'] ??
+                          e['uri'] ??
+                          e['path'] ??
+                          e['relativePath'] ??
+                          '')
+                      .toString()
                 : e.toString(),
           )
           .where((s) => s.isNotEmpty)
@@ -1203,7 +1210,8 @@ class WorkspaceController {
   Future<void> searchFilesInWorkspace(String query) async {
     final context = _session.serverContext;
     final requestId = ++_fileSearchRequestId;
-    final ws = _session.settings.activeWorkspaceUri;
+    final ws = activeVcsWorkspaceUri;
+    final cloudId = activeCloudConversationId;
     final trimmedQuery = query.trim();
     if (ws == null ||
         trimmedQuery.isEmpty ||
@@ -1216,7 +1224,8 @@ class WorkspaceController {
     if (_session.disposed ||
         context != _session.serverContext ||
         requestId != _fileSearchRequestId ||
-        ws != _session.settings.activeWorkspaceUri) {
+        ws != activeVcsWorkspaceUri ||
+        cloudId != activeCloudConversationId) {
       return;
     }
     _searchResults = results;

@@ -1137,9 +1137,8 @@ class InspectorFilesTab extends StatelessWidget {
     return Expanded(
       flex: ctrl.openedFileUri == null ? 1 : 4,
       child:
-          !ctrl.activeIsCloud &&
-              searchWorkspaceUri != null &&
-              searchWorkspaceUri == ctrl.settings.activeWorkspaceUri
+          searchWorkspaceUri != null &&
+              searchWorkspaceUri == ctrl.activeVcsWorkspaceUri
           ? state.buildFilenameSearchResults(ctrl, searchWorkspaceUri)
           : tree == null
           ? Center(
