@@ -1753,6 +1753,20 @@ class InspectorFilesTab extends StatelessWidget {
             child: Text(state.editMode ? context.tr('View') : context.tr('Edit')),
           ),
         ],
+        if ((ctrl.openedFileRemote ||
+                ctrl.activeIsCloud ||
+                ctrl.activeRemote != null) &&
+            ctrl.openedFileUri != null)
+          IconButton(
+            tooltip: context.tr('Download'),
+            visualDensity: VisualDensity.compact,
+            iconSize: 17,
+            onPressed: () => state.previews.downloadRemoteFile(
+              context,
+              ctrl.openedFileUri!,
+            ),
+            icon: const Icon(Symbols.download_rounded),
+          ),
         Tooltip(
           message: context.tr('Quote selection or file in chat'),
           child: IconButton(
@@ -2001,12 +2015,14 @@ class InspectorFilesTab extends StatelessWidget {
         ctrl.openedFileSizeBytes,
         bytes: ctrl.openedFileBase,
         isRemote: isRemoteFile,
+        fileUri: ctrl.openedFileUri,
       ),
       FilePreviewKind.binary => state.previews.buildBinaryFileCard(
         context,
         fileUriToPath(ctrl.openedFileUri!),
         ctrl.openedFileSizeBytes,
         isRemote: isRemoteFile,
+        fileUri: ctrl.openedFileUri,
       ),
       FilePreviewKind.markdown || FilePreviewKind.notebook
           when state.previewMode =>

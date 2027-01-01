@@ -1923,4 +1923,8 @@ const latvian = <String, String>{
       'Sarunas atzarošana netiek atbalstīta mākoņa sarunās.',
   'Cloud environment is starting up. Please try again in a moment.':
       'Mākoņa vide tiek startēta. Mēģiniet vēlreiz pēc brīža.',
+  'Download': 'Lejupielādēt',
+  'Save file as': 'Saglabāt failu kā',
+  'Saved {0}': 'Saglabāts: {0}',
+  'Download failed: {0}': 'Lejupielāde neizdevās: {0}',
 };

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data' show BytesBuilder;
+import 'dart:typed_data' show BytesBuilder, Uint8List;
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -186,6 +186,61 @@ class WorkspaceController {
     }
   }
 
+  /// Reads a Cloud/SSH file via chunked `ReadFile` (up to 200 MB).
+  Future<({bool ok, Uint8List? bytes, String? error})> readRemoteFileBytes(
+    String fileUri,
+  ) async {
+    if (_session.disposed || !_session.serverStatus.isRunning) {
+      return (ok: false, bytes: null, error: 'Language server is not running.');
+    }
+    final parsed = parseFileLineFragment(fileUri);
+    final path = fileUriToPath(parsed.cleanUri);
+    if (path.isEmpty) {
+      return (ok: false, bytes: null, error: 'Invalid file URI.');
+    }
+    final normalizedUri = parsed.cleanUri.startsWith('file://')
+        ? parsed.cleanUri
+        : pathToFileUri(path);
+    try {
+      final bytes = await _readServerFile(
+        normalizedUri,
+        maxBytes: maxRemoteDownloadBytes,
+      );
+      if (bytes == null) {
+        return (ok: false, bytes: null, error: 'File content is unavailable.');
+      }
+      return (
+        ok: true,
+        bytes: bytes is Uint8List ? bytes : Uint8List.fromList(bytes),
+        error: null,
+      );
+    } catch (e) {
+      _reportCaught('REMOTE_DOWNLOAD', e, null, 'DEBUG');
+      return (ok: false, bytes: null, error: e.toString());
+    }
+  }
+
+  /// Downloads a Cloud/SSH file via chunked `ReadFile` (up to 200 MB) and
+  /// writes it asynchronously to [destinationPath].
+  Future<({bool ok, int bytes, String? error})> downloadRemoteFile(
+    String fileUri,
+    String destinationPath,
+  ) async {
+    final res = await readRemoteFileBytes(fileUri);
+    if (!res.ok || res.bytes == null) {
+      return (ok: false, bytes: 0, error: res.error);
+    }
+    try {
+      final target = File(destinationPath);
+      await target.parent.create(recursive: true);
+      await target.writeAsBytes(res.bytes!, flush: true);
+      return (ok: true, bytes: res.bytes!.length, error: null);
+    } catch (e) {
+      _reportCaught('REMOTE_DOWNLOAD', e, null, 'DEBUG');
+      return (ok: false, bytes: 0, error: e.toString());
+    }
+  }
+
   static bool _isVmNotRunningError(Object error) {
     final msg = error.toString().toLowerCase();
     return msg.contains('vmnotrunning') ||
@@ -261,6 +316,7 @@ class WorkspaceController {
 
   static const maxTextPreviewBytes = 2 * 1024 * 1024;
   static const maxImagePreviewBytes = 16 * 1024 * 1024;
+  static const maxRemoteDownloadBytes = 200 * 1024 * 1024;
   final savingFiles = <String>{};
   final savingTargets = <String>{};
   final activeWorkingTreeOps = <int, ({String workspaceKey, String? repoKey})>{};

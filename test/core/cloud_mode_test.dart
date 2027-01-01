@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/chat/attachments.dart';
@@ -1579,6 +1580,70 @@ void main() {
       );
       // Resolved straight from artifactSnapshotsUpdate cache without calling ReadFile.
       expect(backend.rpcCalls.where((c) => c.$1 == 'ReadFile'), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'downloadRemoteFile saves chunked Cloud binary to disk and binary card shows Download button',
+    (tester) async {
+      const binUri = 'file:///home/antigravity/archive.zip';
+      final backend = _CloudBackend()
+        ..readFileChunksByUri[binUri] = ['PK\x03\x04part1-', 'part2-end']
+        ..readDirEntriesByUri['file:///home/antigravity'] = [
+          {'uri': binUri, 'fileType': 'FILE_TYPE_FILE'},
+        ];
+      final ctrl = HermeticTestController(backend: backend);
+      addTearDown(ctrl.dispose);
+
+      await _pumpFuture(tester, ctrl.initialize());
+      ctrl.setExecutionMode('cloud');
+      final cloudId = await _pumpFuture(tester, ctrl.createNewConversation());
+      expect(cloudId, isNotNull);
+      await _pumpFuture(tester, ctrl.selectConversation(cloudId!));
+
+      final bytesRes = await _pumpFuture(
+        tester,
+        ctrl.readRemoteFileBytes(binUri),
+      );
+      expect(bytesRes.ok, isTrue);
+      expect(utf8.decode(bytesRes.bytes!), 'PK\x03\x04part1-part2-end');
+
+      final tmpDir = Directory.systemTemp.createTempSync('repultion_dl_');
+      addTearDown(() {
+        if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+      });
+      final outPath = '${tmpDir.path}/archive.zip';
+      final res = await tester.runAsync(
+        () => ctrl.downloadRemoteFile(binUri, outPath),
+      );
+      expect(res, isNotNull);
+      expect(res!.ok, isTrue);
+      expect(File(outPath).readAsStringSync(), 'PK\x03\x04part1-part2-end');
+
+      await _pumpFuture(tester, ctrl.openFile(binUri));
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAgyTheme(
+            seedColor: Colors.blue,
+            brightness: Brightness.dark,
+          ),
+          home: Scaffold(
+            body: InspectorPanel(
+              controller: ctrl,
+              activeTab: InspectorTab.files,
+              onTabChanged: (_) {},
+              onClose: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Download'), findsOneWidget);
     },
   );
 }

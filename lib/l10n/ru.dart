@@ -2232,4 +2232,8 @@ const russian = <String, String>{
       'Ответвление разговора не поддерживается в облачных диалогах.',
   'Cloud environment is starting up. Please try again in a moment.':
       'Облачная среда запускается. Повторите попытку через несколько секунд.',
+  'Download': 'Скачать',
+  'Save file as': 'Сохранить файл как',
+  'Saved {0}': 'Сохранено: {0}',
+  'Download failed: {0}': 'Ошибка скачивания: {0}',
 };

@@ -103,6 +103,15 @@ mixin WorkspaceApi {
   Future<String?> resolveUrlArtifact(String fileUri, {String? knownUrl}) =>
       workspaceController.resolveUrlArtifact(fileUri, knownUrl: knownUrl);
 
+  Future<({bool ok, Uint8List? bytes, String? error})> readRemoteFileBytes(
+    String fileUri,
+  ) => workspaceController.readRemoteFileBytes(fileUri);
+
+  Future<({bool ok, int bytes, String? error})> downloadRemoteFile(
+    String fileUri,
+    String destinationPath,
+  ) => workspaceController.downloadRemoteFile(fileUri, destinationPath);
+
   Future<bool> openUrlArtifact(String fileUri, {String? knownUrl});
 
   void closeOpenedFile() => workspaceController.closeOpenedFile();
