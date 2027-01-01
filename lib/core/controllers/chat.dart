@@ -2001,6 +2001,31 @@ class ChatController {
     }
   }
 
+  /// Fetches server-computed per-turn diffs via `GetTurnDiff`.
+  Future<TurnDiffResult?> getTurnDiff(
+    int stepIndex, {
+    String? cascadeId,
+    bool statsOnly = false,
+    List<String>? fileUris,
+  }) async {
+    final id = cascadeId ?? _state.activeCascadeId;
+    if (id == null || id.isEmpty || !_session.serverStatus.isRunning) {
+      return null;
+    }
+    try {
+      final resp = await _rpc('GetTurnDiff', {
+        'conversationId': id,
+        'stepIndex': stepIndex,
+        'statsOnly': statsOnly,
+        if (fileUris != null && fileUris.isNotEmpty) 'fileUris': fileUris,
+      });
+      return TurnDiffResult.fromJson(resp);
+    } catch (e) {
+      _reportCaught('TURN_DIFF', e, null, 'DEBUG');
+      return null;
+    }
+  }
+
   void resetConversationState() {
     _state.projects = const [];
     _state.conversationRefreshRequest++;

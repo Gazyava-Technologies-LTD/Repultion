@@ -252,6 +252,9 @@ mixin WorkspaceApi {
   Future<bool> revertFileDiff(FileDiffItem diff, {String? patched}) =>
       reviewService.revertFileDiff(diff, patched: patched);
 
+  Future<bool> discardFileChanges(List<String> uris, {String? workspaceUri}) =>
+      reviewService.discardFileChanges(uris, workspaceUri: workspaceUri);
+
   List<TerminalSession> get terminals => terminalController.terminals;
 
   String? get activeTerminalId => terminalController.activeTerminalId;

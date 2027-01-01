@@ -213,4 +213,49 @@ void main() {
       equals({'startIndex': 70, 'endIndexExclusive': 120}),
     );
   });
+
+  test('GetTurnDiff parses map fileDiffs and DiscardFileChanges sends workspaceUri and uris', () async {
+    final backend = _ParityBackend()
+      ..rpcDataByMethod['GetTurnDiff'] = {
+        'fileDiffs': {
+          'file:///workspace/lib/app.dart': {
+            'originalContent': 'old\n',
+            'modifiedContent': 'new\n',
+            'isNewFile': false,
+          },
+        },
+        'totalAdditions': 1,
+        'totalDeletions': 1,
+        'turnStartIndex': 2,
+        'turnEndIndexExclusive': 6,
+      };
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    await ctrl.selectConversation('conv-diff');
+
+    backend.rpcCalls.clear();
+    final turnDiff = await ctrl.getTurnDiff(5);
+    expect(turnDiff, isNotNull);
+    expect(turnDiff!.fileDiffs, hasLength(1));
+    expect(turnDiff.fileDiffs.first.uri, 'file:///workspace/lib/app.dart');
+    expect(turnDiff.totalAdditions, 1);
+    expect(turnDiff.totalDeletions, 1);
+    final tdCall = backend.rpcCalls.firstWhere((c) => c.$1 == 'GetTurnDiff');
+    expect(tdCall.$2['conversationId'], 'conv-diff');
+    expect(tdCall.$2['stepIndex'], 5);
+
+    backend.rpcCalls.clear();
+    final discarded = await ctrl.discardFileChanges(
+      ['file:///workspace/lib/app.dart'],
+      workspaceUri: 'file:///workspace',
+    );
+    expect(discarded, isTrue);
+    final discCall = backend.rpcCalls.firstWhere(
+      (c) => c.$1 == 'DiscardFileChanges',
+    );
+    expect(discCall.$2['workspaceUri'], 'file:///workspace');
+    expect(discCall.$2['uris'], ['file:///workspace/lib/app.dart']);
+  });
 }

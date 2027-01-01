@@ -580,6 +580,18 @@ mixin ChatApi {
 
   Future<void> refreshActiveDiffs() => chatController.refreshActiveDiffs();
 
+  Future<TurnDiffResult?> getTurnDiff(
+    int stepIndex, {
+    String? cascadeId,
+    bool statsOnly = false,
+    List<String>? fileUris,
+  }) => chatController.getTurnDiff(
+    stepIndex,
+    cascadeId: cascadeId,
+    statsOnly: statsOnly,
+    fileUris: fileUris,
+  );
+
   void selectSplitModel(ModelOption model) => splitChat.selectSplitModel(model);
 
   Future<void> openSplitConversation(

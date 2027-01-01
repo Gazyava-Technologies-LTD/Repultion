@@ -1405,6 +1405,7 @@ class AgyController extends ControllerNotifications
     isFileDirty: isFileDirty,
     notify: _notify,
     refreshActiveDiffs: refreshActiveDiffs,
+    rpc: rpc,
   );
 
   @protected

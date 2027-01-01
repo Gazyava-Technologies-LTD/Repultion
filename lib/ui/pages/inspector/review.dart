@@ -95,8 +95,13 @@ class InspectorReviewTab extends StatelessWidget {
         : turns
               .where((t) => t.stepIndex == state.diffs.selectedTurnStepIndex)
               .firstOrNull;
+    final serverTurnDiffs = state.diffs.selectedTurnStepIndex == null
+        ? null
+        : state.diffs.serverTurnDiffsByStep[state.diffs.selectedTurnStepIndex!];
     final diffs = state.diffs.selectedTurnStepIndex == null
         ? allDiffs
+        : (serverTurnDiffs != null && serverTurnDiffs.isNotEmpty)
+        ? serverTurnDiffs
         : allDiffs
               .where(
                 (d) =>
@@ -587,9 +592,7 @@ class InspectorReviewTab extends StatelessWidget {
           padding: EdgeInsets.zero,
           position: PopupMenuPosition.under,
           onSelected: (val) => state.updatePanel(
-            () => state.diffs.selectedTurnStepIndex = val == allAgentEdits
-                ? null
-                : val,
+            () => state.diffs.selectTurn(val == allAgentEdits ? null : val),
           ),
           itemBuilder: (_) => [
             PopupMenuItem<int>(
@@ -757,7 +760,7 @@ class InspectorReviewTab extends StatelessWidget {
             state.diffs.collapsedDiffUris.add(uri);
           }
         }),
-        onRevertFile: (ctrl.activeIsCloud || ctrl.activeRemote != null)
+        onRevertFile: ctrl.activeIsCloud
             ? null
             : (uri) async {
           final target = diffs.where((d) => d.uri == uri).firstOrNull;

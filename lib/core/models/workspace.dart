@@ -33,6 +33,66 @@ class FileDiffItem {
       );
 }
 
+class TurnDiffResult {
+  const TurnDiffResult({
+    this.fileDiffs = const [],
+    this.totalAdditions = 0,
+    this.totalDeletions = 0,
+    this.userInput = '',
+    this.turnStartIndex,
+    this.turnEndIndexExclusive,
+  });
+
+  final List<FileDiffItem> fileDiffs;
+  final int totalAdditions;
+  final int totalDeletions;
+  final String userInput;
+  final int? turnStartIndex;
+  final int? turnEndIndexExclusive;
+
+  factory TurnDiffResult.fromJson(Map<String, dynamic> json) {
+    final diffs = <FileDiffItem>[];
+    final rawDiffs = json['fileDiffs'] ?? json['file_diffs'];
+    if (rawDiffs is Map) {
+      for (final entry in rawDiffs.entries) {
+        final key = entry.key.toString();
+        final value = entry.value;
+        if (value is Map<String, dynamic>) {
+          final merged = value.containsKey('uri')
+              ? value
+              : <String, dynamic>{...value, 'uri': key};
+          final item = FileDiffItem.fromJson(merged);
+          if (!item.isNoop && item.uri.isNotEmpty) diffs.add(item);
+        }
+      }
+    } else if (rawDiffs is List) {
+      for (final value in rawDiffs) {
+        if (value is Map<String, dynamic>) {
+          final item = FileDiffItem.fromJson(value);
+          if (!item.isNoop && item.uri.isNotEmpty) diffs.add(item);
+        }
+      }
+    }
+    return TurnDiffResult(
+      fileDiffs: List<FileDiffItem>.unmodifiable(diffs),
+      totalAdditions:
+          (json['totalAdditions'] ?? json['total_additions'] as num?)?.toInt() ??
+          0,
+      totalDeletions:
+          (json['totalDeletions'] ?? json['total_deletions'] as num?)?.toInt() ??
+          0,
+      userInput:
+          (json['userInput'] ?? json['user_input'])?.toString() ?? '',
+      turnStartIndex:
+          (json['turnStartIndex'] ?? json['turn_start_index'] as num?)?.toInt(),
+      turnEndIndexExclusive:
+          (json['turnEndIndexExclusive'] ??
+                  json['turn_end_index_exclusive'] as num?)
+              ?.toInt(),
+    );
+  }
+}
+
 class WorkspaceEntry {
   const WorkspaceEntry({
     required this.uri,
