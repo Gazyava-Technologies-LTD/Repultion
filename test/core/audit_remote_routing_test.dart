@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
@@ -238,19 +239,171 @@ void main() {
       expect(controller.terminalDraft('tr'), isEmpty);
     },
   );
+
+  test(
+    'standalone local/SSH unimplemented PermissionSettings falls back to config.json and JetboxWriteState',
+    () async {
+      final tempDir = Directory.systemTemp.createTempSync('agy_perm_jetbox_');
+      addTearDown(() => deleteTempDirWithRetry(tempDir));
+      final configFile = File('${tempDir.path}/config.json')
+        ..writeAsStringSync(
+          jsonEncode({
+            'userSettings': {
+              'permissionPreset': 'AGENT_PERMISSION_PRESET_TURBO',
+              'autoExecutionPolicy': 'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER',
+              'nonWorkspaceFileAccessPolicy': 'AGENT_SETTING_POLICY_ALLOW',
+              'enableTerminalSandbox': false,
+            },
+          }),
+        );
+
+      final backend = _RoutingBackend()..unimplementedPermissionRpcs = true;
+      final controller = await _initializeController(
+        backend,
+        geminiConfigFile: configFile,
+      );
+      await controller.loadGeminiUserSettings();
+      await controller.refreshServerSettings();
+
+      // Local startup reads Turbo from config.json when GetPermissionSettings is unimplemented.
+      expect(
+        controller.globalPermissionPreset,
+        'AGENT_PERMISSION_PRESET_TURBO',
+      );
+      expect(
+        controller.effectivePermissionPreset,
+        'AGENT_PERMISSION_PRESET_TURBO',
+      );
+
+      // Global preset change falls back to JetboxWriteState with the full Antigravity 2.0 patch.
+      backend.rpcCalls.clear();
+      backend.rpcBodies.clear();
+      await controller.setPermissionPreset(
+        'AGENT_PERMISSION_PRESET_REQUEST_REVIEW',
+        saveAsGlobal: true,
+      );
+      expect(
+        controller.globalPermissionPreset,
+        'AGENT_PERMISSION_PRESET_REQUEST_REVIEW',
+      );
+      expect(
+        backend.rpcBodies['JetboxWriteState:$kLanguageServerService'],
+        {
+          'userConfig': {
+            'userSettings': {
+              'permissionPreset': 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW',
+              'autoExecutionPolicy': 'CASCADE_COMMANDS_AUTO_EXECUTION_OFF',
+              'nonWorkspaceFileAccessPolicy': 'AGENT_SETTING_POLICY_ASK',
+              'enableTerminalSandbox': false,
+            },
+          },
+        },
+      );
+
+      // Switch back to Turbo globally, then connect to SSH remote host:
+      // remote language_server returns Unimplemented for PermissionSettings, so
+      // syncPermissionsForRemoteHost must write Turbo via JetboxWriteState on remote.
+      await controller.setPermissionPreset(
+        'AGENT_PERMISSION_PRESET_TURBO',
+        saveAsGlobal: true,
+      );
+      backend.rpcCalls.clear();
+      backend.rpcBodies.clear();
+
+      await controller.selectRemoteHost('rem-1');
+      expect(
+        backend.rpcCalls,
+        contains(('JetboxWriteState', _firstRemoteService)),
+      );
+      expect(
+        backend.rpcBodies['JetboxWriteState:$_firstRemoteService'],
+        {
+          'userConfig': {
+            'userSettings': {
+              'permissionPreset': 'AGENT_PERMISSION_PRESET_TURBO',
+              'autoExecutionPolicy': 'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER',
+              'nonWorkspaceFileAccessPolicy': 'AGENT_SETTING_POLICY_ALLOW',
+              'enableTerminalSandbox': false,
+            },
+          },
+        },
+      );
+    },
+  );
+
+  test(
+    'composer Turbo on a new draft syncs UpdateConversationAnnotations (and JetboxWriteState fallback) before SendUserCascadeMessage',
+    () async {
+      final backend = _RoutingBackend()
+        ..rejectConversationScopedPermissions = true;
+      final controller = await _initializeController(backend);
+      await controller.selectRemoteHost('rem-1');
+
+      // New draft (activeCascadeId == null): pick Turbo in composer pill.
+      controller.startNewDraft();
+      await controller.setPermissionPreset(
+        'AGENT_PERMISSION_PRESET_TURBO',
+        saveAsGlobal: false,
+      );
+      backend.rpcCalls.clear();
+      backend.rpcBodies.clear();
+
+      await controller.sendMessage('audit server');
+
+      final methods = [
+        for (final (m, s) in backend.rpcCalls)
+          if (s == _firstRemoteService) m,
+      ];
+      final startIdx = methods.indexOf('StartCascade');
+      final annIdx = methods.indexOf('UpdateConversationAnnotations');
+      final jetboxIdx = methods.indexOf('JetboxWriteState');
+      final sendIdx = methods.indexOf('SendUserCascadeMessage');
+      expect(startIdx, greaterThanOrEqualTo(0));
+      expect(annIdx, greaterThan(startIdx));
+      expect(jetboxIdx, greaterThan(annIdx));
+      expect(sendIdx, greaterThan(jetboxIdx));
+      expect(
+        backend.rpcBodies['UpdateConversationAnnotations:$_firstRemoteService'],
+        {
+          'cascadeId': 'ssh-c1',
+          'cascadeIds': ['ssh-c1'],
+          'annotations': {'permissionPreset': 'AGENT_PERMISSION_PRESET_TURBO'},
+          'mergeAnnotations': true,
+        },
+      );
+      expect(
+        backend.rpcBodies['JetboxWriteState:$_firstRemoteService'],
+        {
+          'userConfig': {
+            'userSettings': {
+              'permissionPreset': 'AGENT_PERMISSION_PRESET_TURBO',
+              'autoExecutionPolicy': 'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER',
+              'nonWorkspaceFileAccessPolicy': 'AGENT_SETTING_POLICY_ALLOW',
+              'enableTerminalSandbox': false,
+            },
+          },
+        },
+      );
+    },
+  );
 }
 
 Future<_RoutingController> _initializeController(
-  _RoutingBackend backend,
-) async {
-  final controller = _RoutingController(backend);
+  _RoutingBackend backend, {
+  File? geminiConfigFile,
+}) async {
+  final controller = _RoutingController(
+    backend,
+    geminiConfigFile: geminiConfigFile,
+  );
   addTearDown(controller.dispose);
   await controller.initialize();
   return controller;
 }
 
 class _RoutingController extends HermeticTestController {
-  _RoutingController(_RoutingBackend backend) : super(backend: backend);
+  _RoutingController(_RoutingBackend backend, {super.geminiConfigFile})
+    : super(backend: backend);
 
   // Host selection uses synthetic IDs and does not need ~/.ssh/config.
   @override
@@ -271,6 +424,8 @@ class _RoutingBackend extends FakeNativeBackend {
         supportsEventWakeup: true,
       );
 
+  bool unimplementedPermissionRpcs = false;
+  bool rejectConversationScopedPermissions = false;
   final rpcCalls = <(String method, String service)>[];
   final rpcBodies = <String, Map<String, dynamic>>{};
   final streams = <({String streamId, String service, String terminalId})>[];
@@ -286,6 +441,37 @@ class _RoutingBackend extends FakeNativeBackend {
     rpcCalls.add((method, service));
     rpcBodies['$method:$service'] = Map<String, dynamic>.from(body);
     if (method == 'ListTerminals') terminalActivity.add(('list', service));
+    if (unimplementedPermissionRpcs &&
+        (method == 'GetPermissionSettings' ||
+            method == 'UpdatePermissionSettings')) {
+      enqueueEvent(
+        CoreEvent(
+          type: 'rpcResult',
+          raw: {
+            'type': 'rpcResult',
+            'requestId': requestId,
+            'ok': false,
+            'error': 'unimplemented: permission settings are cloud-only',
+          },
+        ),
+      );
+      return;
+    }
+    if (rejectConversationScopedPermissions &&
+        method == 'UpdateConversationAnnotations') {
+      enqueueEvent(
+        CoreEvent(
+          type: 'rpcResult',
+          raw: {
+            'type': 'rpcResult',
+            'requestId': requestId,
+            'ok': false,
+            'error': 'failed_precondition: conversation-scoped permissions disabled',
+          },
+        ),
+      );
+      return;
+    }
     enqueueEvent(
       CoreEvent(
         type: 'rpcResult',

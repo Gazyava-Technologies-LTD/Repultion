@@ -41,6 +41,7 @@ class SettingsController {
     required this._readActiveAccount,
     required this._quota,
     this._refreshSlashCommands,
+    this._onGeminiUserSettingsAdopted,
   });
 
   final String? _geminiConfigOverride;
@@ -53,6 +54,7 @@ class SettingsController {
   final AccountProfile Function() _readActiveAccount;
   final QuotaService _quota;
   final Future<void> Function()? _refreshSlashCommands;
+  final void Function(GeminiUserSettings)? _onGeminiUserSettingsAdopted;
   static Future<void> geminiSettingsWrite = Future.value();
 
   ({Map<String, dynamic> after, Set<String> edited, Completer<void> done})?
@@ -155,6 +157,7 @@ class SettingsController {
     final useAiCreditsChanged =
         settings.useAiCredits != geminiUserSettings.useAiCredits;
     geminiUserSettings = settings;
+    _onGeminiUserSettingsAdopted?.call(settings);
     _notify({ChangeSlice.settings});
     if (useAiCreditsChanged && _session.serverStatus.isRunning) {
       final refresh = _refreshSlashCommands;

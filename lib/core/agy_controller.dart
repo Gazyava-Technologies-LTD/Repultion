@@ -1036,6 +1036,8 @@ class AgyController extends ControllerNotifications
     reportCaught: _reportCaught,
     ensureCloudSyncTimer: _ensureCloudSyncTimer,
     scheduleNextPoll: _scheduleNextPoll,
+    ensureConversationPermissionSynced: (cascadeId) =>
+        serverPreferences.ensureConversationPermissionSynced(cascadeId),
   );
 
   @override
@@ -1081,6 +1083,7 @@ class AgyController extends ControllerNotifications
     rpc: rpc,
     updateClientSettings: updateClientSettings,
     loadGeminiUserSettings: loadGeminiUserSettings,
+    readGeminiUserSettings: () => geminiUserSettings,
     refreshServerSettings: refreshServerSettings,
     refreshCloudEnvironments: refreshCloudEnvironments,
     refreshSlashCommands: refreshSlashCommands,
@@ -1267,6 +1270,8 @@ class AgyController extends ControllerNotifications
     readActiveAccount: () => activeAccount,
     quota: quotaService,
     refreshSlashCommands: refreshSlashCommands,
+    onGeminiUserSettingsAdopted: (settings) =>
+        serverPreferences.adoptLocalPermissionPresetFromConfig(settings),
   );
 
   @override

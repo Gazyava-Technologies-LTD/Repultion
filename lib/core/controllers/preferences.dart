@@ -5,6 +5,40 @@ import '../chat/state.dart';
 import '../models.dart';
 import '../session.dart';
 
+/// Antigravity 2.0 `userSettings` patch for each permission preset
+/// (mirrors `bM` in `ref_ui/main.js`), persisted via `JetboxWriteState`.
+Map<String, dynamic> permissionPresetUserSettingsPatch(String preset) =>
+    switch (preset) {
+      'AGENT_PERMISSION_PRESET_TURBO' => const {
+        'permissionPreset': 'AGENT_PERMISSION_PRESET_TURBO',
+        'autoExecutionPolicy': 'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER',
+        'nonWorkspaceFileAccessPolicy': 'AGENT_SETTING_POLICY_ALLOW',
+        'enableTerminalSandbox': false,
+      },
+      'AGENT_PERMISSION_PRESET_REQUEST_REVIEW' ||
+      'AGENT_PERMISSION_PRESET_REVIEW' => const {
+        'permissionPreset': 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW',
+        'autoExecutionPolicy': 'CASCADE_COMMANDS_AUTO_EXECUTION_OFF',
+        'nonWorkspaceFileAccessPolicy': 'AGENT_SETTING_POLICY_ASK',
+        'enableTerminalSandbox': false,
+      },
+      _ => const {
+        'permissionPreset': 'AGENT_PERMISSION_PRESET_AUTO',
+        'autoExecutionPolicy': 'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO',
+        'nonWorkspaceFileAccessPolicy': 'AGENT_SETTING_POLICY_ASK',
+        'enableTerminalSandbox': true,
+      },
+    };
+
+bool _isUnsupportedPermissionRpcError(Object error) {
+  final msg = error.toString().toLowerCase();
+  return msg.contains('unimplemented') ||
+      msg.contains('not implemented') ||
+      msg.contains('unsupported') ||
+      msg.contains('not supported') ||
+      msg.contains('unknown method');
+}
+
 class ServerPreferences {
   ServerPreferences({
     required this._session,
@@ -14,6 +48,7 @@ class ServerPreferences {
     required this.rpc,
     required this.updateClientSettings,
     required this.loadGeminiUserSettings,
+    this.readGeminiUserSettings,
     required this._refreshServerSettings,
     required this._refreshCloudEnvironments,
     required this._refreshSlashCommands,
@@ -30,6 +65,7 @@ class ServerPreferences {
   final RpcCall rpc;
   final void Function(ClientSettings) updateClientSettings;
   final Future<void> Function() loadGeminiUserSettings;
+  final GeminiUserSettings Function()? readGeminiUserSettings;
   final Future<void> Function() _refreshServerSettings;
   final Future<void> Function() _refreshCloudEnvironments;
   final Future<void> Function() _refreshSlashCommands;
@@ -43,9 +79,12 @@ class ServerPreferences {
   ({int request, String? cascadeId, int selectionRevision, String? preset})?
   _pendingLocalRollback;
   int _permissionPresetRequest = 0;
+  bool _hasServerConfirmedGlobalPreset = false;
   Map<String, dynamic> _permissionSettingsRaw = const {};
   RemoteControlInfo _remoteControlInfo = const RemoteControlInfo();
   String? _cloudUnavailableReason;
+  final Map<String, Future<void>> _pendingConvPermissionSync = {};
+  final Map<String, String> _syncedConvPermissionPresets = {};
 
   String get globalPermissionPreset => _globalPermissionPreset;
   Map<String, dynamic> get permissionSettingsRaw => _permissionSettingsRaw;
@@ -56,6 +95,7 @@ class ServerPreferences {
 
   void resetProfile() {
     _permissionPresetRequest++;
+    _hasServerConfirmedGlobalPreset = false;
     _confirmedGlobalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
     _globalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
     _pendingLocalRollback = null;
@@ -64,6 +104,8 @@ class ServerPreferences {
     _remoteControlInfo = const RemoteControlInfo();
     _session.cloudEnvironments = const [];
     _cloudUnavailableReason = null;
+    _pendingConvPermissionSync.clear();
+    _syncedConvPermissionPresets.clear();
   }
 
   void setPlannerMode(String mode) {
@@ -107,7 +149,7 @@ class ServerPreferences {
       _notify({ChangeSlice.mainConversation});
       final cid = _state.activeCascadeId;
       if (cid != null && cid.isNotEmpty && _session.serverStatus.isRunning) {
-        unawaited(_syncConversationPermissionPreset(cid, preset));
+        unawaited(_startConversationPermissionSync(cid, preset));
       }
       return;
     }
@@ -135,20 +177,32 @@ class ServerPreferences {
     if (_session.serverStatus.isRunning) {
       final context = _session.serverContext;
       try {
-        await rpc('UpdatePermissionSettings', {'preset': preset});
+        var wroteViaJetbox = false;
+        try {
+          await rpc('UpdatePermissionSettings', {'preset': preset});
+        } catch (e) {
+          if (!_isUnsupportedPermissionRpcError(e)) rethrow;
+          await _writePermissionPresetToJetbox(preset);
+          wroteViaJetbox = true;
+        }
         if (_session.disposed ||
             context != _session.serverContext ||
             request != _permissionPresetRequest) {
           return;
         }
         _confirmedGlobalPermissionPreset = preset;
+        _hasServerConfirmedGlobalPreset = true;
         if (_pendingLocalRollback?.request == request) {
           _pendingLocalRollback = null;
         }
         if (cascadeId != null && cascadeId.isNotEmpty) {
-          unawaited(_syncConversationPermissionPreset(cascadeId, preset));
+          unawaited(_startConversationPermissionSync(cascadeId, preset));
         }
-        await _refreshServerSettings();
+        if (!wroteViaJetbox) {
+          await _refreshServerSettings();
+        } else if (_session.activeRemoteId == null) {
+          unawaited(loadGeminiUserSettings());
+        }
       } catch (e) {
         if (_session.disposed ||
             context != _session.serverContext ||
@@ -259,6 +313,22 @@ class ServerPreferences {
     _notify({ChangeSlice.server});
   }
 
+  /// Adopts a permission preset loaded from local `~/.gemini/config/config.json`
+  /// when running on a local host whose `GetPermissionSettings` RPC is
+  /// unimplemented or returned `UNSPECIFIED`.
+  void adoptLocalPermissionPresetFromConfig(GeminiUserSettings settings) {
+    if (_session.disposed ||
+        _session.activeRemoteId != null ||
+        _hasServerConfirmedGlobalPreset) {
+      return;
+    }
+    final localPreset = settings.resolvedPermissionPreset;
+    if (localPreset.isEmpty || localPreset == _globalPermissionPreset) return;
+    _confirmedGlobalPermissionPreset = localPreset;
+    _globalPermissionPreset = localPreset;
+    _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
+  }
+
   Future<void> refreshServerSettings() async {
     if (!_session.serverStatus.isRunning) return;
     final context = _session.serverContext;
@@ -273,10 +343,31 @@ class ServerPreferences {
         if (gp.isNotEmpty && gp != 'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
           _confirmedGlobalPermissionPreset = gp;
           _globalPermissionPreset = gp;
+          _hasServerConfirmedGlobalPreset = true;
+        } else if (_session.activeRemoteId == null &&
+            !_hasServerConfirmedGlobalPreset) {
+          final localPreset =
+              readGeminiUserSettings?.call().resolvedPermissionPreset ?? '';
+          if (localPreset.isNotEmpty) {
+            _confirmedGlobalPermissionPreset = localPreset;
+            _globalPermissionPreset = localPreset;
+          }
         }
       }
     } catch (e) {
       _reportCaught('PERMISSIONS', e, null, 'DEBUG');
+      if (!_session.disposed &&
+          context == _session.serverContext &&
+          presetRequest == _permissionPresetRequest &&
+          _session.activeRemoteId == null &&
+          !_hasServerConfirmedGlobalPreset) {
+        final localPreset =
+            readGeminiUserSettings?.call().resolvedPermissionPreset ?? '';
+        if (localPreset.isNotEmpty) {
+          _confirmedGlobalPermissionPreset = localPreset;
+          _globalPermissionPreset = localPreset;
+        }
+      }
     }
     if (_session.disposed || context != _session.serverContext) return;
     try {
@@ -296,24 +387,84 @@ class ServerPreferences {
     _notify({ChangeSlice.settings});
   }
 
+  Future<void> _writePermissionPresetToJetbox(String preset) async {
+    await rpc(
+      'JetboxWriteState',
+      {
+        'userConfig': {
+          'userSettings': permissionPresetUserSettingsPatch(preset),
+        },
+      },
+      kLanguageServerService,
+      const Duration(seconds: 8),
+    );
+  }
+
+  /// Ensures any conversation-scoped permission override (such as selecting
+  /// `Turbo` in the composer on a new draft or existing chat) is synced to
+  /// `language_server` before `SendUserCascadeMessage` executes. Returns `null`
+  /// synchronously when no sync is needed so ordinary sends add zero latency.
+  Future<void>? ensureConversationPermissionSynced(String cascadeId) {
+    if (_session.disposed || !_session.serverStatus.isRunning) return null;
+    final pending = _pendingConvPermissionSync[cascadeId];
+    final localPreset = _state.localPermissionPreset;
+    if (localPreset == null || localPreset.isEmpty) return pending;
+    if (_syncedConvPermissionPresets[cascadeId] == localPreset &&
+        pending == null) {
+      return null;
+    }
+    return _startConversationPermissionSync(cascadeId, localPreset);
+  }
+
+  Future<void> _startConversationPermissionSync(
+    String cascadeId,
+    String preset,
+  ) {
+    final future = _syncConversationPermissionPreset(cascadeId, preset);
+    _pendingConvPermissionSync[cascadeId] = future;
+    future.whenComplete(() {
+      if (identical(_pendingConvPermissionSync[cascadeId], future)) {
+        _pendingConvPermissionSync.remove(cascadeId);
+      }
+    });
+    return future;
+  }
+
   Future<void> _syncConversationPermissionPreset(
     String cascadeId,
     String preset,
   ) async {
     if (_session.disposed || !_session.serverStatus.isRunning) return;
+    final context = _session.serverContext;
     try {
       await rpc(
         'UpdateConversationAnnotations',
         {
           'cascadeId': cascadeId,
+          'cascadeIds': [cascadeId],
           'annotations': {'permissionPreset': preset},
           'mergeAnnotations': true,
         },
         kLanguageServerService,
         const Duration(seconds: 8),
       );
+      if (!_session.disposed && context == _session.serverContext) {
+        _syncedConvPermissionPresets[cascadeId] = preset;
+      }
     } catch (e) {
       _reportCaught('PERMISSIONS_CONV_SYNC', e, null, 'DEBUG');
+      if (_session.disposed || context != _session.serverContext) return;
+      // Standalone local/SSH language_server rejects per-conversation
+      // permissionPreset when enable-conversation-scoped-permissions is off;
+      // apply the preset via JetboxWriteState so Turbo actually takes effect.
+      try {
+        await _writePermissionPresetToJetbox(preset);
+        if (!_session.disposed && context == _session.serverContext) {
+          _syncedConvPermissionPresets[cascadeId] = preset;
+        }
+      } catch (fallbackError) {
+        _reportCaught('PERMISSIONS_JETBOX_SYNC', fallbackError, null, 'DEBUG');
+      }
     }
   }
 
@@ -327,6 +478,8 @@ class ServerPreferences {
     final clearedLocalOverride = _state.localPermissionPreset != null;
     _state.localPermissionPreset = null;
     _pendingLocalRollback = null;
+    _pendingConvPermissionSync.clear();
+    _syncedConvPermissionPresets.clear();
     final remoteId = _session.activeRemoteId;
     if (remoteId == null || remoteId.isEmpty) {
       await refreshServerSettings();
@@ -340,14 +493,25 @@ class ServerPreferences {
     // (saveAsGlobal: false) never leaks into the SSH host's global settings.
     final desiredPreset = _globalPermissionPreset;
     try {
-      final ps = await rpc('GetPermissionSettings');
-      if (_session.disposed || context != _session.serverContext) return;
-      _permissionSettingsRaw = ps;
-      final remotePreset = ps['globalPreset']?.toString() ?? '';
+      Map<String, dynamic> ps = const {};
+      var remotePreset = '';
+      try {
+        ps = await rpc('GetPermissionSettings');
+        if (_session.disposed || context != _session.serverContext) return;
+        _permissionSettingsRaw = ps;
+        remotePreset = ps['globalPreset']?.toString() ?? '';
+      } catch (e) {
+        if (!_isUnsupportedPermissionRpcError(e)) rethrow;
+      }
       if (desiredPreset.isNotEmpty &&
           desiredPreset != 'AGENT_PERMISSION_PRESET_UNSPECIFIED' &&
           remotePreset != desiredPreset) {
-        await rpc('UpdatePermissionSettings', {'preset': desiredPreset});
+        try {
+          await rpc('UpdatePermissionSettings', {'preset': desiredPreset});
+        } catch (e) {
+          if (!_isUnsupportedPermissionRpcError(e)) rethrow;
+          await _writePermissionPresetToJetbox(desiredPreset);
+        }
         if (_session.disposed || context != _session.serverContext) return;
         _confirmedGlobalPermissionPreset = desiredPreset;
         _globalPermissionPreset = desiredPreset;

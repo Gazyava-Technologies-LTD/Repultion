@@ -309,6 +309,7 @@ class MessageQueue {
     required this._reportCaught,
     required this._ensureCloudSyncTimer,
     required this._scheduleNextPoll,
+    this._ensureConversationPermissionSynced,
   });
 
   final AccountProfile Function() _readActiveAccount;
@@ -341,6 +342,8 @@ class MessageQueue {
   final ReportCaught _reportCaught;
   final void Function(String) _ensureCloudSyncTimer;
   final void Function({bool onlyIfFaster}) _scheduleNextPoll;
+  final Future<void>? Function(String cascadeId)?
+  _ensureConversationPermissionSynced;
 
   final _profileMessageQueues =
       <String, Map<String, ConversationMessageQueue>>{};
@@ -2168,6 +2171,11 @@ class MessageQueue {
           queue.pendingTurns.isEmpty && _state.stateFor(cascadeId).idle;
       unawaited(_refreshConversations());
       return null;
+    }
+    final permSync = _ensureConversationPermissionSynced?.call(cascadeId);
+    if (permSync != null) {
+      await permSync;
+      if (!current()) return null;
     }
     final turn = _createPendingTurn(
       cascadeId,
