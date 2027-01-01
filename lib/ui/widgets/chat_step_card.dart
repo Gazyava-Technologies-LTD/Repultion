@@ -1261,6 +1261,13 @@ class _ChatStepCardState extends State<ChatStepCard> {
   }
 
   Widget _buildToolPill(BuildContext context, ChatStep step) {
+    if (step.isUrlArtifact) {
+      return _UrlArtifactCard(
+        step: step,
+        controller: widget.controller,
+        onOpenFile: widget.onOpenFile,
+      );
+    }
     final scheme = Theme.of(context).colorScheme;
     final hasMcpArgs =
         step.kind == ChatStepKind.mcpTool &&
@@ -2973,14 +2980,16 @@ class _ToolPillHeader extends StatelessWidget {
         resolveAskQuestionSpec(step) != null;
     final icon = isAskQuestion
         ? Symbols.help_outline_rounded
-        : switch (step.kind) {
-            ChatStepKind.runCommand => Symbols.terminal_rounded,
-            ChatStepKind.viewFile => Symbols.visibility_rounded,
-            ChatStepKind.codeAction => Symbols.edit_note_rounded,
-            ChatStepKind.mcpTool => Symbols.extension_rounded,
-            ChatStepKind.search => Symbols.search_rounded,
-            _ => Symbols.handyman_rounded,
-          };
+        : (step.isUrlArtifact
+              ? Symbols.link_rounded
+              : switch (step.kind) {
+                  ChatStepKind.runCommand => Symbols.terminal_rounded,
+                  ChatStepKind.viewFile => Symbols.visibility_rounded,
+                  ChatStepKind.codeAction => Symbols.edit_note_rounded,
+                  ChatStepKind.mcpTool => Symbols.extension_rounded,
+                  ChatStepKind.search => Symbols.search_rounded,
+                  _ => Symbols.handyman_rounded,
+                });
 
     final stepDur = step.effectiveThinkingDuration;
     return Padding(
@@ -3134,4 +3143,203 @@ class _ChecklistActiveDots extends StatelessWidget {
     color: color,
     semanticsLabel: context.tr('In progress'),
   );
+}
+
+/// Link card for Antigravity `.url.json` / `.url` artifacts (`VGb`/`FJ`/`NJ`
+/// in `ref_ui/main.js`). Shows the clean artifact name (without `.url.json`),
+/// link icon, resolved host/URL, optional summary, and Open / Copy actions.
+class _UrlArtifactCard extends StatefulWidget {
+  const _UrlArtifactCard({
+    required this.step,
+    required this.controller,
+    required this.onOpenFile,
+  });
+
+  final ChatStep step;
+  final AgyController? controller;
+  final ValueChanged<String>? onOpenFile;
+
+  @override
+  State<_UrlArtifactCard> createState() => _UrlArtifactCardState();
+}
+
+class _UrlArtifactCardState extends State<_UrlArtifactCard> {
+  String? _resolvedUrl;
+  bool _copied = false;
+  Timer? _copyTimer;
+  int _resolveSeq = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncUrl();
+  }
+
+  @override
+  void didUpdateWidget(covariant _UrlArtifactCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.step.fileUri != widget.step.fileUri ||
+        oldWidget.step.artifactUrl != widget.step.artifactUrl ||
+        !identical(oldWidget.controller, widget.controller)) {
+      _syncUrl();
+    }
+  }
+
+  @override
+  void dispose() {
+    _copyTimer?.cancel();
+    super.dispose();
+  }
+
+  void _syncUrl() {
+    final inline = widget.step.artifactUrl.trim();
+    if (inline.isNotEmpty) {
+      _resolvedUrl = inline;
+      return;
+    }
+    _resolvedUrl = null;
+    final uri = widget.step.fileUri;
+    final ctrl = widget.controller;
+    if (uri == null || uri.isEmpty || ctrl == null) return;
+    final seq = ++_resolveSeq;
+    unawaited(
+      ctrl
+          .resolveUrlArtifact(uri)
+          .then((url) {
+            if (!mounted || seq != _resolveSeq || url == null) return;
+            setState(() => _resolvedUrl = url);
+          })
+          .catchError((Object e, StackTrace st) {
+            reportCaughtError('URL_ARTIFACT_CARD', e, st, 'DEBUG');
+          }),
+    );
+  }
+
+  Future<void> _open() async {
+    final uri = widget.step.fileUri;
+    final ctrl = widget.controller;
+    if (ctrl != null && uri != null && uri.isNotEmpty) {
+      final opened = await ctrl.openUrlArtifact(uri, knownUrl: _resolvedUrl);
+      if (opened) return;
+    }
+    if (uri != null && uri.isNotEmpty) {
+      widget.onOpenFile?.call(uri);
+    }
+  }
+
+  Future<void> _copyLink() async {
+    var url = _resolvedUrl;
+    final uri = widget.step.fileUri;
+    final ctrl = widget.controller;
+    if ((url == null || url.isEmpty) &&
+        ctrl != null &&
+        uri != null &&
+        uri.isNotEmpty) {
+      url = await ctrl.resolveUrlArtifact(uri);
+      if (mounted && url != null) {
+        setState(() => _resolvedUrl = url);
+      }
+    }
+    if (url == null || url.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: url));
+    if (!mounted) return;
+    setState(() => _copied = true);
+    _copyTimer?.cancel();
+    _copyTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final fallbackName = fileUriToPath(widget.step.fileUri ?? '')
+        .replaceAll('\\', '/')
+        .split('/')
+        .where((s) => s.isNotEmpty)
+        .lastOrNull ?? '';
+    final label = stripUrlArtifactExtension(
+      widget.step.text.isNotEmpty ? widget.step.text : fallbackName,
+    );
+    final url = _resolvedUrl;
+    final hostLabel = url != null ? (Uri.tryParse(url)?.host ?? url) : '';
+    final summary = widget.step.artifactSummary.trim();
+
+    return Material(
+      color: scheme.surfaceContainerLow,
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: _open,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: scheme.secondaryContainer,
+                  borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+                ),
+                child: Icon(
+                  Symbols.link_rounded,
+                  size: 18,
+                  color: scheme.onSecondaryContainer,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      label.isNotEmpty ? label : context.tr('Artifact'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.labelLarge?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if (summary.isNotEmpty || hostLabel.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        summary.isNotEmpty ? summary : hostLabel,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              IconButton(
+                tooltip: _copied
+                    ? context.tr('Copied')
+                    : context.tr('Copy link'),
+                visualDensity: VisualDensity.compact,
+                iconSize: 16,
+                onPressed: _copyLink,
+                icon: Icon(
+                  _copied ? Symbols.check_rounded : Symbols.content_copy_rounded,
+                ),
+              ),
+              IconButton(
+                tooltip: context.tr('Open'),
+                visualDensity: VisualDensity.compact,
+                iconSize: 16,
+                onPressed: _open,
+                icon: const Icon(Symbols.open_in_new_rounded),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

@@ -80,6 +80,9 @@ class AgyFileIcon extends StatelessWidget {
     }
 
     // Special filenames matched before extension fallback.
+    if (name.endsWith('.url.json') || name.endsWith('.url')) {
+      return (Symbols.link_rounded, blue);
+    }
     if (name == '.git' ||
         name == '.gitignore' ||
         name == '.gitattributes' ||

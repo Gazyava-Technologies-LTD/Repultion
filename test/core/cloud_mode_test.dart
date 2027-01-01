@@ -4,10 +4,14 @@ import 'dart:convert';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/chat/attachments.dart';
 import 'package:agy_client/ui/pages/chat/candidates.dart';
+import 'package:agy_client/ui/pages/chat/timeline_index.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/theme.dart';
+import 'package:agy_client/ui/widgets/chat_step_card.dart';
 import 'package:agy_client/ui/widgets/composer_popovers.dart';
+import 'package:agy_client/ui/widgets/file_icon.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/fake_backend.dart';
@@ -1384,6 +1388,140 @@ void main() {
           )
           .toList();
       expect(forcedWarmUps, isNotEmpty);
+    },
+  );
+
+  testWidgets(
+    '.url.json artifacts stay outside collapsed work groups, strip suffix, show link icon, and resolve URL via ReadFile',
+    (tester) async {
+      // 1. Parsing + icon helpers.
+      const artifactUri =
+          'file:///home/antigravity/.brain/helium-yandex-fork.zip.url.json';
+      expect(isUrlArtifactUri(artifactUri), isTrue);
+      expect(
+        stripUrlArtifactExtension('helium-yandex-fork.zip.url.json'),
+        'helium-yandex-fork.zip',
+      );
+      expect(
+        extractUrlArtifactTarget(
+          '{"url": "https://storage.googleapis.com/downloads/helium-yandex-fork.zip"}',
+        ),
+        'https://storage.googleapis.com/downloads/helium-yandex-fork.zip',
+      );
+      expect(
+        extractUrlArtifactTarget('javascript:alert(1)'),
+        isNull,
+      );
+
+      final iconScheme = ColorScheme.fromSeed(
+        seedColor: Colors.blue,
+        brightness: Brightness.dark,
+      );
+      expect(
+        AgyFileIcon.resolve(
+          artifactUri,
+          isDirectory: false,
+          expanded: false,
+          brightness: Brightness.dark,
+          scheme: iconScheme,
+        ).$1,
+        Symbols.link_rounded,
+      );
+
+      // 2. ChatStep.fromJson strips .url.json, marks userFacing, and timeline_index keeps it outside workGroup.
+      final step = ChatStep.fromJson(1, {
+        'type': 'CORTEX_STEP_TYPE_CODE_ACTION',
+        'status': 'CORTEX_STEP_STATUS_DONE',
+        'codeAction': {
+          'isArtifactFile': true,
+          'actionSpec': {
+            'targetFileUri': artifactUri,
+            'createFile': {
+              'replacementContent':
+                  '{"url": "https://storage.googleapis.com/downloads/helium-yandex-fork.zip"}',
+            },
+          },
+          'artifactMetadata': {
+            'summary': 'Archive ready for download',
+          },
+        },
+      });
+      expect(step.isArtifact, isTrue);
+      expect(step.isUrlArtifact, isTrue);
+      expect(step.userFacing, isTrue);
+      expect(step.text, 'helium-yandex-fork.zip');
+      expect(
+        step.artifactUrl,
+        'https://storage.googleapis.com/downloads/helium-yandex-fork.zip',
+      );
+
+      final entries = buildChatTimelineEntries([
+        ChatStep(
+          index: 0,
+          kind: ChatStepKind.runCommand,
+          rawType: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+          status: 'CORTEX_STEP_STATUS_DONE',
+          title: 'Run Command',
+          text: 'zip -r helium-yandex-fork.zip .',
+        ),
+        step,
+      ]);
+      expect(entries, hasLength(2));
+      expect(entries[0].workGroup, isNotNull);
+      expect(entries[1].step, same(step));
+
+      // 3. resolveUrlArtifact in Cloud calls ReadFile with conversationId and caches the URL.
+      final backend = _CloudBackend()
+        ..readFileBase64ByUri[artifactUri] = base64Encode(
+          utf8.encode(
+            '{"url": "https://storage.googleapis.com/downloads/helium-yandex-fork.zip"}',
+          ),
+        );
+      final ctrl = HermeticTestController(backend: backend);
+      addTearDown(ctrl.dispose);
+
+      await _pumpFuture(tester, ctrl.initialize());
+      ctrl.setExecutionMode('cloud');
+      final cloudId = await _pumpFuture(tester, ctrl.createNewConversation());
+      expect(cloudId, isNotNull);
+      await _pumpFuture(tester, ctrl.selectConversation(cloudId!));
+
+      backend.rpcCalls.clear();
+      final resolved = await _pumpFuture(
+        tester,
+        ctrl.resolveUrlArtifact(artifactUri),
+      );
+      expect(
+        resolved,
+        'https://storage.googleapis.com/downloads/helium-yandex-fork.zip',
+      );
+      final readCall = backend.rpcCalls.firstWhere((c) => c.$1 == 'ReadFile');
+      expect(readCall.$2['uri'], artifactUri);
+      expect(readCall.$2['conversationId'], cloudId);
+
+      // 4. ChatStepCard renders the link card with clean name (no .url.json) and link icon.
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAgyTheme(
+            seedColor: Colors.blue,
+            brightness: Brightness.dark,
+          ),
+          home: Scaffold(
+            body: ChatStepCard(
+              step: step,
+              showThinking: false,
+              codeFontSize: 13,
+              controller: ctrl,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('helium-yandex-fork.zip'), findsOneWidget);
+      expect(find.text('helium-yandex-fork.zip.url.json'), findsNothing);
+      expect(find.text('Archive ready for download'), findsOneWidget);
+      expect(find.byIcon(Symbols.link_rounded), findsOneWidget);
     },
   );
 }

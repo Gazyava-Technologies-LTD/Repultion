@@ -978,11 +978,29 @@ class _ChatPageState extends State<_ChatPageContent> {
       return TimelineEmptyState(loading: false, message: context.tr('No matches'));
     }
 
-    void openFile(String uri) {
+    void openFileInInspector(String uri) {
       ctrl.openFile(uri);
       if (!_page.inspectorOpen || _page.inspectorTab != InspectorTab.files) {
         _page.onOpenInspectorTab(InspectorTab.files);
       }
+    }
+
+    void openFile(String uri) {
+      if (isUrlArtifactUri(uri)) {
+        unawaited(
+          ctrl
+              .openUrlArtifact(uri)
+              .then((opened) {
+                if (!opened && mounted) openFileInInspector(uri);
+              })
+              .catchError((Object e, StackTrace st) {
+                reportCaughtError('OPEN_URL_ARTIFACT', e, st, 'DEBUG');
+                if (mounted) openFileInInspector(uri);
+              }),
+        );
+        return;
+      }
+      openFileInInspector(uri);
     }
 
     final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;

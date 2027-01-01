@@ -100,6 +100,11 @@ mixin WorkspaceApi {
   Future<void> openFile(String fileUri, {bool recordHistory = true}) =>
       workspaceController.openFile(fileUri, recordHistory: recordHistory);
 
+  Future<String?> resolveUrlArtifact(String fileUri, {String? knownUrl}) =>
+      workspaceController.resolveUrlArtifact(fileUri, knownUrl: knownUrl);
+
+  Future<bool> openUrlArtifact(String fileUri, {String? knownUrl});
+
   void closeOpenedFile() => workspaceController.closeOpenedFile();
 
   void updateOpenedFileContent(String next) =>

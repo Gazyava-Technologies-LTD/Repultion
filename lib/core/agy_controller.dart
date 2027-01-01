@@ -1508,6 +1508,14 @@ class AgyController extends ControllerNotifications
   Future<void> _launchExternalUrl(String rawUrl) =>
       desktopService.launchExternalUrl(rawUrl);
 
+  @override
+  Future<bool> openUrlArtifact(String fileUri, {String? knownUrl}) async {
+    final url = await resolveUrlArtifact(fileUri, knownUrl: knownUrl);
+    if (url == null) return false;
+    await _launchExternalUrl(url);
+    return true;
+  }
+
   void _cancelQuotaRefreshTimer() => quotaService.cancelQuotaRefreshTimer();
 
   void _scheduleQuotaRefreshTimer({bool reset = false}) =>

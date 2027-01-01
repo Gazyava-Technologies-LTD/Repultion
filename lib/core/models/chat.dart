@@ -386,6 +386,95 @@ String formatCompactingElapsed(Duration elapsed) {
   return '${minutes}m ${seconds}s';
 }
 
+/// True when [uri] points to an Antigravity URL-link artifact (`.url.json` or
+/// `.url`), mirroring `HJ` in `ref_ui/main.js`.
+bool isUrlArtifactUri(String? uri) {
+  if (uri == null || uri.isEmpty) return false;
+  var clean = uri.trim();
+  final hash = clean.indexOf('#');
+  if (hash >= 0) clean = clean.substring(0, hash);
+  final query = clean.indexOf('?');
+  if (query >= 0) clean = clean.substring(0, query);
+  final lower = clean.toLowerCase();
+  return lower.endsWith('.url.json') || lower.endsWith('.url');
+}
+
+/// Strips the `.url.json` or `.url` suffix from an artifact display name,
+/// mirroring `VGb` in `ref_ui/main.js`
+/// (`helium-yandex-fork.zip.url.json` -> `helium-yandex-fork.zip`).
+String stripUrlArtifactExtension(String name) {
+  final trimmed = name.trim();
+  final lower = trimmed.toLowerCase();
+  if (lower.endsWith('.url.json') && trimmed.length > 9) {
+    return trimmed.substring(0, trimmed.length - 9);
+  }
+  if (lower.endsWith('.url') && trimmed.length > 4) {
+    return trimmed.substring(0, trimmed.length - 4);
+  }
+  return trimmed;
+}
+
+/// Extracts a safe `http://` or `https://` target URL from `.url.json`,
+/// Windows `.url` INI content, or a code-action diff snippet, mirroring `NJ`
+/// and `ZK` in `ref_ui/main.js`.
+String? extractUrlArtifactTarget(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+
+  String? validateHttpUrl(String? candidate) {
+    if (candidate == null) return null;
+    final clean = candidate.trim();
+    if (clean.isEmpty) return null;
+    final parsed = Uri.tryParse(clean);
+    if (parsed == null) return null;
+    final scheme = parsed.scheme.toLowerCase();
+    if ((scheme == 'http' || scheme == 'https') && parsed.host.isNotEmpty) {
+      return clean;
+    }
+    return null;
+  }
+
+  // 1. Direct JSON object (`{"url": "https://..."}`).
+  try {
+    final decoded = jsonDecode(trimmed);
+    if (decoded is Map) {
+      final url = validateHttpUrl(decoded['url']?.toString());
+      if (url != null) return url;
+    }
+  } on FormatException {
+    // ignore-silent-catch: raw content may be INI (.url) or unified diff text.
+  }
+
+  // 2. Strip unified diff `+ ` prefixes and re-try JSON or INI (`URL=...`).
+  final unprefixed = const LineSplitter()
+      .convert(trimmed)
+      .map((line) => line.startsWith('+ ') ? line.substring(2) : line)
+      .join('\n')
+      .trim();
+  if (unprefixed != trimmed) {
+    try {
+      final decoded = jsonDecode(unprefixed);
+      if (decoded is Map) {
+        final url = validateHttpUrl(decoded['url']?.toString());
+        if (url != null) return url;
+      }
+    } on FormatException {
+      // ignore-silent-catch: fall through to INI/regex extraction.
+    }
+  }
+
+  // 3. INI-style `.url` (`URL=https://...`).
+  for (final line in const LineSplitter().convert(unprefixed)) {
+    final match = RegExp(r'^\s*url\s*=\s*(.+)$', caseSensitive: false)
+        .firstMatch(line);
+    if (match != null) {
+      final url = validateHttpUrl(match.group(1));
+      if (url != null) return url;
+    }
+  }
+  return null;
+}
+
 class ChatStep {
   const ChatStep({
     required this.index,
@@ -405,8 +494,10 @@ class ChatStep {
     this.fileUri,
     this.exitCode,
     this.isArtifact = false,
+    this.userFacing = false,
     this.requestFeedback = false,
     this.artifactSummary = '',
+    this.artifactUrl = '',
     this.waitingForInteraction = false,
     this.requestedInteraction,
     this.mediaBase64 = const [],
@@ -441,8 +532,12 @@ class ChatStep {
   final String? fileUri;
   final int? exitCode;
   final bool isArtifact;
+  final bool userFacing;
   final bool requestFeedback;
   final String artifactSummary;
+  final String artifactUrl;
+
+  bool get isUrlArtifact => isUrlArtifactUri(fileUri);
   final bool waitingForInteraction;
   final Map<String, dynamic>? requestedInteraction;
   final List<PendingAttachment> mediaBase64;
@@ -1120,13 +1215,16 @@ class ChatStep {
         actionTitle = 'Edited';
       }
 
+      final isUrlArtifact = isUrlArtifactUri(uri);
       final fileName = shortFileName(uri);
+      final cleanFileName =
+          isUrlArtifact ? stripUrlArtifactExtension(fileName) : fileName;
       final desc = ca['description']?.toString() ??
           ca['codeInstruction']?.toString() ??
           cmdSpec?['instruction']?.toString() ??
           createSpec?['instruction']?.toString() ??
           '';
-      final displayText = fileName.isNotEmpty ? fileName : desc;
+      final displayText = cleanFileName.isNotEmpty ? cleanFileName : desc;
 
       final artifactMeta = _asStringMap(
         ca['artifactMetadata'] ?? ca['artifact_metadata'],
@@ -1135,10 +1233,29 @@ class ChatStep {
           artifactMeta?['requestFeedback'] == true ||
           artifactMeta?['request_feedback'] == true ||
           artifactMeta?['RequestFeedback'] == true;
+      final explicitUserFacing =
+          artifactMeta?['userFacing'] ??
+          artifactMeta?['user_facing'] ??
+          artifactMeta?['UserFacing'];
+      final isArtifactFile = ca['isArtifactFile'] == true || isUrlArtifact;
+      final isUserFacing =
+          isArtifactFile &&
+          (explicitUserFacing == true ||
+              (explicitUserFacing == null && isUrlArtifact));
       final artSummary =
           (artifactMeta?['summary'] ?? artifactMeta?['Summary'] ?? '')
               .toString()
               .trim();
+      final diffText = diffBuf.toString().trimRight();
+      final rawUrlSource =
+          createSpec?['replacementContent']?.toString() ??
+          createSpec?['content']?.toString() ??
+          diffText;
+      final parsedArtifactUrl = isUrlArtifact
+          ? (extractUrlArtifactTarget(rawUrlSource) ??
+                extractUrlArtifactTarget(diffText) ??
+                '')
+          : '';
 
       return ChatStep(
         index: index,
@@ -1148,11 +1265,13 @@ class ChatStep {
         title: actionTitle,
         subtitle: statStr,
         text: displayText,
-        codeOrOutput: diffBuf.toString().trimRight(),
+        codeOrOutput: diffText,
         fileUri: uri.isNotEmpty ? uri : null,
-        isArtifact: ca['isArtifactFile'] == true,
-        requestFeedback: ca['isArtifactFile'] == true && reqFeedback,
+        isArtifact: isArtifactFile,
+        userFacing: isUserFacing,
+        requestFeedback: isArtifactFile && reqFeedback,
         artifactSummary: artSummary,
+        artifactUrl: parsedArtifactUrl,
         startedAt: startedAt,
         completedAt: completedAt,
         waitingForInteraction: waiting,
@@ -1167,15 +1286,26 @@ class ChatStep {
       final rawCode = wf['codeContent']?.toString() ?? '';
       final codeContent =
           rawCode.isNotEmpty ? rawCode : (wf['content']?.toString() ?? '');
+      final isUrlArtifact = isUrlArtifactUri(uri);
+      final fileName = shortFileName(uri);
+      final displayText =
+          isUrlArtifact ? stripUrlArtifactExtension(fileName) : fileName;
+      final parsedArtifactUrl =
+          isUrlArtifact ? (extractUrlArtifactTarget(codeContent) ?? '') : '';
       return ChatStep(
         index: index,
         kind: ChatStepKind.codeAction,
         rawType: rawType,
         status: status,
-        title: wf['fileCreated'] == true ? 'Create File' : 'Write File',
-        text: shortFileName(uri),
+        title: isUrlArtifact
+            ? 'Artifact'
+            : (wf['fileCreated'] == true ? 'Create File' : 'Write File'),
+        text: displayText,
         codeOrOutput: codeContent,
         fileUri: uri.isNotEmpty ? uri : null,
+        isArtifact: isUrlArtifact,
+        userFacing: isUrlArtifact,
+        artifactUrl: parsedArtifactUrl,
         startedAt: startedAt,
         completedAt: completedAt,
         waitingForInteraction: waiting,

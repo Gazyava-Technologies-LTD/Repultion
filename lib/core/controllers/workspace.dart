@@ -120,6 +120,66 @@ class WorkspaceController {
   final Future<void> Function(String cascadeId, {bool force})?
   _warmUpCloudEnvironment;
 
+  final Map<String, String> _urlArtifactCache = {};
+
+  static String? _validatedHttpUrl(String? raw) {
+    if (raw == null) return null;
+    final clean = raw.trim();
+    if (clean.isEmpty) return null;
+    final parsed = Uri.tryParse(clean);
+    if (parsed == null) return null;
+    final scheme = parsed.scheme.toLowerCase();
+    return ((scheme == 'http' || scheme == 'https') && parsed.host.isNotEmpty)
+        ? clean
+        : null;
+  }
+
+  /// Reads and parses an Antigravity `.url.json` / `.url` artifact into its
+  /// target `http`/`https` URL, mirroring `NJ` in `ref_ui/main.js`.
+  Future<String?> resolveUrlArtifact(String fileUri, {String? knownUrl}) async {
+    final direct = _validatedHttpUrl(knownUrl);
+    if (direct != null) return direct;
+    if (!isUrlArtifactUri(fileUri)) return null;
+    final parsed = parseFileLineFragment(fileUri);
+    final path = fileUriToPath(parsed.cleanUri);
+    if (path.isEmpty) return null;
+    final normalizedUri = parsed.cleanUri.startsWith('file://')
+        ? parsed.cleanUri
+        : pathToFileUri(path);
+    final cloudId = activeCloudConversationId;
+    final cacheKey = '${cloudId ?? ''}\x00$normalizedUri';
+    final cached = _urlArtifactCache[cacheKey];
+    if (cached != null) return cached;
+
+    try {
+      final preferServer =
+          cloudId != null ||
+          (_session.activeRemoteId != null &&
+              _session.activeRemoteId!.isNotEmpty);
+      List<int>? bytes;
+      if (!preferServer) {
+        bytes = await readWorkingFile(File(path), limit: 64 * 1024);
+      }
+      if (bytes == null && _session.serverStatus.isRunning) {
+        bytes = await _readServerFile(normalizedUri, maxBytes: 64 * 1024);
+      }
+      if (bytes == null || bytes.isEmpty) return null;
+      final url = extractUrlArtifactTarget(
+        utf8.decode(bytes, allowMalformed: true),
+      );
+      if (url != null) {
+        if (_urlArtifactCache.length >= 256) {
+          _urlArtifactCache.remove(_urlArtifactCache.keys.first);
+        }
+        _urlArtifactCache[cacheKey] = url;
+      }
+      return url;
+    } catch (e) {
+      _reportCaught('URL_ARTIFACT_READ', e, null, 'DEBUG');
+      return null;
+    }
+  }
+
   static bool _isVmNotRunningError(Object error) {
     final msg = error.toString().toLowerCase();
     return msg.contains('vmnotrunning') ||
@@ -433,6 +493,7 @@ class WorkspaceController {
     _vcsWorkspaceUri = null;
     _vcsConversationId = null;
     _vcsState = const VcsState();
+    _urlArtifactCache.clear();
     if (stream != null) _stopWatch(stream);
     _releaseInactiveCaches();
   }
