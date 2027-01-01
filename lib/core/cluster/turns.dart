@@ -512,9 +512,6 @@ class ClusterTurns {
         },
       );
 
-      final plannerModeEnum = isCoordinator || _controller.plannerMode == 'fast'
-          ? 'CONVERSATIONAL_PLANNER_MODE_NO_PLANNING'
-          : 'CONVERSATIONAL_PLANNER_MODE_DEFAULT';
       final effectivePreset = isCoordinator
           ? 'AGENT_PERMISSION_PRESET_AUTO'
           : workspaceMode == HarnessWorkspaceMode.readOnly
@@ -538,10 +535,7 @@ class ClusterTurns {
           'plannerConfig': {
             'planModel': ?startModelEnum,
             'requestedModel': ?plannerRequestedModel,
-            'conversational': {
-              'plannerMode': plannerModeEnum,
-              'agenticMode': !isCoordinator,
-            },
+            'supportsLatexRendering': true,
             'toolConfig': {
               'permissionConfig': {
                 'effectivePermissionPreset': effectivePreset,
@@ -551,6 +545,16 @@ class ClusterTurns {
                   'autoExecutionPolicy': autoExecPolicy,
                 },
               },
+            },
+          },
+          'conversationHistoryConfig': const <String, dynamic>{},
+        },
+        'customAgentSpec': {
+          'builtinAgent': {
+            'defaultAgent': {
+              'isGoogle': false,
+              'isInteractive': !isCoordinator,
+              'surface': 'AGENT_SURFACE_HUB',
             },
           },
         },

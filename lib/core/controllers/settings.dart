@@ -152,8 +152,14 @@ class SettingsController {
     if (jsonEquals(settings.toJsonPatch(), geminiUserSettings.toJsonPatch())) {
       return;
     }
+    final useAiCreditsChanged =
+        settings.useAiCredits != geminiUserSettings.useAiCredits;
     geminiUserSettings = settings;
     _notify({ChangeSlice.settings});
+    if (useAiCreditsChanged && _session.serverStatus.isRunning) {
+      final refresh = _refreshSlashCommands;
+      if (refresh != null) unawaited(refresh());
+    }
   }
 
   Future<void> updateGeminiUserSettings(GeminiUserSettings next) {

@@ -945,7 +945,7 @@ class AgyController extends ControllerNotifications
     reportCaught: _reportCaught,
     setExecutionMode: setExecutionMode,
     callStartNewDraft: startNewDraft,
-    readPlannerMode: () => plannerMode,
+    readUseAiCredits: () => geminiUserSettings.useAiCredits,
     readEffectivePermissionPreset: () => effectivePermissionPreset,
     recordBreadcrumb: _tray.recordBreadcrumb,
     trajectory: _trajectory,
@@ -1116,14 +1116,21 @@ class AgyController extends ControllerNotifications
     updateClientSettings: updateClientSettings,
     callFindPluginForMcpServer: findPluginForMcpServer,
     readSelectedModelOption: () => selectedModelOption,
-    buildSlashCommandCascadeConfig: (model) => Map<String, dynamic>.from(
-      _buildMessageRequest(
-            isCloud: activeIsCloud,
-            model: model,
-            cascadeId: activeCascadeId,
-          )['cascadeConfig']
-          as Map,
-    ),
+    buildSlashCommandRequest: (model) {
+      final request = _buildMessageRequest(
+        isCloud: activeIsCloud,
+        model: model,
+        cascadeId: activeCascadeId,
+      );
+      return {
+        'cascadeConfig': Map<String, dynamic>.from(
+          request['cascadeConfig'] as Map,
+        ),
+        'customAgentSpec': Map<String, dynamic>.from(
+          request['customAgentSpec'] as Map,
+        ),
+      };
+    },
   );
 
   @override

@@ -32,7 +32,7 @@ class ChatController {
     required this._reportCaught,
     required this._setExecutionMode,
     required this._callStartNewDraft,
-    required this._readPlannerMode,
+    required this._readUseAiCredits,
     required this._readEffectivePermissionPreset,
     required this._recordBreadcrumb,
     required this._trajectory,
@@ -80,7 +80,7 @@ class ChatController {
   final void Function(String) _setExecutionMode;
   final void Function({bool preserveDraft, ProjectItem? project})
   _callStartNewDraft;
-  final String Function() _readPlannerMode;
+  final bool Function() _readUseAiCredits;
   final String Function() _readEffectivePermissionPreset;
   final void Function(String) _recordBreadcrumb;
   final TrajectoryController _trajectory;
@@ -413,6 +413,7 @@ class ChatController {
     final execEnum = execModel?.validPlanModelEnum;
     final customOverride = model?.customModelInfoOverride;
     final customModelName = customOverride?['modelName']?.toString().trim();
+    final useAiCredits = _readUseAiCredits();
     final plannerConfig = <String, dynamic>{
       'planModel': ?planModel,
       'requestedModel': ?requestedModel,
@@ -423,10 +424,7 @@ class ChatController {
       if (execEnum != null)
         'planExecuteConfig': {'executionModel': execEnum},
       'supportsLatexRendering': true,
-      'conversational': {
-        'plannerMode': 'CONVERSATIONAL_PLANNER_MODE_DEFAULT',
-        'agenticMode': _readPlannerMode() != 'fast',
-      },
+      if (useAiCredits) 'useAiCredits': true,
       if (!isCloud)
         'toolConfig': {
           'permissionConfig': {
@@ -441,7 +439,20 @@ class ChatController {
     };
     return {
       'deliveryStrategy': 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION',
-      'cascadeConfig': {'plannerConfig': plannerConfig},
+      'cascadeConfig': {
+        'plannerConfig': plannerConfig,
+        'conversationHistoryConfig': const <String, dynamic>{},
+      },
+      'customAgentSpec': {
+        'builtinAgent': {
+          'defaultAgent': {
+            'isGoogle': false,
+            'isInteractive': true,
+            'surface': 'AGENT_SURFACE_HUB',
+            if (execEnum != null) 'planExecute': true,
+          },
+        },
+      },
     };
   }
 

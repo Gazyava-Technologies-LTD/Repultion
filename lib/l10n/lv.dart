@@ -563,8 +563,6 @@ const latvian = <String, String>{
       'Neizdevās atvērt mapes izvēles logu — {0}',
   'Failed to save diagnostics: {0}': 'Neizdevās saglabāt diagnostiku — {0}',
   'Fast': 'Ātrais',
-  'Fast mode (click to switch to Planning)':
-      'Ātrais režīms (noklikšķiniet, lai pārslēgtos uz plānošanu)',
   'Featured': 'Ieteiktie',
   'Fetch': 'Iegūt',
   'File': 'Fails',
@@ -921,8 +919,6 @@ const latvian = <String, String>{
       'Plāns gatavs. Ja vajag, rediģējiet apakšuzdevumus un sāciet izpildi.',
   'Plan review': 'Plāna pārskatīšana',
   'Planning': 'Plānošana',
-  'Planning mode (click to switch to Fast)':
-      'Plānošanas režīms (noklikšķiniet, lai pārslēgtos uz ātro režīmu)',
   'Play a system chime for alerts (synced with config.json).':
       'Atskaņot sistēmas skaņu (sinhronizē ar config.json).',
   'Plugin': 'Spraudnis',

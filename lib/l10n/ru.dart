@@ -841,8 +841,6 @@ const russian = <String, String>{
   'Failed to open folder picker: {0}': 'Не удалось открыть выбор папки: {0}',
   'Failed to save diagnostics: {0}': 'Не удалось сохранить диагностику: {0}',
   'Fast': 'Быстрый',
-  'Fast mode (click to switch to Planning)':
-      'Быстрый режим (нажмите для переключения на Планирование)',
   'Featured': 'Рекомендуемые',
   'Fetch': 'Fetch',
   'File': 'Файл',
@@ -1206,8 +1204,6 @@ const russian = <String, String>{
       'План готов — при необходимости отредактируйте подзадачи и запустите.',
   'Plan review': 'Проверка плана',
   'Planning': 'Планирование',
-  'Planning mode (click to switch to Fast)':
-      'Режим планирования (нажмите для переключения на Быстрый)',
   'Play a system chime for alerts (synced with config.json).':
       'Проигрывать системный звук при уведомлениях (синхронизируется с config.json).',
   'Plugin': 'Плагин',

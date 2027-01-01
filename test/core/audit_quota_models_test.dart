@@ -411,12 +411,26 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 30));
       expect(slashCalls(), hasLength(baselineCount));
 
-      // Changing planner mode must refresh GetSlashCommands with agenticMode=false.
-      ctrl.setPlannerMode('fast');
+      // Enabling useAiCredits must refresh GetSlashCommands with useAiCredits=true,
+      // conversationHistoryConfig, customAgentSpec, and without legacy conversational.
+      await ctrl.updateGeminiUserSettings(
+        ctrl.geminiUserSettings.copyWith(useAiCredits: true),
+      );
       await pumpUntil(() => slashCalls().length == baselineCount + 1);
-      final plannerConfig =
-          (slashCalls().last['cascadeConfig'] as Map)['plannerConfig'] as Map;
-      expect((plannerConfig['conversational'] as Map)['agenticMode'], isFalse);
+      final cascadeConfig = slashCalls().last['cascadeConfig'] as Map;
+      final plannerConfig = cascadeConfig['plannerConfig'] as Map;
+      expect(plannerConfig.containsKey('conversational'), isFalse);
+      expect(plannerConfig['useAiCredits'], isTrue);
+      expect(cascadeConfig['conversationHistoryConfig'], isEmpty);
+      expect(slashCalls().last['customAgentSpec'], {
+        'builtinAgent': {
+          'defaultAgent': {
+            'isGoogle': false,
+            'isInteractive': true,
+            'surface': 'AGENT_SURFACE_HUB',
+          },
+        },
+      });
 
       // Changing execution mode must refresh GetSlashCommands (cloud omits toolConfig).
       ctrl.setExecutionMode('cloud');

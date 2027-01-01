@@ -291,7 +291,7 @@ class _ChatPageState extends State<_ChatPageContent> {
   ///   `queuedMessages`, `creatingConversation`.
   /// - `serverChanges`: `selectedModelOption`, `models`, `quotaGroups`,
   ///   `serverStatus`, `authStatus`, remote/cloud status.
-  /// - `settingsChanges`: `conversationMaxWidth`, `plannerMode`,
+  /// - `settingsChanges`: `conversationMaxWidth`,
   ///   `effectivePermissionPreset`, `sendKeyMode`, `queuedMessageDelivery`.
   /// - `workspaceChanges` / `sidebarChanges` (when drafting): `draftProject`,
   ///   `visibleProjects`, `vcsState.currentRef`, mention candidates.

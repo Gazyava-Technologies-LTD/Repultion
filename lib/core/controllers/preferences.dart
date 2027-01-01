@@ -68,12 +68,8 @@ class ServerPreferences {
 
   void setPlannerMode(String mode) {
     if (mode != 'planning' && mode != 'fast') return;
-    final changed = _session.settings.plannerMode != mode;
     updateClientSettings(_session.settings.copyWith(plannerMode: mode));
     _notify({ChangeSlice.mainConversation});
-    if (changed && _session.serverStatus.isRunning) {
-      unawaited(_refreshSlashCommands());
-    }
   }
 
   void setExecutionMode(String mode) {

@@ -145,11 +145,45 @@ void main() {
     final send = backend.calls.firstWhere(
       (c) => c.method == 'SendUserCascadeMessage',
     );
-    final planner =
-        (send.body['cascadeConfig'] as Map)['plannerConfig'] as Map;
+    final cascadeCfg = send.body['cascadeConfig'] as Map;
+    final planner = cascadeCfg['plannerConfig'] as Map;
     expect(planner['planModel'], 'MODEL_ORCHESTRATOR_NEON');
     expect(planner['planExecuteConfig'], {
       'executionModel': 'MODEL_HELIUM_LOW',
+    });
+    expect(planner.containsKey('conversational'), isFalse);
+    expect(cascadeCfg['conversationHistoryConfig'], isEmpty);
+    expect(send.body['customAgentSpec'], {
+      'builtinAgent': {
+        'defaultAgent': {
+          'isGoogle': false,
+          'isInteractive': true,
+          'surface': 'AGENT_SURFACE_HUB',
+          'planExecute': true,
+        },
+      },
+    });
+
+    // Non-orchestrator model omits planExecuteConfig and planExecute.
+    await ctrl.selectConversation('regular-1');
+    await flush();
+    ctrl.selectModel(helium);
+    backend.calls.clear();
+    await ctrl.sendMessage('Regular turn');
+    final regular = backend.calls.firstWhere(
+      (c) => c.method == 'SendUserCascadeMessage',
+    );
+    final regularPlanner =
+        (regular.body['cascadeConfig'] as Map)['plannerConfig'] as Map;
+    expect(regularPlanner.containsKey('planExecuteConfig'), isFalse);
+    expect(regular.body['customAgentSpec'], {
+      'builtinAgent': {
+        'defaultAgent': {
+          'isGoogle': false,
+          'isInteractive': true,
+          'surface': 'AGENT_SURFACE_HUB',
+        },
+      },
     });
   });
 

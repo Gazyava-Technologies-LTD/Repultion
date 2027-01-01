@@ -41,7 +41,7 @@ class PluginController {
     required this._updateClientSettings,
     required this._callFindPluginForMcpServer,
     required this._readSelectedModelOption,
-    required this._buildSlashCommandCascadeConfig,
+    required this._buildSlashCommandRequest,
   });
 
   final ServerSession _session;
@@ -72,7 +72,7 @@ class PluginController {
   final PluginItem? Function(McpServerItem) _callFindPluginForMcpServer;
   final ModelOption? Function() _readSelectedModelOption;
   final Map<String, dynamic> Function(ModelOption model)
-  _buildSlashCommandCascadeConfig;
+  _buildSlashCommandRequest;
 
   late final access = PluginAccess(
     session: _session,
@@ -1069,8 +1069,8 @@ class PluginController {
       }
       return;
     }
-    final cascadeConfig = _buildSlashCommandCascadeConfig(model);
-    final configKey = jsonEncode(cascadeConfig);
+    final slashRequest = _buildSlashCommandRequest(model);
+    final configKey = jsonEncode(slashRequest);
     if (!force &&
         (configKey == _lastSlashConfigKey ||
             configKey == _inFlightSlashConfigKey)) {
@@ -1086,9 +1086,7 @@ class PluginController {
     final request = ++_slashCommandsRequest;
     _inFlightSlashConfigKey = configKey;
     try {
-      final cmds = await _rpc('GetSlashCommands', {
-        'cascadeConfig': cascadeConfig,
-      });
+      final cmds = await _rpc('GetSlashCommands', slashRequest);
       if (_session.disposed ||
           context != _session.serverContext ||
           request != _slashCommandsRequest) {

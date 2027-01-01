@@ -1779,7 +1779,6 @@ class ChatComposerState extends State<ChatComposer> {
                 final labelWidth =
                     MediaQuery.textScalerOf(context).scale(12) / 12;
                 final compact = constraints.maxWidth < 460 + 90 * labelWidth;
-                final isFast = ctrl.plannerMode == 'fast';
                 return Row(
                   children: [
                     Expanded(
@@ -1844,52 +1843,6 @@ class ChatComposerState extends State<ChatComposer> {
                               ctrl.refreshQuota(forceRefresh: true);
                               ctrl.refreshModels();
                             },
-                          ),
-                          Tooltip(
-                            message: isFast
-                                ? context.tr('Fast mode (click to switch to Planning)')
-                                : context.tr('Planning mode (click to switch to Fast)'),
-                            child: InkWell(
-                              borderRadius: ExpressiveShape.radius(
-                                ExpressiveShape.full,
-                              ),
-                              onTap: () => ctrl.setPlannerMode(
-                                isFast ? 'planning' : 'fast',
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 5,
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      isFast
-                                          ? Symbols.bolt_rounded
-                                          : Symbols.architecture_rounded,
-                                      size: 16,
-                                      color: isFast
-                                          ? scheme.primary
-                                          : scheme.onSurfaceVariant,
-                                    ),
-                                    if (!compact) ...[
-                                      const SizedBox(width: 4),
-                                      Text(
-                                        isFast ? context.tr('Fast') : context.tr('Planning'),
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .labelMedium
-                                            ?.copyWith(
-                                              color: scheme.onSurfaceVariant,
-                                              fontWeight: FontWeight.w500,
-                                            ),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ),
-                            ),
                           ),
                           PermissionPickerButton(
                             compact: compact,
