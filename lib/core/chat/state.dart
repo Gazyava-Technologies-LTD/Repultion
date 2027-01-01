@@ -364,6 +364,14 @@ class ConversationState {
       SplayTreeMap<int, ChatStep>();
 
   bool loadingConversation = false;
+  bool loadingOlderSteps = false;
+  int activeTotalStepCount = 0;
+
+  int get activeEarliestLoadedStepIndex =>
+      activeStepsByIndex.isEmpty ? 0 : activeStepsByIndex.keys.first;
+
+  bool get hasOlderSteps =>
+      activeStepsByIndex.isNotEmpty && activeEarliestLoadedStepIndex > 0;
 
   final SplayTreeMap<int, ChatStep> activeStepsByIndex =
       SplayTreeMap<int, ChatStep>();

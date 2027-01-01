@@ -2237,4 +2237,5 @@ const russian = <String, String>{
   'Saved {0}': 'Сохранено: {0}',
   'Download failed: {0}': 'Ошибка скачивания: {0}',
   'Files affected ({0})': 'Затронутые файлы ({0})',
+  'Load earlier messages ({0})': 'Загрузить ранние сообщения ({0})',
 };

@@ -298,6 +298,8 @@ class StreamSubscriptions {
         'subscriberId': split
             ? 'agy_client_flutter_split'
             : 'agy_client_flutter',
+        'initialStepsPageBounds': const {'startIndex': -50},
+        'trajectoryVerbosity': 'CLIENT_TRAJECTORY_VERBOSITY_PROD_UI',
       },
       force: force,
     );

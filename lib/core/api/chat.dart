@@ -194,6 +194,15 @@ mixin ChatApi {
 
   bool get loadingConversation => conversationState.loadingConversation;
 
+  bool get loadingOlderSteps => conversationState.loadingOlderSteps;
+
+  bool get hasOlderSteps => conversationState.hasOlderSteps;
+
+  int get activeEarliestLoadedStepIndex =>
+      conversationState.activeEarliestLoadedStepIndex;
+
+  int get activeTotalStepCount => conversationState.activeTotalStepCount;
+
   List<ChatStep> get activeSteps => conversationState.activeSteps;
 
   List<ChatStep> get activeVisibleSteps => conversationState.activeVisibleSteps;
@@ -419,6 +428,14 @@ mixin ChatApi {
 
   Future<void> reloadActiveConversation() =>
       chatController.reloadActiveConversation();
+
+  Future<bool> loadOlderTrajectorySteps({
+    int pageSize = 50,
+    bool split = false,
+  }) => chatController.loadOlderTrajectorySteps(
+    pageSize: pageSize,
+    split: split,
+  );
 
   void startNewDraft({ProjectItem? project, bool preserveDraft = false}) =>
       chatController.startNewDraft(

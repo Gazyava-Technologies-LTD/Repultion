@@ -965,8 +965,16 @@ class TrajectoryController {
       var waitingStep = false;
       final wasLoading = _state.loadingConversation;
       if (mainUpd != null) {
+        final stepsUpd = mainUpd['stepsUpdate'];
+        if (stepsUpd is Map) {
+          final totalLen =
+              (stepsUpd['totalLength'] ?? stepsUpd['total_length']) as num?;
+          if (totalLen != null && totalLen.toInt() > _state.activeTotalStepCount) {
+            _state.activeTotalStepCount = totalLen.toInt();
+          }
+        }
         for (final (index: stepIdx, raw: stepMap) in _indexedSteps(
-          mainUpd['stepsUpdate'],
+          stepsUpd,
         )) {
           final previousStep = _state.activeStepsByIndex[stepIdx];
           if (previousStep != null && jsonEquals(previousStep.raw, stepMap)) {

@@ -1028,9 +1028,38 @@ class _ChatPageState extends State<_ChatPageContent> {
         !ctrl.activeGenerating &&
         (bgRunningCount > 0 || activeGoalCount > 0) &&
         latestFinalResponseEntryIndex != null;
-    return Stack(
+    return Column(
       children: [
-        ChatTimelineView(
+        if (ctrl.hasOlderSteps)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Center(
+              child: TextButton.icon(
+                key: const ValueKey('load_older_steps_button'),
+                onPressed: ctrl.loadingOlderSteps
+                    ? null
+                    : () => unawaited(ctrl.loadOlderTrajectorySteps()),
+                icon: ctrl.loadingOlderSteps
+                    ? const SizedBox.square(
+                        dimension: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          padding: EdgeInsets.zero,
+                        ),
+                      )
+                    : const Icon(Symbols.history_rounded, size: 15),
+                label: Text(
+                  context.tr('Load earlier messages ({0})', [
+                    ctrl.activeEarliestLoadedStepIndex,
+                  ]),
+                ),
+              ),
+            ),
+          ),
+        Expanded(
+          child: Stack(
+            children: [
+              ChatTimelineView(
           key: _timelineViewKey,
           scopeId: (ctrl.activeCascadeId, _conversationSelectionRevision),
           scrollController: _scrollCtrl,
@@ -1219,8 +1248,11 @@ class _ChatPageState extends State<_ChatPageContent> {
           builder: (context, show, child) =>
               show ? child! : const SizedBox.shrink(),
         ),
-        if (contentWidth >= 420 && _chatSearchQuery.isEmpty)
-          _buildTurnNavigator(entries),
+              if (contentWidth >= 420 && _chatSearchQuery.isEmpty)
+                _buildTurnNavigator(entries),
+            ],
+          ),
+        ),
       ],
     );
   }

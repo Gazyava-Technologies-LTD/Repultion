@@ -558,6 +558,8 @@ class ChatController {
     }
     _state.loadingConversation = !restoredFromCache && !preserveSameChatState;
     if (switching || forceReload) {
+      _state.activeTotalStepCount = 0;
+      _state.loadingOlderSteps = false;
       _state.activeStepsByIndex.clear();
       if (restoredFromCache) {
         _state.activeStepsByIndex.addAll(cached.steps);
@@ -762,6 +764,52 @@ class ChatController {
     _notify({ChangeSlice.mainConversation});
   }
 
+  /// Requests an older page of trajectory steps via
+  /// `RequestAgentStatePageUpdate` (`ref_ui/main.js` `Yda`).
+  Future<bool> loadOlderTrajectorySteps({
+    int pageSize = 50,
+    bool split = false,
+  }) async {
+    final cascadeId = split ? _state.splitCascadeId : _state.activeCascadeId;
+    if (cascadeId == null ||
+        cascadeId.isEmpty ||
+        !_session.serverStatus.isRunning) {
+      return false;
+    }
+    if (!split && _state.loadingOlderSteps) return false;
+    final steps = split ? _state.splitStepsByIndex : _state.activeStepsByIndex;
+    if (steps.isEmpty) return false;
+    final earliest = steps.keys.first;
+    if (earliest <= 0) return false;
+    final startIndex = (earliest - pageSize).clamp(0, earliest);
+    final context = _session.serverContext;
+    if (!split) {
+      _state.loadingOlderSteps = true;
+      _notify({ChangeSlice.mainConversation});
+    }
+    try {
+      await _rpc('RequestAgentStatePageUpdate', {
+        'conversationId': cascadeId,
+        'subscriberId': split
+            ? 'agy_client_flutter_split'
+            : 'agy_client_flutter',
+        'stepPageBounds': {
+          'startIndex': startIndex,
+          'endIndexExclusive': earliest,
+        },
+      });
+      return !_session.disposed && context == _session.serverContext;
+    } catch (e) {
+      _reportCaught('TRAJECTORY_PAGE', e, null, 'DEBUG');
+      return false;
+    } finally {
+      if (!split && !_session.disposed && context == _session.serverContext) {
+        _state.loadingOlderSteps = false;
+        _notify({ChangeSlice.mainConversation});
+      }
+    }
+  }
+
   Future<void> reloadActiveConversation() async {
     final cid = _state.activeCascadeId;
     if (cid == null || !_session.serverStatus.isRunning) return;
@@ -787,6 +835,8 @@ class ChatController {
     final switching = _state.activeCascadeId != null;
     _state.activeCascadeId = null;
     _state.loadingConversation = false;
+    _state.loadingOlderSteps = false;
+    _state.activeTotalStepCount = 0;
     _state.draftProject =
         project ??
         (preserveDraft && hasUnsentDraft ? _state.draftProject : null);
@@ -1982,6 +2032,8 @@ class ChatController {
     _state.seededSummaryStreamIds.clear();
     _state.clearActiveBackgroundTasks();
     _state.loadingConversation = false;
+    _state.loadingOlderSteps = false;
+    _state.activeTotalStepCount = 0;
     _state.busy = false;
     _state.sideQuestionEntries.clear();
     _state.sideQuestionParentIds.clear();

@@ -7,7 +7,7 @@ import '../helpers/fake_backend.dart';
 import '../helpers/test_controller.dart';
 
 class _ParityBackend extends FakeNativeBackend {
-  _ParityBackend() : super(serverState: 'running');
+  _ParityBackend() : super(serverState: 'running', supportsEventWakeup: true);
 
   final List<(String method, Map<String, dynamic> body)> rpcCalls = [];
   final List<(String streamId, String method, Map<String, dynamic> body)>
@@ -137,5 +137,80 @@ void main() {
     final focus2 = hb2.last.$2['localFocus'] as Map<String, dynamic>;
     expect(focus2['cascadeIds'], ['conv-a']);
     expect(focus2['windowFocused'], isFalse);
+  });
+
+  test('StreamAgentStateUpdates sends initialStepsPageBounds and loadOlderTrajectorySteps calls RequestAgentStatePageUpdate', () async {
+    final backend = _ParityBackend();
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    backend.streamCalls.clear();
+    await ctrl.selectConversation('conv-paged');
+
+    final stateStream = backend.streamCalls.firstWhere(
+      (s) => s.$2 == 'StreamAgentStateUpdates',
+    );
+    expect(
+      stateStream.$3['initialStepsPageBounds'],
+      equals({'startIndex': -50}),
+    );
+    expect(
+      stateStream.$3['trajectoryVerbosity'],
+      'CLIENT_TRAJECTORY_VERBOSITY_PROD_UI',
+    );
+
+    // Emit a paged stream frame starting at step index 120 out of 170 total.
+    backend.enqueueEvent(
+      CoreEvent(
+        type: 'streamMessage',
+        raw: {
+          'streamId': 'agent_state',
+          'payload': {
+            'update': {
+              'conversationId': 'conv-paged',
+              'mainTrajectoryUpdate': {
+                'stepsUpdate': {
+                  'indices': [120, 121],
+                  'steps': [
+                    {
+                      'type': 'CORTEX_STEP_TYPE_USER_INPUT',
+                      'userInput': {
+                        'items': [
+                          {'text': 'older message'},
+                        ],
+                      },
+                    },
+                    {
+                      'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+                      'plannerResponse': {'response': 'older reply'},
+                    },
+                  ],
+                  'totalLength': 170,
+                },
+              },
+            },
+          },
+        },
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(ctrl.hasOlderSteps, isTrue);
+    expect(ctrl.activeEarliestLoadedStepIndex, 120);
+    expect(ctrl.activeTotalStepCount, 170);
+
+    backend.rpcCalls.clear();
+    final ok = await ctrl.loadOlderTrajectorySteps(pageSize: 50);
+    expect(ok, isTrue);
+    final pageCall = backend.rpcCalls.firstWhere(
+      (c) => c.$1 == 'RequestAgentStatePageUpdate',
+    );
+    expect(pageCall.$2['conversationId'], 'conv-paged');
+    expect(pageCall.$2['subscriberId'], 'agy_client_flutter');
+    expect(
+      pageCall.$2['stepPageBounds'],
+      equals({'startIndex': 70, 'endIndexExclusive': 120}),
+    );
   });
 }
