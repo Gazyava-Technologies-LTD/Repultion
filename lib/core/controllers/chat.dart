@@ -962,6 +962,35 @@ class ChatController {
     }
   }
 
+  Future<List<RevertFilePreview>> getRevertPreview(int stepIndex) async {
+    final id = _state.activeCascadeId;
+    if (id == null || !_session.serverStatus.isRunning || stepIndex < 0) {
+      return const [];
+    }
+    final context = _session.serverContext;
+    try {
+      final resp = await _rpc('GetRevertPreview', {
+        'cascadeId': id,
+        'stepIndex': stepIndex,
+      });
+      if (_session.disposed || context != _session.serverContext) {
+        return const [];
+      }
+      final raw =
+          (resp['codeEditPreviews'] ?? resp['code_edit_previews'])
+              as List<dynamic>? ??
+          const [];
+      return raw
+          .whereType<Map<String, dynamic>>()
+          .map(RevertFilePreview.fromJson)
+          .nonNulls
+          .toList();
+    } catch (e) {
+      _reportCaught('REVERT_PREVIEW', e, null, 'DEBUG');
+      return const [];
+    }
+  }
+
   Future<bool> revertToStep(
     int stepIndex, {
     bool conversationOnly = false,
@@ -1352,6 +1381,12 @@ class ChatController {
   Future<void> cancelActiveCascade() async {
     final id = _state.activeCascadeId;
     if (id == null || !_session.serverStatus.isRunning) return;
+    final hasRunningSubagents =
+        _state.summaryFor(id)?.hasRunningSubagents == true;
+    if (hasRunningSubagents) {
+      await forceStopCascadeTree(cascadeId: id);
+      return;
+    }
     final addedCancel = _state.userCancelledCascadeIds.add(id);
     final context = _session.serverContext;
     try {
@@ -1361,6 +1396,49 @@ class ChatController {
       if (_session.disposed || context != _session.serverContext) return;
       _session.lastError = e.toString();
       _notify({});
+    }
+  }
+
+  Future<List<String>> forceStopCascadeTree({String? cascadeId}) async {
+    final id = (cascadeId ?? _state.activeCascadeId)?.trim();
+    if (id == null || id.isEmpty || !_session.serverStatus.isRunning) {
+      return const [];
+    }
+    final addedCancel = _state.userCancelledCascadeIds.add(id);
+    final context = _session.serverContext;
+    try {
+      final resp = await _rpc('ForceStopCascadeTree', {'conversationId': id});
+      if (_session.disposed || context != _session.serverContext) {
+        return const [];
+      }
+      final raw =
+          (resp['stoppedConversationIds'] ??
+                  resp['stopped_conversation_ids'])
+              as List<dynamic>? ??
+          const [];
+      return raw.map((e) => e.toString()).where((s) => s.isNotEmpty).toList();
+    } catch (e) {
+      if (e.toString().toLowerCase().contains('unimplemented')) {
+        try {
+          await _rpc('CancelCascadeInvocation', {'cascadeId': id});
+          return [id];
+        } catch (fallbackErr) {
+          if (addedCancel) _state.userCancelledCascadeIds.remove(id);
+          if (_session.disposed || context != _session.serverContext) {
+            return const [];
+          }
+          _session.lastError = fallbackErr.toString();
+          _notify({});
+          return const [];
+        }
+      }
+      if (addedCancel) _state.userCancelledCascadeIds.remove(id);
+      if (_session.disposed || context != _session.serverContext) {
+        return const [];
+      }
+      _session.lastError = e.toString();
+      _notify({});
+      return const [];
     }
   }
 

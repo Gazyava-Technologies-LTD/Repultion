@@ -429,6 +429,9 @@ mixin ChatApi {
   Future<String?> createNewConversation({String? workspaceUri}) =>
       chatController.createNewConversation(workspaceUri: workspaceUri);
 
+  Future<List<RevertFilePreview>> getRevertPreview(int stepIndex) =>
+      chatController.getRevertPreview(stepIndex);
+
   Future<bool> revertToStep(int stepIndex, {bool conversationOnly = false}) =>
       chatController.revertToStep(
         stepIndex,
@@ -502,6 +505,9 @@ mixin ChatApi {
   );
 
   Future<void> cancelActiveCascade() => chatController.cancelActiveCascade();
+
+  Future<List<String>> forceStopCascadeTree({String? cascadeId}) =>
+      chatController.forceStopCascadeTree(cascadeId: cascadeId);
 
   Future<void> deleteConversation(String cascadeId) =>
       chatController.deleteConversation(cascadeId);

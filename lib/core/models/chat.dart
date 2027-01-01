@@ -552,6 +552,29 @@ class ArtifactSnapshot {
   }
 }
 
+/// Preview entry returned by `GetRevertPreview` (`CodeEditRevertPreview`).
+class RevertFilePreview {
+  const RevertFilePreview({
+    required this.fileUri,
+    this.actionType = '',
+  });
+
+  final String fileUri;
+  final String actionType;
+
+  String get displayName => shortFileName(fileUri);
+
+  static RevertFilePreview? fromJson(Map<String, dynamic> json) {
+    final uri = (json['fileUri'] ?? json['file_uri'] ?? '').toString().trim();
+    if (uri.isEmpty) return null;
+    return RevertFilePreview(
+      fileUri: uri,
+      actionType:
+          (json['actionType'] ?? json['action_type'] ?? '').toString().trim(),
+    );
+  }
+}
+
 class ChatStep {
   const ChatStep({
     required this.index,

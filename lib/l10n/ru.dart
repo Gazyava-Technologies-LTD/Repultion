@@ -2236,4 +2236,5 @@ const russian = <String, String>{
   'Save file as': 'Сохранить файл как',
   'Saved {0}': 'Сохранено: {0}',
   'Download failed: {0}': 'Ошибка скачивания: {0}',
+  'Files affected ({0})': 'Затронутые файлы ({0})',
 };

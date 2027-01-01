@@ -1927,4 +1927,5 @@ const latvian = <String, String>{
   'Save file as': 'Saglabāt failu kā',
   'Saved {0}': 'Saglabāts: {0}',
   'Download failed: {0}': 'Lejupielāde neizdevās: {0}',
+  'Files affected ({0})': 'Skartie faili ({0})',
 };
