@@ -2228,4 +2228,6 @@ const russian = <String, String>{
   'Exact local token count (unaffected by shared quota).':
       'Точный локальный подсчёт токенов (не зависит от общего лимита).',
   'Remote environment is stopped.': 'Удалённая среда остановлена.',
+  'Forking is not supported in Cloud conversations.':
+      'Ответвление разговора не поддерживается в облачных диалогах.',
 };

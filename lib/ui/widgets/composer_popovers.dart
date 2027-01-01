@@ -13,20 +13,20 @@ class AddContextButton extends StatefulWidget {
     super.key,
     required this.enabled,
     required this.onPickFiles,
-    required this.onPickFolder,
+    this.onPickFolder,
     required this.onInsertMention,
     required this.onInsertAction,
-    required this.onInsertBrowser,
-    required this.onSetupDrive,
+    this.onInsertBrowser,
+    this.onSetupDrive,
   });
 
   final bool enabled;
   final VoidCallback onPickFiles;
-  final VoidCallback onPickFolder;
+  final VoidCallback? onPickFolder;
   final VoidCallback onInsertMention;
   final VoidCallback onInsertAction;
-  final VoidCallback onInsertBrowser;
-  final VoidCallback onSetupDrive;
+  final VoidCallback? onInsertBrowser;
+  final VoidCallback? onSetupDrive;
 
   @override
   State<AddContextButton> createState() => _AddContextButtonState();
@@ -138,15 +138,16 @@ class _AddContextButtonState extends State<AddContextButton> {
                           widget.onPickFiles();
                         },
                       ),
-                      _row(
-                        context,
-                        icon: Symbols.folder_rounded,
-                        label: context.tr('Folder'),
-                        onTap: () {
-                          _close();
-                          widget.onPickFolder();
-                        },
-                      ),
+                      if (widget.onPickFolder != null)
+                        _row(
+                          context,
+                          icon: Symbols.folder_rounded,
+                          label: context.tr('Folder'),
+                          onTap: () {
+                            _close();
+                            widget.onPickFolder!();
+                          },
+                        ),
                       _row(
                         context,
                         icon: Symbols.alternate_email_rounded,
@@ -165,32 +166,35 @@ class _AddContextButtonState extends State<AddContextButton> {
                           widget.onInsertAction();
                         },
                       ),
-                      _row(
-                        context,
-                        icon: Symbols.language_rounded,
-                        label: context.tr('Browser'),
-                        onTap: () {
-                          _close();
-                          widget.onInsertBrowser();
-                        },
-                      ),
-                      _row(
-                        context,
-                        icon: Symbols.add_to_drive_rounded,
-                        label: 'Drive',
-                        trailing: Text(
-                          context.tr('Set up'),
-                          textAlign: TextAlign.end,
-                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                color: scheme.primary,
-                                fontWeight: FontWeight.w600,
-                              ),
+                      if (widget.onInsertBrowser != null)
+                        _row(
+                          context,
+                          icon: Symbols.language_rounded,
+                          label: context.tr('Browser'),
+                          onTap: () {
+                            _close();
+                            widget.onInsertBrowser!();
+                          },
                         ),
-                        onTap: () {
-                          _close();
-                          widget.onSetupDrive();
-                        },
-                      ),
+                      if (widget.onSetupDrive != null)
+                        _row(
+                          context,
+                          icon: Symbols.add_to_drive_rounded,
+                          label: 'Drive',
+                          trailing: Text(
+                            context.tr('Set up'),
+                            textAlign: TextAlign.end,
+                            style: Theme.of(context).textTheme.labelSmall
+                                ?.copyWith(
+                                  color: scheme.primary,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          ),
+                          onTap: () {
+                            _close();
+                            widget.onSetupDrive!();
+                          },
+                        ),
                     ],
                   ),
                 ),

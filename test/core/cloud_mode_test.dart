@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:agy_client/core/models.dart';
+import 'package:agy_client/ui/pages/chat/candidates.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/composer_popovers.dart';
@@ -86,6 +87,10 @@ class _CloudBackend extends FakeNativeBackend {
                 'label': 'Gemini Neon (High)',
                 'modelOrAlias': {'model': 'MODEL_PLACEHOLDER_M37'},
                 'isRecommended': true,
+              },
+              {
+                'label': 'Orchestrator (Neon)',
+                'modelOrAlias': {'model': 'MODEL_ORCHESTRATOR_NEON'},
               },
             ],
           },
@@ -1193,6 +1198,64 @@ void main() {
           backend.rpcCalls.firstWhere((c) => c.$1 == 'GetSlashCommands');
       expect(slashCall.$2['cascadeId'], cloudId);
       expect(slashCall.$2.containsKey('workspaceUris'), isFalse);
+    },
+  );
+
+  testWidgets(
+    'Cloud ConversationCapabilities blocks Fork, filters Orchestrator models, and hides unsupported mentions/slash commands',
+    (tester) async {
+      final backend = _CloudBackend();
+      final ctrl = HermeticTestController(backend: backend);
+      addTearDown(ctrl.dispose);
+
+      await _pumpFuture(tester, ctrl.initialize());
+      await _pumpFuture(tester, ctrl.refreshModels());
+
+      // In local mode, Orchestrator model and local capabilities are enabled.
+      expect(ctrl.activeCapabilities.fork, isTrue);
+      expect(ctrl.activeCapabilities.orchestratorModels, isTrue);
+      expect(ctrl.activeModels.any((m) => m.isOrchestrator), isTrue);
+
+      ctrl.setExecutionMode('cloud');
+      final cloudId = await _pumpFuture(tester, ctrl.createNewConversation());
+      expect(cloudId, isNotNull);
+      await _pumpFuture(tester, ctrl.selectConversation(cloudId!));
+
+      final caps = ctrl.activeCapabilities;
+      expect(caps.fork, isFalse);
+      expect(caps.sideQuestion, isFalse);
+      expect(caps.orchestratorModels, isFalse);
+      expect(caps.voice, isFalse);
+      expect(caps.browserSubagent, isFalse);
+      expect(caps.localPaths, isFalse);
+      expect(caps.conversationMentions, isFalse);
+      expect(caps.pluginMentions, isFalse);
+
+      // Orchestrator models are filtered out in Cloud.
+      expect(ctrl.activeModels.any((m) => m.isOrchestrator), isFalse);
+      expect(ctrl.activeModels, isNotEmpty);
+
+      // ForkConversation in Cloud refuses cleanly without RPC.
+      backend.rpcCalls.clear();
+      await _pumpFuture(tester, ctrl.forkConversation(cloudId));
+      expect(
+        ctrl.lastError,
+        'Forking is not supported in Cloud conversations.',
+      );
+      expect(
+        backend.rpcCalls.where((c) => c.$1 == 'ForkConversation'),
+        isEmpty,
+      );
+
+      // Slash commands in Cloud hide /btw and /browser.
+      final slashes = allSlashCommands(ctrl);
+      expect(slashes.containsKey('/btw'), isFalse);
+      expect(slashes.containsKey('/browser'), isFalse);
+
+      // Mentions in Cloud hide Chat and MCP categories.
+      final mentions = matchingMentions(ctrl, '');
+      expect(mentions.any((m) => m.category == 'Chat'), isFalse);
+      expect(mentions.any((m) => m.category == 'MCP'), isFalse);
     },
   );
 }

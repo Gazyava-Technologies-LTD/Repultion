@@ -1779,6 +1779,7 @@ class ChatComposerState extends State<ChatComposer> {
                 final labelWidth =
                     MediaQuery.textScalerOf(context).scale(12) / 12;
                 final compact = constraints.maxWidth < 460 + 90 * labelWidth;
+                final caps = ctrl.activeCapabilities;
                 return Row(
                   children: [
                     Expanded(
@@ -1790,12 +1791,17 @@ class ChatComposerState extends State<ChatComposer> {
                           AddContextButton(
                             enabled: ctrl.serverStatus.isRunning,
                             onPickFiles: _pickAttachment,
-                            onPickFolder: _pickFolderContext,
+                            onPickFolder: caps.localPaths
+                                ? _pickFolderContext
+                                : null,
                             onInsertMention: () => insertInputPrefix('@'),
                             onInsertAction: () => insertInputPrefix('/'),
-                            onInsertBrowser: () =>
-                                insertInputPrefix('/browser '),
-                            onSetupDrive: () => widget.onOpenPlugins(),
+                            onInsertBrowser: caps.browserSubagent
+                                ? () => insertInputPrefix('/browser ')
+                                : null,
+                            onSetupDrive: caps.connectors
+                                ? () => widget.onOpenPlugins()
+                                : null,
                           ),
                           ModelPickerButton(
                             compact: compact,
@@ -1811,10 +1817,14 @@ class ChatComposerState extends State<ChatComposer> {
                             lockReason: ctrl.activeModelSelectorLock?.reason,
                             lockedModelLabel:
                                 ctrl.activeModelSelectorLock?.modelLabel,
-                            orchestratorExecutor:
-                                ctrl.activeOrchestratorExecutor,
-                            onSelectOrchestratorExecutor: (exec) =>
-                                ctrl.selectOrchestratorExecutor(exec),
+                            orchestratorExecutor: caps.orchestratorModels
+                                ? ctrl.activeOrchestratorExecutor
+                                : null,
+                            onSelectOrchestratorExecutor:
+                                caps.orchestratorModels
+                                ? (exec) =>
+                                      ctrl.selectOrchestratorExecutor(exec)
+                                : null,
                             bestOfNEnabled: ctrl.activeBestOfNEnabled,
                             bestOfNModels: ctrl.activeBestOfNModels,
                             onToggleBestOfN: ctrl.setBestOfNEnabled,
@@ -1854,12 +1864,14 @@ class ChatComposerState extends State<ChatComposer> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    ComposerVoiceButton(
-                      controller: ctrl,
-                      targetKey: 'main',
-                      enabled: ctrl.serverStatus.isRunning,
-                    ),
-                    const SizedBox(width: 6),
+                    if (caps.voice) ...[
+                      ComposerVoiceButton(
+                        controller: ctrl,
+                        targetKey: 'main',
+                        enabled: ctrl.serverStatus.isRunning,
+                      ),
+                      const SizedBox(width: 6),
+                    ],
                     ListenableBuilder(
                       listenable: ctrl.voiceChanges,
                       builder: (context, _) => ComposerSendButton(
@@ -1875,7 +1887,8 @@ class ChatComposerState extends State<ChatComposer> {
                         blockedByFailedMessage: ctrl.queuedMessages.any(
                           (m) => m.error != null,
                         ),
-                        showVoiceModeButton: ctrl.supportsVoiceMode,
+                        showVoiceModeButton:
+                            caps.voice && ctrl.supportsVoiceMode,
                         voiceModeActive: ctrl.isVoiceModeActive,
                         voiceModeEnabled:
                             ctrl.serverStatus.isRunning &&

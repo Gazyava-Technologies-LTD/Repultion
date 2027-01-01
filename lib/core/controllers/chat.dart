@@ -1415,6 +1415,11 @@ class ChatController {
 
   Future<void> forkConversation(String cascadeId) async {
     if (!_session.serverStatus.isRunning) return;
+    if (_state.isCloudConversation(cascadeId)) {
+      _session.lastError = 'Forking is not supported in Cloud conversations.';
+      _notify({});
+      return;
+    }
     final context = _session.serverContext;
     final selection = _state.activeSelectionRevision;
     final account = _state.conversationAccountRevision;

@@ -821,7 +821,7 @@ void main() {
         // 4. Folder picker failure reports user-visible notice.
         tester
             .widget<AddContextButton>(find.byType(AddContextButton))
-            .onPickFolder();
+            .onPickFolder!();
         await _waitFor(
           tester,
           () => controller.inAppNotice == 'Could not open folder picker',
@@ -896,7 +896,7 @@ void main() {
         // 1b. Primary folder picker throws -> Linux fallback adds @folder mention.
         tester
             .widget<AddContextButton>(find.byType(AddContextButton))
-            .onPickFolder();
+            .onPickFolder!();
         await _waitFor(
           tester,
           () => controller.getDraftText(null).contains('@${pickedDir.path}'),

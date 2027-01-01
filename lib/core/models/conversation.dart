@@ -286,3 +286,64 @@ class ConversationSummary {
         latestExecutorTerminationReason ?? this.latestExecutorTerminationReason,
   );
 }
+
+/// Capabilities of an active conversation, matching Antigravity 2.0
+/// `remoteConversationCapabilities` (`ref_ui/main.js`).
+class ConversationCapabilities {
+  const ConversationCapabilities({
+    this.fork = true,
+    this.sideQuestion = true,
+    this.conversationMentions = true,
+    this.pluginMentions = true,
+    this.subagentMessaging = true,
+    this.revealInFileManager = true,
+    this.extensions = true,
+    this.connectors = true,
+    this.terminal = true,
+    this.browserSubagent = true,
+    this.localPaths = true,
+    this.voice = true,
+    this.orchestratorModels = true,
+    this.queuedMessageReordering = true,
+    this.agentSelection = true,
+    this.fileAttachments = true,
+  });
+
+  final bool fork;
+  final bool sideQuestion;
+  final bool conversationMentions;
+  final bool pluginMentions;
+  final bool subagentMessaging;
+  final bool revealInFileManager;
+  final bool extensions;
+  final bool connectors;
+  final bool terminal;
+  final bool browserSubagent;
+  final bool localPaths;
+  final bool voice;
+  final bool orchestratorModels;
+  final bool queuedMessageReordering;
+  final bool agentSelection;
+  final bool fileAttachments;
+
+  static const ConversationCapabilities local = ConversationCapabilities();
+
+  static const ConversationCapabilities cloud = ConversationCapabilities(
+    fork: false,
+    sideQuestion: false,
+    conversationMentions: false,
+    pluginMentions: false,
+    subagentMessaging: false,
+    revealInFileManager: false,
+    extensions: false,
+    connectors: false,
+    terminal: true,
+    browserSubagent: false,
+    localPaths: false,
+    voice: false,
+    orchestratorModels: false,
+    queuedMessageReordering: false,
+    agentSelection: false,
+    fileAttachments: true,
+  );
+}

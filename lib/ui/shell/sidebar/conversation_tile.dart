@@ -26,7 +26,7 @@ class SidebarConversationTile extends StatefulWidget {
     this.onOpenInSplit,
     required this.onTogglePin,
     required this.onRename,
-    required this.onFork,
+    this.onFork,
     required this.onCopyMarkdown,
     required this.onDelete,
     this.projectLabel,
@@ -40,7 +40,7 @@ class SidebarConversationTile extends StatefulWidget {
   final VoidCallback? onOpenInSplit;
   final VoidCallback onTogglePin;
   final VoidCallback onRename;
-  final VoidCallback onFork;
+  final VoidCallback? onFork;
   final VoidCallback onCopyMarkdown;
   final void Function(bool Function() isCurrent) onDelete;
 
@@ -160,16 +160,17 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
             ],
           ),
         ),
-        PopupMenuItem(
-          value: 'fork',
-          child: Row(
-            children: [
-              Icon(Symbols.fork_right_rounded, size: 15),
-              SizedBox(width: 8),
-              Flexible(child: Text(context.tr('Fork'))),
-            ],
+        if (target.onFork != null)
+          PopupMenuItem(
+            value: 'fork',
+            child: Row(
+              children: [
+                Icon(Symbols.fork_right_rounded, size: 15),
+                SizedBox(width: 8),
+                Flexible(child: Text(context.tr('Fork'))),
+              ],
+            ),
           ),
-        ),
         PopupMenuItem(
           value: 'markdown',
           child: Row(
@@ -197,7 +198,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
     if (selected == 'split') target.onOpenInSplit?.call();
     if (selected == 'pin') target.onTogglePin();
     if (selected == 'rename') target.onRename();
-    if (selected == 'fork') target.onFork();
+    if (selected == 'fork') target.onFork?.call();
     if (selected == 'markdown') target.onCopyMarkdown();
     if (selected == 'delete') target.onDelete(isCurrent);
   }

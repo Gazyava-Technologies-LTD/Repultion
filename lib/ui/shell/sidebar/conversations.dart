@@ -107,10 +107,12 @@ class SidebarChatTile extends StatelessWidget {
       pinned: !item.pinned,
     ),
     onRename: () => shell.promptRename(context, ctrl, item),
-    onFork: () {
-      shell.updateShell(() => shell.section = ShellSection.chat);
-      ctrl.forkConversation(item.cascadeId);
-    },
+    onFork: item.isCloud
+        ? null
+        : () {
+            shell.updateShell(() => shell.section = ShellSection.chat);
+            ctrl.forkConversation(item.cascadeId);
+          },
     onCopyMarkdown: () =>
         shell.copyConversationMarkdown(context, ctrl, item.cascadeId),
     onDelete: (isCurrent) => confirmConversationDeletion(

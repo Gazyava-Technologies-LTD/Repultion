@@ -1919,4 +1919,6 @@ const latvian = <String, String>{
   'Exact local token count (unaffected by shared quota).':
       'Precīzs lokālais tokenu skaits (neietekmē koplietotā kvota).',
   'Remote environment is stopped.': 'Attālā vide ir apturēta.',
+  'Forking is not supported in Cloud conversations.':
+      'Sarunas atzarošana netiek atbalstīta mākoņa sarunās.',
 };

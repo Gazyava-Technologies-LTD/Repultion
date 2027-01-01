@@ -1765,9 +1765,17 @@ class _SplitComposerState extends State<_SplitComposer> {
                           lockReason: ctrl.splitModelSelectorLock?.reason,
                           lockedModelLabel:
                               ctrl.splitModelSelectorLock?.modelLabel,
-                          orchestratorExecutor: ctrl.splitOrchestratorExecutor,
-                          onSelectOrchestratorExecutor: (exec) => ctrl
-                              .selectOrchestratorExecutor(exec, split: true),
+                          orchestratorExecutor:
+                              ctrl.splitCapabilities.orchestratorModels
+                              ? ctrl.splitOrchestratorExecutor
+                              : null,
+                          onSelectOrchestratorExecutor:
+                              ctrl.splitCapabilities.orchestratorModels
+                              ? (exec) => ctrl.selectOrchestratorExecutor(
+                                    exec,
+                                    split: true,
+                                  )
+                              : null,
                           onSelected: ctrl.selectSplitModel,
                           onRefreshQuota: () {
                             ctrl.refreshQuota(forceRefresh: true);
@@ -1777,13 +1785,15 @@ class _SplitComposerState extends State<_SplitComposer> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  ComposerVoiceButton(
-                    controller: ctrl,
-                    targetKey: 'split',
-                    isSplit: true,
-                    enabled: ctrl.serverStatus.isRunning,
-                  ),
+                  if (ctrl.splitCapabilities.voice) ...[
+                    const SizedBox(width: 8),
+                    ComposerVoiceButton(
+                      controller: ctrl,
+                      targetKey: 'split',
+                      isSplit: true,
+                      enabled: ctrl.serverStatus.isRunning,
+                    ),
+                  ],
                   const SizedBox(width: 6),
                   AnimatedSwitcher(
                     duration: reduceMotion

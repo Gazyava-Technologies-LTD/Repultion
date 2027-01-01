@@ -458,12 +458,31 @@ class AgyController extends ControllerNotifications
     for (final c in customModels) c.toModelOption(baseModels: models),
   ];
 
+  ConversationCapabilities get activeCapabilities => activeIsCloud
+      ? ConversationCapabilities.cloud
+      : ConversationCapabilities.local;
+
+  ConversationCapabilities get splitCapabilities {
+    final cid = splitCascadeId;
+    final isRemote = cid != null && cid.isNotEmpty
+        ? conversationState.isCloudConversation(cid)
+        : activeIsCloud;
+    return isRemote
+        ? ConversationCapabilities.cloud
+        : ConversationCapabilities.local;
+  }
+
   /// Models available for the active main composer (uses the account's
   /// `remoteCascadeModelConfigOverride` when in Cloud mode or a Cloud chat,
   /// otherwise server models plus user-defined custom models).
-  List<ModelOption> get activeModels => (activeIsCloud && remoteModels.isNotEmpty)
-      ? remoteModels
-      : [...models, ...customModelOptions];
+  List<ModelOption> get activeModels {
+    if (activeIsCloud) {
+      final source = remoteModels.isNotEmpty ? remoteModels : models;
+      final filtered = source.where((m) => !m.isOrchestrator).toList();
+      return filtered.isNotEmpty ? filtered : source;
+    }
+    return [...models, ...customModelOptions];
+  }
 
   /// Models available for the split / `/btw` composer.
   List<ModelOption> get splitModels {
@@ -471,9 +490,12 @@ class AgyController extends ControllerNotifications
     final isRemote = cid != null && cid.isNotEmpty
         ? conversationState.isCloudConversation(cid)
         : activeIsCloud;
-    return (isRemote && remoteModels.isNotEmpty)
-        ? remoteModels
-        : [...models, ...customModelOptions];
+    if (isRemote) {
+      final source = remoteModels.isNotEmpty ? remoteModels : models;
+      final filtered = source.where((m) => !m.isOrchestrator).toList();
+      return filtered.isNotEmpty ? filtered : source;
+    }
+    return [...models, ...customModelOptions];
   }
 
   bool get uiPreferencesReadFailed =>
