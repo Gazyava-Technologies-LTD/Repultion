@@ -314,6 +314,7 @@ class AgyController extends ControllerNotifications
     _server.cancelFollowup();
     accountController.cancelModelsRetry();
     _trajectory.cancelCloudSync();
+    _cancelLocalFocusHeartbeat();
     conversationState.clearInteractions();
     quotaService.cancelQuotaRefreshTimer();
     quotaService.flushPersistedQuotasSync();
@@ -346,6 +347,7 @@ class AgyController extends ControllerNotifications
     );
     _events.cancelPoll();
     _tray.stopHeartbeat();
+    _cancelLocalFocusHeartbeat();
     _trajectory.cancelCloudSync();
     quotaService.cancelQuotaRefreshTimer();
     quotaService.flushPersistedQuotasSync();
@@ -367,6 +369,7 @@ class AgyController extends ControllerNotifications
   void setWindowFocused(bool focused) {
     if (_session.disposed) return;
     _tray.setWindowFocused(focused);
+    unawaited(syncLocalFocusHeartbeat());
   }
   Future<void> hideToTray() => _tray.hideToTray();
   Future<void> quitApp() => _tray.quitApp();
@@ -381,15 +384,18 @@ class AgyController extends ControllerNotifications
     logDiag('INFO', 'TRAY', 'inTray=$inTray');
     _tray.startHeartbeat();
     if (_tray.inTray) {
+      _cancelLocalFocusHeartbeat();
       _trajectory.cancelCloudSync();
       quotaService.cancelQuotaRefreshTimer();
     quotaService.flushPersistedQuotasSync();
       _appUpdater.pauseAutoChecks();
       releaseInactiveCaches(includeLiveImages: true);
+      unawaited(syncLocalFocusHeartbeat(force: true));
     } else {
       if (activeIsCloud && conversationState.activeCascadeId != null) {
         _trajectory.ensureCloudSyncTimer(conversationState.activeCascadeId!);
       }
+      unawaited(syncLocalFocusHeartbeat(force: true));
       quotaService.resumeAutoRefresh();
       if (_shouldRunAppAutoChecks) {
         _appUpdater.startAutoChecks();
@@ -991,6 +997,7 @@ class AgyController extends ControllerNotifications
     onActiveConversationChanged: (nextCascadeId) {
       voiceController.handleActiveConversationChanged(nextCascadeId);
       workspaceController.syncVcsWatchForConversation();
+      unawaited(syncLocalFocusHeartbeat());
     },
     interactionNow: _interactionNow,
     interactionAnswerTimeout: _interactionAnswerTimeout,
@@ -1528,6 +1535,84 @@ class AgyController extends ControllerNotifications
 
   void _markAccountQuotaDirtyById(String id) =>
       quotaService.markAccountQuotaDirtyById(id);
+
+  late final String _heartbeatClientId =
+      'repultion-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-${identityHashCode(this).toRadixString(36)}';
+  Timer? _localFocusHeartbeatTimer;
+  String? _lastLocalFocusKey;
+  bool _localFocusInFlight = false;
+  bool _localFocusPendingResend = false;
+
+  void _cancelLocalFocusHeartbeat() {
+    _localFocusHeartbeatTimer?.cancel();
+    _localFocusHeartbeatTimer = null;
+  }
+
+  /// Sends `Heartbeat` with `localFocus` (`clientId`, `cascadeIds`,
+  /// `windowFocused`) matching `xQb` in `ref_ui/main.js`, keeping the 30s
+  /// keepalive active while a conversation is open in a focused window.
+  Future<void> syncLocalFocusHeartbeat({bool force = false}) async {
+    if (_session.disposed || !_session.serverStatus.isRunning) {
+      _cancelLocalFocusHeartbeat();
+      return;
+    }
+    final ids = <String>{
+      if (activeCascadeId != null && activeCascadeId!.trim().isNotEmpty)
+        activeCascadeId!.trim(),
+      if (splitCascadeId != null && splitCascadeId!.trim().isNotEmpty)
+        splitCascadeId!.trim(),
+    }.toList()..sort();
+    final focused = ids.isNotEmpty && isWindowFocused && !isInTray;
+    if (focused) {
+      _localFocusHeartbeatTimer ??= Timer.periodic(
+        const Duration(seconds: 30),
+        (_) {
+          if (_session.disposed || !_session.serverStatus.isRunning) {
+            _cancelLocalFocusHeartbeat();
+            return;
+          }
+          unawaited(syncLocalFocusHeartbeat(force: true));
+        },
+      );
+    } else {
+      _cancelLocalFocusHeartbeat();
+    }
+    if (ids.isEmpty && _lastLocalFocusKey == null) return;
+    final key = '${ids.join('\x00')}|$focused';
+    if (!force && key == _lastLocalFocusKey) return;
+    if (_localFocusInFlight) {
+      _localFocusPendingResend = true;
+      return;
+    }
+    _localFocusInFlight = true;
+    final context = _session.serverContext;
+    try {
+      await rpc(
+        'Heartbeat',
+        {
+          'localFocus': {
+            'clientId': _heartbeatClientId,
+            'cascadeIds': ids,
+            'windowFocused': focused,
+          },
+        },
+        kLanguageServerService,
+        const Duration(seconds: 5),
+      );
+      if (!_session.disposed && context == _session.serverContext) {
+        _lastLocalFocusKey = ids.isEmpty ? null : key;
+      }
+    } catch (e) {
+      _lastLocalFocusKey = null;
+      _reportCaught('HEARTBEAT', e, null, 'DEBUG');
+    } finally {
+      _localFocusInFlight = false;
+      if (_localFocusPendingResend && !_session.disposed) {
+        _localFocusPendingResend = false;
+        unawaited(syncLocalFocusHeartbeat());
+      }
+    }
+  }
 
   void _ensureCloudSyncTimer(String cascadeId) =>
       _trajectory.ensureCloudSyncTimer(cascadeId);

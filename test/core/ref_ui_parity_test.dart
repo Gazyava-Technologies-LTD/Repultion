@@ -111,4 +111,31 @@ void main() {
       isTrue,
     );
   });
+
+  test('Heartbeat sends localFocus with cascadeIds and windowFocused on conversation and focus changes', () async {
+    final backend = _ParityBackend();
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    backend.rpcCalls.clear();
+
+    await ctrl.selectConversation('conv-a');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    final hb1 = backend.rpcCalls.where((c) => c.$1 == 'Heartbeat').toList();
+    expect(hb1, isNotEmpty);
+    final focus1 = hb1.last.$2['localFocus'] as Map<String, dynamic>;
+    expect(focus1['cascadeIds'], ['conv-a']);
+    expect(focus1['windowFocused'], isTrue);
+    expect((focus1['clientId'] as String).isNotEmpty, isTrue);
+
+    backend.rpcCalls.clear();
+    ctrl.setWindowFocused(false);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    final hb2 = backend.rpcCalls.where((c) => c.$1 == 'Heartbeat').toList();
+    expect(hb2, isNotEmpty);
+    final focus2 = hb2.last.$2['localFocus'] as Map<String, dynamic>;
+    expect(focus2['cascadeIds'], ['conv-a']);
+    expect(focus2['windowFocused'], isFalse);
+  });
 }
