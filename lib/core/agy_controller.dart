@@ -1116,6 +1116,7 @@ class AgyController extends ControllerNotifications
     hasRemoteModelOverride: () => accountController.remoteModels.isNotEmpty,
     selectRemoteDefaultModel: accountController.selectRemoteDefaultModel,
     clearDraftProject: () => setDraftProject(null),
+    onCloudModeSelected: () => unawaited(chatController.prepareSpareEnvironment()),
   );
 
   @override
@@ -1443,6 +1444,8 @@ class AgyController extends ControllerNotifications
     readActiveCascadeId: () => activeCascadeId,
     readActiveIsCloud: () => activeIsCloud,
     readActiveConversationSummary: () => activeConversationSummary,
+    warmUpCloudEnvironment: (cascadeId, {force = false}) =>
+        chatController.warmUpCloudEnvironment(cascadeId, force: force),
   );
 
   @override

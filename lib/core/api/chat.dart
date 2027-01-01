@@ -528,6 +528,23 @@ mixin ChatApi {
   Future<void> checkExpiredAnsweredInteractions() =>
       chatController.checkExpiredAnsweredInteractions();
 
+  @visibleForTesting
+  Completer<void> beginStartCascadeBarrier(String cascadeId) =>
+      conversationState.beginStartCascadeBarrier(cascadeId);
+
+  Future<void> warmUpCloudEnvironment(
+    String cascadeId, {
+    String? projectId,
+    bool force = false,
+  }) => chatController.warmUpCloudEnvironment(
+    cascadeId,
+    projectId: projectId,
+    force: force,
+  );
+
+  Future<void> prepareSpareEnvironment({bool force = false}) =>
+      chatController.prepareSpareEnvironment(force: force);
+
   Future<void> respondToInteraction({
     required int stepIndex,
     required Map<String, dynamic> interactionPayload,

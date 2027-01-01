@@ -266,6 +266,27 @@ class StreamSubscriptions {
   }
 
   void watchConversation(String id, {bool split = false, bool force = false}) {
+    final pending = _state.pendingStartCascade(id);
+    if (pending != null) {
+      final context = _session.serverContext;
+      unawaited(
+        pending
+            .then((_) {
+              if (_session.disposed ||
+                  context != _session.serverContext ||
+                  !_session.serverStatus.isRunning) {
+                return;
+              }
+              final expectedId = split
+                  ? _state.splitCascadeId
+                  : _state.activeCascadeId;
+              if (expectedId != id) return;
+              watchConversation(id, split: split, force: force);
+            })
+            .catchError((Object _) {}),
+      );
+      return;
+    }
     watch(
       split ? 'agent_state_split' : 'agent_state',
       kLanguageServerService,

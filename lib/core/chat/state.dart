@@ -1735,6 +1735,33 @@ class ConversationState {
       stateFor(splitCascadeId).status.toUpperCase().contains('WAITING') ||
       splitStepsByIndex.values.any((s) => s.waitingForInteraction);
 
+  final Map<String, Future<void>> _pendingStartCascades = {};
+
+  /// Returns the in-flight `StartCascade` barrier for [cascadeId], if any
+  /// (mirrors `vQb` in `ref_ui/main.js`).
+  Future<void>? pendingStartCascade(String cascadeId) =>
+      _pendingStartCascades[cascadeId];
+
+  /// Registers a barrier for [cascadeId] so `StreamAgentStateUpdates` and
+  /// initial trajectory history loads wait until `StartCascade` settles.
+  Completer<void> beginStartCascadeBarrier(String cascadeId) {
+    final completer = Completer<void>();
+    final future = completer.future;
+    _pendingStartCascades[cascadeId] = future;
+    unawaited(
+      future.whenComplete(() {
+        if (identical(_pendingStartCascades[cascadeId], future)) {
+          _pendingStartCascades.remove(cascadeId);
+        }
+      }),
+    );
+    return completer;
+  }
+
+  void clearStartCascadeBarriers() {
+    _pendingStartCascades.clear();
+  }
+
   bool isCloudConversation(String id) {
     if (sessionCloudConversations.containsKey(id)) return true;
     final streamed = streamedSummaries[id];

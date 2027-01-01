@@ -1371,9 +1371,9 @@ const latvian = <String, String>{
   'Toggle Sidebar': 'Pārslēgt sānjoslu',
   'Toggle inspector': 'Pārslēgt inspektoru',
   'Toggle sidebar': 'Pārslēgt sānjoslu',
-  'Total attachments ({0} MB) exceed the 30 MB limit.':
-      'Pielikumu kopējais lielums ({0} MB) pārsniedz 30 MB.',
-  'Total attachments exceed 30 MB limit': 'Pielikumi kopā pārsniedz 30 MB',
+  'Total attachments ({0} MB) exceed the 20 MB limit.':
+      'Pielikumu kopējais lielums ({0} MB) pārsniedz 20 MB.',
+  'Total attachments exceed 20 MB limit': 'Pielikumi kopā pārsniedz 20 MB',
   'Tracked Worktrees ({0})': 'Uzskaitītie darba koki ({0})',
   'Transcribing audio…': 'Pārraksta audio tekstā…',
   'Transcribing… (click or Esc to cancel)':
@@ -1535,7 +1535,7 @@ const latvian = <String, String>{
   '{0} left': 'Atlicis {0}',
   '{0} logs': 'Žurnāla ieraksti ({0})',
   '{0} nodes': 'Mezgli ({0})',
-  '{0} over 30 MB total limit': 'virs kopējā 30 MB ierobežojuma — {0}',
+  '{0} over 20 MB total limit': 'virs kopējā 20 MB ierobežojuma — {0}',
   '{0} oversized': 'pārāk lieli — {0}',
   '{0} pixels': '{0} pikseļi',
   '{0} plugin update available': 'Pieejamie spraudņu atjauninājumi ({0})',
@@ -1921,4 +1921,6 @@ const latvian = <String, String>{
   'Remote environment is stopped.': 'Attālā vide ir apturēta.',
   'Forking is not supported in Cloud conversations.':
       'Sarunas atzarošana netiek atbalstīta mākoņa sarunās.',
+  'Cloud environment is starting up. Please try again in a moment.':
+      'Mākoņa vide tiek startēta. Mēģiniet vēlreiz pēc brīža.',
 };

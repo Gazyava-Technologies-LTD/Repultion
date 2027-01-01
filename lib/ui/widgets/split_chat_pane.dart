@@ -1160,7 +1160,7 @@ class _SplitComposerState extends State<_SplitComposer> {
         context.tr('Skipped {0} file(s) over 15 MB limit', [skippedTooLarge]),
       );
     } else if (skippedTotalLimit > 0) {
-      ctrl.setInAppNotice(context.tr('Total attachments exceed 30 MB limit'));
+      ctrl.setInAppNotice(context.tr('Total attachments exceed 20 MB limit'));
     } else if (skippedDuplicate > 0) {
       ctrl.setInAppNotice(context.tr('Skipped duplicate attachment'));
     } else if (skippedUnreadable > 0) {
@@ -1366,7 +1366,7 @@ class _SplitComposerState extends State<_SplitComposer> {
           }
           if (existingBytes + byteLen > kMaxTotalAttachmentBytes) {
             ctrl.setInAppNotice(
-              context.tr('Total attachments exceed 30 MB limit'),
+              context.tr('Total attachments exceed 20 MB limit'),
             );
             return;
           }

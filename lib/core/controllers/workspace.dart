@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -89,6 +90,7 @@ class WorkspaceController {
     this._readActiveCascadeId,
     this._readActiveIsCloud,
     this._readActiveConversationSummary,
+    this._warmUpCloudEnvironment,
   });
 
   final bool Function(String) _callIsFileDirty;
@@ -115,6 +117,17 @@ class WorkspaceController {
   final String? Function()? _readActiveCascadeId;
   final bool Function()? _readActiveIsCloud;
   final ConversationSummary? Function()? _readActiveConversationSummary;
+  final Future<void> Function(String cascadeId, {bool force})?
+  _warmUpCloudEnvironment;
+
+  static bool _isVmNotRunningError(Object error) {
+    final msg = error.toString().toLowerCase();
+    return msg.contains('vmnotrunning') ||
+        msg.contains('vm is not running') ||
+        msg.contains('vm not running') ||
+        msg.contains('environment is stopped') ||
+        msg.contains('sandbox is stopped');
+  }
 
   String? get activeCloudConversationId {
     if (_readActiveIsCloud?.call() != true) return null;
@@ -653,7 +666,14 @@ class WorkspaceController {
       _notify({ChangeSlice.workspace});
     } catch (e) {
       if (!isCurrent()) return;
-      _session.lastError = e.toString();
+      final cloudId = _activeCloudConversationId;
+      if (cloudId != null && _isVmNotRunningError(e)) {
+        unawaited(_warmUpCloudEnvironment?.call(cloudId, force: true));
+        _session.lastError =
+            'Cloud environment is starting up. Please try again in a moment.';
+      } else {
+        _session.lastError = e.toString();
+      }
       _notify({});
     }
   }
@@ -1097,28 +1117,62 @@ class WorkspaceController {
     int maxBytes = maxTextPreviewBytes,
   }) async {
     final cloudId = _activeCloudConversationId;
-    final response = await _rpc('ReadFile', {
-      'uri': uri,
-      'userInitiated': true,
-      'conversationId': ?cloudId,
-    });
-    final content = response['content']?.toString();
-    if (content == null) return null;
-    if (content.length > (maxBytes + 2) ~/ 3 * 4) {
-      throw const FormatException('File exceeds the preview byte limit');
+    final builder = BytesBuilder(copy: false);
+    var totalBytes = 0;
+    const maxChunks = 256;
+    for (var chunkIndex = 0; chunkIndex < maxChunks; chunkIndex++) {
+      final Map<String, dynamic> response;
+      try {
+        response = await _rpc('ReadFile', {
+          'uri': uri,
+          'userInitiated': true,
+          'conversationId': ?cloudId,
+          if (totalBytes > 0) 'offset': totalBytes,
+        });
+      } catch (e) {
+        if (cloudId != null && _isVmNotRunningError(e)) {
+          unawaited(_warmUpCloudEnvironment?.call(cloudId, force: true));
+          throw StateError(
+            'Cloud environment is starting up. Please try again in a moment.',
+          );
+        }
+        rethrow;
+      }
+      final content = response['content']?.toString();
+      if (content == null) {
+        return chunkIndex == 0 ? null : builder.takeBytes();
+      }
+      final remaining = maxBytes - totalBytes;
+      if (content.length > (remaining + 2) ~/ 3 * 4) {
+        throw const FormatException('File exceeds the preview byte limit');
+      }
+      List<int> chunkBytes;
+      try {
+        chunkBytes = base64.decode(content);
+      } on FormatException {
+        final text = utf8.encode(content);
+        if (text.length <= remaining) {
+          chunkBytes = text;
+        } else {
+          throw const FormatException('File exceeds the preview byte limit');
+        }
+      }
+      if (totalBytes + chunkBytes.length > maxBytes) {
+        throw const FormatException('File exceeds the preview byte limit');
+      }
+      final truncated = response['truncated'] == true;
+      if (chunkIndex == 0 && !truncated) {
+        return chunkBytes;
+      }
+      if (chunkBytes.isNotEmpty) {
+        builder.add(chunkBytes);
+        totalBytes += chunkBytes.length;
+      }
+      if (!truncated || chunkBytes.isEmpty) {
+        return builder.takeBytes();
+      }
     }
-    final List<int> bytes;
-    try {
-      bytes = base64.decode(content);
-    } on FormatException {
-      final text = utf8.encode(content);
-      if (text.length <= maxBytes) return text;
-      throw const FormatException('File exceeds the preview byte limit');
-    }
-    if (bytes.length > maxBytes) {
-      throw const FormatException('File exceeds the preview byte limit');
-    }
-    return bytes;
+    throw const FormatException('File exceeds the preview byte limit');
   }
 
   static Future<String> fileTargetKey(String path) async {

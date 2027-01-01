@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:agy_client/core/models.dart';
+import 'package:agy_client/ui/pages/chat/attachments.dart';
 import 'package:agy_client/ui/pages/chat/candidates.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/theme.dart';
@@ -25,6 +26,8 @@ class _CloudBackend extends FakeNativeBackend {
   final Map<String, List<Map<String, dynamic>>> stepsById = {};
   final Map<String, String> stepsErrorById = {};
   final Map<String, String> readFileBase64ByUri = {};
+  final Map<String, List<String>> readFileChunksByUri = {};
+  final Map<String, String> readFileErrorByUri = {};
   final Map<String, String> vcsContentBase64ByKey = {};
   final Map<String, List<Map<String, dynamic>>> readDirEntriesByUri = {};
   List<Map<String, dynamic>> searchFilesResults = const [];
@@ -125,6 +128,32 @@ class _CloudBackend extends FakeNativeBackend {
         return;
       case 'ReadFile':
         final uri = body['uri']?.toString() ?? '';
+        final err = readFileErrorByUri[uri];
+        if (err != null) {
+          respond(ok: false, error: err);
+          return;
+        }
+        final chunks = readFileChunksByUri[uri];
+        if (chunks != null && chunks.isNotEmpty) {
+          final offset = (body['offset'] as num?)?.toInt() ?? 0;
+          var cursor = 0;
+          for (var i = 0; i < chunks.length; i++) {
+            final bytes = utf8.encode(chunks[i]);
+            if (cursor == offset) {
+              respond(
+                ok: true,
+                data: {
+                  'content': base64Encode(bytes),
+                  'truncated': i + 1 < chunks.length,
+                },
+              );
+              return;
+            }
+            cursor += bytes.length;
+          }
+          respond(ok: true, data: {'content': '', 'truncated': false});
+          return;
+        }
         final b64 = readFileBase64ByUri[uri];
         if (b64 != null) {
           respond(ok: true, data: {'content': b64});
@@ -1256,6 +1285,105 @@ void main() {
       final mentions = matchingMentions(ctrl, '');
       expect(mentions.any((m) => m.category == 'Chat'), isFalse);
       expect(mentions.any((m) => m.category == 'MCP'), isFalse);
+    },
+  );
+
+  testWidgets(
+    'Cloud StartCascade barrier, VM warm-up/VmNotRunning recovery, 20 MB total limit, and chunked ReadFile',
+    (tester) async {
+      expect(kMaxTotalAttachmentBytes, 20 * 1024 * 1024);
+
+      final backend = _CloudBackend()
+        ..readFileChunksByUri['file:///home/antigravity/big.log'] = [
+          'chunk-1-',
+          'chunk-2-',
+          'chunk-3',
+        ]
+        ..readFileErrorByUri['file:///home/antigravity/stopped.txt'] =
+            'rpc error: VmNotRunning: sandbox is stopped';
+      final ctrl = HermeticTestController(backend: backend);
+      addTearDown(ctrl.dispose);
+
+      await _pumpFuture(tester, ctrl.initialize());
+
+      // 1. Switching to Cloud mode warms up a spare environment (cascadeId == '') and throttles repeats.
+      backend.rpcCalls.clear();
+      ctrl.setExecutionMode('cloud');
+      await tester.pump(const Duration(milliseconds: 50));
+      final spareWarmUps1 = backend.rpcCalls
+          .where((c) => c.$1 == 'WarmUpEnvironment' && c.$2['cascadeId'] == '')
+          .length;
+      expect(spareWarmUps1, 1);
+
+      await _pumpFuture(tester, ctrl.prepareSpareEnvironment());
+      final spareWarmUps2 = backend.rpcCalls
+          .where((c) => c.$1 == 'WarmUpEnvironment' && c.$2['cascadeId'] == '')
+          .length;
+      expect(spareWarmUps2, 1);
+
+      // 2. StartCascade barrier delays StreamAgentStateUpdates and GetCascadeTrajectorySteps until settled.
+      final cloudId = await _pumpFuture(tester, ctrl.createNewConversation());
+      expect(cloudId, isNotNull);
+      await _pumpFuture(tester, ctrl.selectConversation(cloudId!));
+
+      final barrier = ctrl.beginStartCascadeBarrier(cloudId);
+      backend.rpcCalls.clear();
+      backend.streamCalls.clear();
+      final selectFuture = ctrl.reloadActiveConversation();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(
+        backend.streamCalls.where((s) => s.$2 == 'StreamAgentStateUpdates'),
+        isEmpty,
+      );
+      expect(
+        backend.rpcCalls.where((c) => c.$1 == 'GetCascadeTrajectorySteps'),
+        isEmpty,
+      );
+      barrier.complete();
+      await _pumpFuture(tester, selectFuture);
+      expect(
+        backend.streamCalls.where((s) => s.$2 == 'StreamAgentStateUpdates'),
+        isNotEmpty,
+      );
+      expect(
+        backend.rpcCalls.where((c) => c.$1 == 'GetCascadeTrajectorySteps'),
+        isNotEmpty,
+      );
+
+      // 3. Chunked ReadFile follows truncated=true with offset until complete.
+      backend.rpcCalls.clear();
+      await _pumpFuture(
+        tester,
+        ctrl.openFile('file:///home/antigravity/big.log'),
+      );
+      expect(ctrl.openedFileContent, 'chunk-1-chunk-2-chunk-3');
+      final readCalls = backend.rpcCalls
+          .where((c) => c.$1 == 'ReadFile')
+          .toList();
+      expect(readCalls, hasLength(3));
+      expect(readCalls[0].$2.containsKey('offset'), isFalse);
+      expect(readCalls[1].$2['offset'], 8);
+      expect(readCalls[2].$2['offset'], 16);
+
+      // 4. VmNotRunning triggers forced WarmUpEnvironment and sets friendly error.
+      backend.rpcCalls.clear();
+      await _pumpFuture(
+        tester,
+        ctrl.openFile('file:///home/antigravity/stopped.txt'),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(
+        ctrl.lastError,
+        contains(
+          'Cloud environment is starting up. Please try again in a moment.',
+        ),
+      );
+      final forcedWarmUps = backend.rpcCalls
+          .where(
+            (c) => c.$1 == 'WarmUpEnvironment' && c.$2['cascadeId'] == cloudId,
+          )
+          .toList();
+      expect(forcedWarmUps, isNotEmpty);
     },
   );
 }

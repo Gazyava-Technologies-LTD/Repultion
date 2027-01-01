@@ -112,6 +112,42 @@ class ChatController {
   final Duration _interactionAnswerTimeout;
   String? _pendingDraftPromotionCascadeId;
   final Set<String> _freshlyCreatedCascadeIds = {};
+  final Map<String, DateTime> _lastWarmUpAt = {};
+
+  static const Duration _spareWarmUpThrottle = Duration(minutes: 1);
+  static const Duration _cascadeWarmUpThrottle = Duration(minutes: 5);
+
+  /// Warms up a Cloud sandbox environment (`WarmUpEnvironment`), throttled 1:1
+  /// with `ref_ui/main.js` (1 minute for spare `cascadeId == ''`, 5 minutes per
+  /// conversation `cascadeId`).
+  Future<void> warmUpCloudEnvironment(
+    String cascadeId, {
+    String? projectId,
+    bool force = false,
+  }) async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return;
+    final key = cascadeId.trim();
+    final now = _interactionNow();
+    final throttle = key.isEmpty
+        ? _spareWarmUpThrottle
+        : _cascadeWarmUpThrottle;
+    final last = _lastWarmUpAt[key];
+    if (!force && last != null && now.difference(last) < throttle) {
+      return;
+    }
+    _lastWarmUpAt[key] = now;
+    try {
+      await _rpc('WarmUpEnvironment', {
+        'cascadeId': key,
+        if (projectId != null && projectId.isNotEmpty) 'projectId': projectId,
+      });
+    } catch (e) {
+      _reportCaught('WARMUP_ENV', e, null, 'DEBUG');
+    }
+  }
+
+  Future<void> prepareSpareEnvironment({bool force = false}) =>
+      warmUpCloudEnvironment('', force: force);
 
   static bool _isMissingTrajectoryError(Object error) {
     final msg = error.toString().toLowerCase();
@@ -578,6 +614,17 @@ class ChatController {
     // Subscribe to live agent state stream.
     final startEpoch = _queue.agentStateEpochFor(cascadeId);
     _watchConversation(cascadeId, force: forceReload);
+    if (_readActiveIsCloud()) {
+      final projectId = _state.summaryFor(cascadeId)?.projectId;
+      unawaited(
+        warmUpCloudEnvironment(
+          cascadeId,
+          projectId: (projectId != null && projectId.isNotEmpty)
+              ? projectId
+              : null,
+        ),
+      );
+    }
     if (restoredFromCache) {
       unawaited(_callRefreshActiveDiffs());
       unawaited(_trajectory.loadGeneratorMetadata(cascadeId));
@@ -587,6 +634,13 @@ class ChatController {
         !_session.disposed &&
         context == _session.serverContext &&
         _state.activeSelectionRevision == revision;
+    final pendingStart = _state.pendingStartCascade(cascadeId);
+    if (pendingStart != null) {
+      try {
+        await pendingStart;
+      } catch (_) {}
+      if (!isCurrent()) return;
+    }
     final preLoad = restoredFromCache
         ? Map<int, ChatStep>.of(_state.activeStepsByIndex)
         : null;
@@ -865,13 +919,10 @@ class ChatController {
         if (isCloud) {
           _state.sessionCloudConversations[id] = tempSummary;
           unawaited(
-            _rpc('WarmUpEnvironment', {
-              'cascadeId': id,
-              if (projectId.isNotEmpty) 'projectId': projectId,
-            }).catchError((Object e) {
-              _reportCaught('WARMUP_ENV', e, null, 'DEBUG');
-              return const <String, dynamic>{};
-            }),
+            warmUpCloudEnvironment(
+              id,
+              projectId: projectId.isNotEmpty ? projectId : null,
+            ),
           );
         }
         if (!_state.conversations.any((c) => c.cascadeId == id)) {
@@ -1831,6 +1882,8 @@ class ChatController {
     _state.failedHistoryLoads.clear();
     _state.clearTrajectoryIdCache();
     _state.clearInteractions();
+    _state.clearStartCascadeBarriers();
+    _lastWarmUpAt.clear();
     _state.conversationAccountRevision++;
     _state.activeSelectionRevision++;
     _state.optimisticSplitStep = null;

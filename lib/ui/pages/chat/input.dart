@@ -343,7 +343,7 @@ class ChatComposerState extends State<ChatComposer> {
         skippedTooLarge == 0 &&
         skippedDuplicate == 0 &&
         skippedUnreadable == 0) {
-      ctrl.setInAppNotice(context.tr('Total attachments exceed 30 MB limit'));
+      ctrl.setInAppNotice(context.tr('Total attachments exceed 20 MB limit'));
       return;
     }
     if (skippedDuplicate > 0 &&
@@ -370,7 +370,7 @@ class ChatComposerState extends State<ChatComposer> {
     }
     final reasons = <String>[
       if (skippedTooLarge > 0) context.tr('{0} oversized', [skippedTooLarge]),
-      if (skippedTotalLimit > 0) context.tr('{0} over 30 MB total limit', [skippedTotalLimit]),
+      if (skippedTotalLimit > 0) context.tr('{0} over 20 MB total limit', [skippedTotalLimit]),
       if (skippedDuplicate > 0) context.tr('{0} duplicate', [skippedDuplicate]),
       if (skippedUnreadable > 0) context.tr('{0} unreadable', [skippedUnreadable]),
     ];
@@ -435,9 +435,9 @@ class ChatComposerState extends State<ChatComposer> {
           if (existingBytes + byteLen > kMaxTotalAttachmentBytes) {
             final totalMb = ((existingBytes + byteLen) / (1024 * 1024))
                 .toStringAsFixed(1);
-            ctrl.setInAppNotice(context.tr('Total attachments exceed 30 MB limit'));
+            ctrl.setInAppNotice(context.tr('Total attachments exceed 20 MB limit'));
             ctrl.setLastError(
-              context.tr('Total attachments ({0} MB) exceed the 30 MB limit.', [totalMb]),
+              context.tr('Total attachments ({0} MB) exceed the 20 MB limit.', [totalMb]),
             );
             return;
           }

@@ -1668,10 +1668,10 @@ const russian = <String, String>{
   'Toggle Sidebar': 'Показать/скрыть сайдбар',
   'Toggle inspector': 'Показать/скрыть инспектор',
   'Toggle sidebar': 'Показать/скрыть сайдбар',
-  'Total attachments ({0} MB) exceed the 30 MB limit.':
-      'Общий размер вложений ({0} МБ) превышает лимит 30 МБ.',
-  'Total attachments exceed 30 MB limit':
-      'Общий размер вложений превышает 30 МБ',
+  'Total attachments ({0} MB) exceed the 20 MB limit.':
+      'Общий размер вложений ({0} МБ) превышает лимит 20 МБ.',
+  'Total attachments exceed 20 MB limit':
+      'Общий размер вложений превышает 20 МБ',
   'Tracked Worktrees ({0})': 'Отслеживаемые worktree ({0})',
   'Transcribing audio…': 'Распознавание аудио…',
   'Transcribing… (click or Esc to cancel)':
@@ -1841,7 +1841,7 @@ const russian = <String, String>{
   '{0} left': 'Осталось {0}',
   '{0} logs': 'Логи {0}',
   '{0} nodes': '{0} узлов',
-  '{0} over 30 MB total limit': 'превышен общий лимит 30 МБ: {0}',
+  '{0} over 20 MB total limit': 'превышен общий лимит 20 МБ: {0}',
   '{0} oversized': 'слишком больших: {0}',
   '{0} pixels': '{0} пикселей',
   '{0} plugin update available': 'Доступно {0} обновление плагина',
@@ -2230,4 +2230,6 @@ const russian = <String, String>{
   'Remote environment is stopped.': 'Удалённая среда остановлена.',
   'Forking is not supported in Cloud conversations.':
       'Ответвление разговора не поддерживается в облачных диалогах.',
+  'Cloud environment is starting up. Please try again in a moment.':
+      'Облачная среда запускается. Повторите попытку через несколько секунд.',
 };

@@ -56,6 +56,7 @@ class ServerPreferences {
     this._hasRemoteModelOverride,
     this._selectRemoteDefaultModel,
     this._clearDraftProject,
+    this._onCloudModeSelected,
   });
 
   final ServerSession _session;
@@ -73,6 +74,7 @@ class ServerPreferences {
   final bool Function()? _hasRemoteModelOverride;
   final void Function(ModelOption)? _selectRemoteDefaultModel;
   final void Function()? _clearDraftProject;
+  final void Function()? _onCloudModeSelected;
 
   String _confirmedGlobalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
   String _globalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
@@ -136,6 +138,9 @@ class ServerPreferences {
     }
     if (changed && _session.serverStatus.isRunning) {
       unawaited(_refreshSlashCommands());
+      if (mode == 'cloud') {
+        _onCloudModeSelected?.call();
+      }
     }
   }
 
