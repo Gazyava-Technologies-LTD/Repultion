@@ -77,10 +77,15 @@ mixin WorkspaceApi {
 
   List<String> get searchResults => workspaceController.searchResults;
 
+  @protected
+  ClientSettings get settings;
+
   VcsState get vcsState => workspaceController.vcsState;
 
   String? get activeVcsWorkspaceUri =>
-      workspaceController.activeVcsWorkspaceUri;
+      workspaceController.activeCloudConversationId != null
+      ? workspaceController.activeCloudWorkspaceUri
+      : settings.activeWorkspaceUri;
 
   bool get gitWorkingTreeBusy => workspaceController.gitWorkingTreeBusy;
 

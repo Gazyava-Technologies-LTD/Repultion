@@ -283,7 +283,9 @@ class StreamSubscriptions {
               if (expectedId != id) return;
               watchConversation(id, split: split, force: force);
             })
-            .catchError((Object _) {}),
+            .catchError((Object e) {
+              _reportCaught('START_CASCADE_BARRIER', e, null, 'DEBUG');
+            }),
       );
       return;
     }

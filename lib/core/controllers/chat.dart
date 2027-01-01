@@ -638,7 +638,9 @@ class ChatController {
     if (pendingStart != null) {
       try {
         await pendingStart;
-      } catch (_) {}
+      } catch (e) {
+        _reportCaught('START_CASCADE_BARRIER', e, null, 'DEBUG');
+      }
       if (!isCurrent()) return;
     }
     final preLoad = restoredFromCache
