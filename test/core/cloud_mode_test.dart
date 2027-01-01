@@ -77,6 +77,20 @@ class _CloudBackend extends FakeNativeBackend {
           },
         );
         return;
+      case 'GetCascadeModelConfigData':
+        respond(
+          ok: true,
+          data: {
+            'clientModelConfigs': [
+              {
+                'label': 'Gemini Neon (High)',
+                'modelOrAlias': {'model': 'MODEL_PLACEHOLDER_M37'},
+                'isRecommended': true,
+              },
+            ],
+          },
+        );
+        return;
       case 'ListEnvironments':
         listEnvironmentsCalls++;
         if (listEnvironmentsError != null) {
@@ -1138,6 +1152,47 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.text('Reveal in File Manager'), findsNothing);
       expect(find.text('Open Externally'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Cloud terminals omit foreign local workspaceUri and GetSlashCommands includes cascadeId without local workspaceUris',
+    (tester) async {
+      final backend = _CloudBackend();
+      final ctrl = HermeticTestController(backend: backend);
+      addTearDown(ctrl.dispose);
+
+      await _pumpFuture(tester, ctrl.initialize());
+      await _pumpFuture(tester, ctrl.refreshModels());
+      ctrl.updateClientSettings(
+        ctrl.settings.copyWith(
+          activeWorkspaceUri: 'file:///D:/Progs/Github/raltch',
+        ),
+      );
+      ctrl.setExecutionMode('cloud');
+      final cloudId = await _pumpFuture(tester, ctrl.createNewConversation());
+      expect(cloudId, isNotNull);
+      await _pumpFuture(tester, ctrl.selectConversation(cloudId!));
+
+      backend.rpcCalls.clear();
+      await _pumpFuture(tester, ctrl.refreshTerminals());
+      await _pumpFuture(tester, ctrl.createTerminal());
+      await _pumpFuture(tester, ctrl.refreshSlashCommands(force: true));
+
+      final listTerm =
+          backend.rpcCalls.firstWhere((c) => c.$1 == 'ListTerminals');
+      expect(listTerm.$2['conversationId'], cloudId);
+      expect(listTerm.$2.containsKey('workspaceUri'), isFalse);
+
+      final createTerm =
+          backend.rpcCalls.firstWhere((c) => c.$1 == 'CreateTerminal');
+      expect(createTerm.$2['conversationId'], cloudId);
+      expect(createTerm.$2.containsKey('workspaceUri'), isFalse);
+
+      final slashCall =
+          backend.rpcCalls.firstWhere((c) => c.$1 == 'GetSlashCommands');
+      expect(slashCall.$2['cascadeId'], cloudId);
+      expect(slashCall.$2.containsKey('workspaceUris'), isFalse);
     },
   );
 }

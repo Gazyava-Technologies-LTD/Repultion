@@ -118,6 +118,7 @@ class TerminalController {
         if (trimmed.isNotEmpty) return trimmed;
       }
     }
+    if (_state.activeIsCloud) return null;
     final draftUris = _state.draftProject?.workspaceUris;
     if (draftUris != null) {
       for (final uri in draftUris) {

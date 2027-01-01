@@ -1123,10 +1123,25 @@ class AgyController extends ControllerNotifications
     callFindPluginForMcpServer: findPluginForMcpServer,
     readSelectedModelOption: () => selectedModelOption,
     buildSlashCommandRequest: (model) {
+      final isCloud = activeIsCloud;
+      final cascadeId = activeCascadeId?.trim() ?? '';
+      final summary = activeConversationSummary;
+      final draft = conversationState.draftProject;
+      final rawProjectId = (summary?.projectId ?? '').trim().isNotEmpty
+          ? summary!.projectId.trim()
+          : (draft != null && draft.isCloud == isCloud ? draft.id.trim() : '');
+      final projectId = rawProjectId == 'outside-of-project'
+          ? ''
+          : rawProjectId;
+      final workspaceUris = <String>[
+        if (summary != null)
+          for (final uri in summary.workspaceUris)
+            if (uri.trim().isNotEmpty) uri.trim(),
+      ];
       final request = _buildMessageRequest(
-        isCloud: activeIsCloud,
+        isCloud: isCloud,
         model: model,
-        cascadeId: activeCascadeId,
+        cascadeId: cascadeId.isEmpty ? null : cascadeId,
       );
       return {
         'cascadeConfig': Map<String, dynamic>.from(
@@ -1135,6 +1150,9 @@ class AgyController extends ControllerNotifications
         'customAgentSpec': Map<String, dynamic>.from(
           request['customAgentSpec'] as Map,
         ),
+        if (cascadeId.isNotEmpty) 'cascadeId': cascadeId,
+        if (projectId.isNotEmpty) 'projectId': projectId,
+        if (workspaceUris.isNotEmpty) 'workspaceUris': workspaceUris,
       };
     },
   );
