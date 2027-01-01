@@ -106,11 +106,11 @@ Widget buildMarketplaceTab(
                   icon: const Icon(Symbols.refresh_rounded, size: 16),
                   label: Text(context.tr('Reload')),
                 ),
-                OutlinedButton.icon(
+                IconButton(
+                  tooltip: context.tr('Custom marketplaces'),
                   onPressed: () =>
                       unawaited(_showCustomMarketplacesDialog(context, ctrl)),
-                  icon: const Icon(Symbols.storefront_rounded, size: 16),
-                  label: Text(context.tr('Sources')),
+                  icon: const Icon(Symbols.storefront_rounded, size: 18),
                 ),
               ],
             ),
