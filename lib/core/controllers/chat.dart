@@ -2156,6 +2156,55 @@ class ChatController {
     }
   }
 
+  /// Creates a shareable link for a trajectory via `CreateTrajectoryShare`.
+  Future<String?> createTrajectoryShare(
+    String cascadeId, {
+    String? shareStatus,
+  }) async {
+    final id = cascadeId.trim();
+    if (id.isEmpty || !_session.serverStatus.isRunning) return null;
+    try {
+      final resp = await _rpc('CreateTrajectoryShare', {
+        'cascadeId': id,
+        'shareStatus': ?shareStatus,
+      });
+      final url = (resp['url'] ?? '').toString().trim();
+      return url.isEmpty ? null : url;
+    } catch (e) {
+      if (!_session.disposed) {
+        _session.lastError = 'CreateTrajectoryShare failed: $e';
+        _notify({});
+      }
+      return null;
+    }
+  }
+
+  /// Loads a shared trajectory by path/URL via `LoadSharedTrajectory`.
+  Future<String?> loadSharedTrajectory(
+    String path, {
+    bool openAfterLoad = true,
+  }) async {
+    final trimmed = path.trim();
+    if (trimmed.isEmpty || !_session.serverStatus.isRunning) return null;
+    try {
+      final resp = await _rpc('LoadSharedTrajectory', {'path': trimmed});
+      final id = (resp['cascadeId'] ?? resp['cascade_id'] ?? '')
+          .toString()
+          .trim();
+      if (id.isEmpty) return null;
+      if (openAfterLoad && !_session.disposed) {
+        await selectConversation(id);
+      }
+      return id;
+    } catch (e) {
+      if (!_session.disposed) {
+        _session.lastError = 'LoadSharedTrajectory failed: $e';
+        _notify({});
+      }
+      return null;
+    }
+  }
+
   void resetConversationState() {
     _state.projects = const [];
     _state.conversationRefreshRequest++;

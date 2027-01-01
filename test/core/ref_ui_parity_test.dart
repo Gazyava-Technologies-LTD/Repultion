@@ -537,4 +537,108 @@ void main() {
     expect(imported!.projectName, 'imported-app');
     expect(imported.latestConversationId, 'conv-imported');
   });
+
+  test('CreateDebugBundle, trajectory share/load, external migrations, and Context Providers work end-to-end', () async {
+    final backend = _ParityBackend()
+      ..rpcDataByMethod['CreateDebugBundle'] = {
+        'bundleUri': 'file:///tmp/debug-bundle.zip',
+      }
+      ..rpcDataByMethod['CreateTrajectoryShare'] = {
+        'url': 'https://antigravity.google/share/abc123',
+      }
+      ..rpcDataByMethod['LoadSharedTrajectory'] = {
+        'cascadeId': 'shared-conv-1',
+      }
+      ..rpcDataByMethod['DetectExternalAgentMigrations'] = {
+        'items': [
+          {
+            'id': 'claude-rules',
+            'title': 'Claude Rules',
+            'source': 'Claude Code',
+          },
+        ],
+        'sessions': [
+          {
+            'id': 'sess-99',
+            'title': 'Previous session',
+            'source': 'Claude Code',
+          },
+        ],
+      }
+      ..rpcDataByMethod['ListContextProviders'] = {
+        'providers': [
+          {
+            'id': 'jira',
+            'label': 'Jira Issues',
+            'description': 'Search Jira tickets',
+          },
+        ],
+      }
+      ..rpcDataByMethod['SearchContext'] = {
+        'items': [
+          {
+            'uri': 'jira://PROJ-123',
+            'label': 'PROJ-123 Fix crash',
+            'description': 'High priority bug',
+          },
+        ],
+        'cacheTtlSeconds': 60,
+        'nextPageToken': 'next-2',
+      }
+      ..rpcDataByMethod['ResolveContextUri'] = {
+        'item': {
+          'uri': 'jira://PROJ-123',
+          'label': 'PROJ-123 Fix crash',
+        },
+      };
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    backend.rpcCalls.clear();
+
+    final bundleUri = await ctrl.createDebugBundle(includeVoice: false);
+    expect(bundleUri, 'file:///tmp/debug-bundle.zip');
+
+    final shareUrl = await ctrl.createTrajectoryShare('conv-1');
+    expect(shareUrl, 'https://antigravity.google/share/abc123');
+
+    final loadedId = await ctrl.loadSharedTrajectory(
+      'https://antigravity.google/share/abc123',
+      openAfterLoad: false,
+    );
+    expect(loadedId, 'shared-conv-1');
+
+    final detected = await ctrl.detectExternalAgentMigrations();
+    expect(detected, isNotNull);
+    expect(detected!.items, hasLength(1));
+    expect(detected.sessions, hasLength(1));
+    expect(
+      await ctrl.importExternalAgentMigrations(
+        selectedItemIds: const ['claude-rules'],
+        selectedSessionIds: const ['sess-99'],
+      ),
+      isTrue,
+    );
+
+    final providers = await ctrl.refreshContextProviders();
+    expect(providers, hasLength(1));
+    expect(providers.first.displayLabel, 'Jira Issues');
+
+    final search = await ctrl.searchContext(
+      providerId: 'jira',
+      query: 'crash',
+    );
+    expect(search, isNotNull);
+    expect(search!.items, hasLength(1));
+    expect(search.items.first.uri, 'jira://PROJ-123');
+    expect(search.nextPageToken, 'next-2');
+
+    final resolved = await ctrl.resolveContextUri(
+      providerId: 'jira',
+      uri: 'jira://PROJ-123',
+    );
+    expect(resolved, isNotNull);
+    expect(resolved!.displayLabel, 'PROJ-123 Fix crash');
+  });
 }

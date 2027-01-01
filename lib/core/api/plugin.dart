@@ -75,6 +75,9 @@ mixin PluginApi {
   List<CustomizationStateItem> get customizationStates =>
       pluginController.customizationStates;
 
+  List<ContextProviderInfo> get contextProviders =>
+      pluginController.contextProviders;
+
   List<CustomMarketplaceItem> get customMarketplaces =>
       pluginController.marketplace.customMarketplaces;
 
@@ -213,6 +216,35 @@ mixin PluginApi {
 
   Future<bool> deleteSkill(String skillId) =>
       pluginController.deleteSkill(skillId);
+
+  Future<ExternalAgentMigrationsResult?> detectExternalAgentMigrations() =>
+      pluginController.detectExternalAgentMigrations();
+
+  Future<bool> importExternalAgentMigrations({
+    List<String> selectedItemIds = const [],
+    List<String> selectedSessionIds = const [],
+  }) => pluginController.importExternalAgentMigrations(
+    selectedItemIds: selectedItemIds,
+    selectedSessionIds: selectedSessionIds,
+  );
+
+  Future<List<ContextProviderInfo>> refreshContextProviders() =>
+      pluginController.refreshContextProviders();
+
+  Future<ContextSearchResult?> searchContext({
+    required String providerId,
+    String query = '',
+    String pageToken = '',
+  }) => pluginController.searchContext(
+    providerId: providerId,
+    query: query,
+    pageToken: pageToken,
+  );
+
+  Future<ContextProviderItem?> resolveContextUri({
+    required String providerId,
+    required String uri,
+  }) => pluginController.resolveContextUri(providerId: providerId, uri: uri);
 
   Future<void> refreshCustomizations() =>
       pluginController.refreshCustomizations();

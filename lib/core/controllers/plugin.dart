@@ -129,6 +129,7 @@ class PluginController {
   List<CustomizationItem> _rules = const [];
   List<CustomizationItem> _workflows = const [];
   List<CustomizationStateItem> _customizationStates = const [];
+  List<ContextProviderInfo> _contextProviders = const [];
 
   CustomizationTokenBase _customizationTokenBase =
       const CustomizationTokenBase();
@@ -148,6 +149,118 @@ class PluginController {
   List<CustomizationItem> get rules => _rules;
   List<CustomizationItem> get workflows => _workflows;
   List<CustomizationStateItem> get customizationStates => _customizationStates;
+  List<ContextProviderInfo> get contextProviders => _contextProviders;
+
+  Future<ExternalAgentMigrationsResult?> detectExternalAgentMigrations() async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return null;
+    try {
+      final resp = await _rpc('DetectExternalAgentMigrations', const {});
+      return ExternalAgentMigrationsResult.fromJson(resp);
+    } catch (e) {
+      _reportCaught('AGENT_MIGRATIONS', e, null, 'DEBUG');
+      return null;
+    }
+  }
+
+  Future<bool> importExternalAgentMigrations({
+    List<String> selectedItemIds = const [],
+    List<String> selectedSessionIds = const [],
+  }) async {
+    if (_session.disposed ||
+        !_session.serverStatus.isRunning ||
+        (selectedItemIds.isEmpty && selectedSessionIds.isEmpty)) {
+      return false;
+    }
+    final context = _session.serverContext;
+    try {
+      await _rpc('ImportExternalAgentMigrations', {
+        'selectedItemIds': selectedItemIds,
+        'selectedSessionIds': selectedSessionIds,
+      });
+      if (_session.disposed || context != _session.serverContext) return true;
+      unawaited(_callRefreshCustomizations());
+      unawaited(_callRefreshPlugins());
+      return true;
+    } catch (e) {
+      if (!_session.disposed && context == _session.serverContext) {
+        _session.lastError = 'ImportExternalAgentMigrations failed: $e';
+        _notify({ChangeSlice.extensions}, shellVisible: true);
+      }
+      return false;
+    }
+  }
+
+  Future<List<ContextProviderInfo>> refreshContextProviders() async {
+    if (_session.disposed || !_session.serverStatus.isRunning) {
+      return const [];
+    }
+    final context = _session.serverContext;
+    try {
+      final resp = await _rpc('ListContextProviders', const {});
+      if (_session.disposed || context != _session.serverContext) {
+        return const [];
+      }
+      _contextProviders = rpcItems(
+        resp['providers'],
+        ContextProviderInfo.fromJson,
+      );
+      _notify({ChangeSlice.extensions});
+      return _contextProviders;
+    } catch (e) {
+      _reportCaught('CONTEXT_PROVIDERS', e, null, 'DEBUG');
+      return _contextProviders;
+    }
+  }
+
+  Future<ContextSearchResult?> searchContext({
+    required String providerId,
+    String query = '',
+    String pageToken = '',
+  }) async {
+    final pid = providerId.trim();
+    if (_session.disposed || pid.isEmpty || !_session.serverStatus.isRunning) {
+      return null;
+    }
+    try {
+      final resp = await _rpc('SearchContext', {
+        'providerId': pid,
+        'query': query,
+        if (pageToken.isNotEmpty) 'pageToken': pageToken,
+      });
+      return ContextSearchResult.fromJson(resp);
+    } catch (e) {
+      _reportCaught('SEARCH_CONTEXT', e, null, 'DEBUG');
+      return null;
+    }
+  }
+
+  Future<ContextProviderItem?> resolveContextUri({
+    required String providerId,
+    required String uri,
+  }) async {
+    final pid = providerId.trim();
+    final trimmedUri = uri.trim();
+    if (_session.disposed ||
+        pid.isEmpty ||
+        trimmedUri.isEmpty ||
+        !_session.serverStatus.isRunning) {
+      return null;
+    }
+    try {
+      final resp = await _rpc('ResolveContextUri', {
+        'providerId': pid,
+        'uri': trimmedUri,
+      });
+      final raw = resp['item'];
+      if (raw is Map<String, dynamic>) {
+        return ContextProviderItem.fromJson(raw);
+      }
+      return null;
+    } catch (e) {
+      _reportCaught('RESOLVE_CONTEXT', e, null, 'DEBUG');
+      return null;
+    }
+  }
 
   Future<List<CustomizationStateItem>> refreshCustomizationStates({
     List<String>? workspaceUris,

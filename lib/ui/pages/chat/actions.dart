@@ -88,6 +88,11 @@ class _ConversationActionsMenuState extends State<ConversationActionsMenu> {
             ),
           PopupMenuItem(
             height: 34,
+            value: 'share',
+            child: Text(context.tr('Share conversation')),
+          ),
+          PopupMenuItem(
+            height: 34,
             value: 'export',
             child: Text(context.tr('Copy as Markdown')),
           ),

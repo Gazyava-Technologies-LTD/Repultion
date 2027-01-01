@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import '../../../l10n/strings.dart';
 import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
@@ -544,10 +545,48 @@ Widget buildEnvironmentPage(BuildContext context, AgyController ctrl) {
       ),
       SettingsHeading(
         context.tr('Language Server Logs ({0})', [ctrl.logs.length]),
-        action: FilledButton.tonalIcon(
-          onPressed: () => exportSupportLogs(context, ctrl),
-          icon: const Icon(Symbols.download_rounded, size: 16),
-          label: Text(context.tr('Download Logs for Support'), textAlign: TextAlign.center),
+        action: Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            OutlinedButton.icon(
+              onPressed: ctrl.serverStatus.isRunning
+                  ? () async {
+                      final uri = await ctrl.createDebugBundle();
+                      if (!context.mounted) return;
+                      if (uri != null && uri.isNotEmpty) {
+                        await Clipboard.setData(ClipboardData(text: uri));
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              context.tr('Debug bundle created: {0}', [uri]),
+                            ),
+                            duration: const Duration(seconds: 3),
+                          ),
+                        );
+                      } else if (ctrl.lastError != null) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(ctrl.lastError!),
+                            duration: const Duration(seconds: 3),
+                          ),
+                        );
+                      }
+                    }
+                  : null,
+              icon: const Icon(Symbols.bug_report_rounded, size: 16),
+              label: Text(context.tr('Create Debug Bundle')),
+            ),
+            FilledButton.tonalIcon(
+              onPressed: () => exportSupportLogs(context, ctrl),
+              icon: const Icon(Symbols.download_rounded, size: 16),
+              label: Text(
+                context.tr('Download Logs for Support'),
+                textAlign: TextAlign.center,
+              ),
+            ),
+          ],
         ),
       ),
       logsCard(context, ctrl, SettingsPageId.environment),

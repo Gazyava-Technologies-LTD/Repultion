@@ -249,6 +249,8 @@ class _MentionCache {
   int baseSkillsLen = 0;
   List<McpServerItem>? baseMcpServers;
   int baseMcpServersLen = 0;
+  List<ContextProviderInfo>? baseContextProviders;
+  int baseContextProvidersLen = 0;
   List<MentionCandidate> baseItems = const [];
 
   String? lastQuery;
@@ -592,8 +594,13 @@ bool _hasValidBaseCache(
   }
   if (cache.baseIsCloud != ctrl.activeIsCloud) return false;
   final mcpServers = ctrl.mcpServers;
-  return identical(cache.baseMcpServers, mcpServers) &&
-      cache.baseMcpServersLen == mcpServers.length;
+  if (!identical(cache.baseMcpServers, mcpServers) ||
+      cache.baseMcpServersLen != mcpServers.length) {
+    return false;
+  }
+  final contextProviders = ctrl.contextProviders;
+  return identical(cache.baseContextProviders, contextProviders) &&
+      cache.baseContextProvidersLen == contextProviders.length;
 }
 
 List<MentionCandidate> _scanOpenedFileSymbols(String? uri, String content) {
@@ -844,7 +851,7 @@ List<MentionCandidate> matchingMentions(
       ),
     );
   }
-  // MCP Servers
+  // MCP Servers & Context Providers
   if (caps.pluginMentions) {
     for (final srv in ctrl.mcpServers) {
       if (srv.disabled) continue;
@@ -858,6 +865,20 @@ List<MentionCandidate> matchingMentions(
         ),
       );
     }
+    for (final provider in ctrl.contextProviders) {
+      if (provider.id.isEmpty) continue;
+      items.add(
+        MentionCandidate(
+          category: 'Context',
+          label: provider.displayLabel,
+          subtitle: provider.description.isNotEmpty
+              ? provider.description
+              : provider.pluginName,
+          insertText: '@${provider.id}:',
+          icon: Symbols.hub_rounded,
+        ),
+      );
+    }
   }
 
   final activeDiffs = ctrl.activeDiffs;
@@ -866,6 +887,7 @@ List<MentionCandidate> matchingMentions(
   final rules = ctrl.rules;
   final skills = ctrl.skills;
   final mcpServers = ctrl.mcpServers;
+  final contextProviders = ctrl.contextProviders;
   final dirEntries = ctrl.dirEntries;
 
   cache.baseSymbolsRef = symbolItems;
@@ -893,6 +915,8 @@ List<MentionCandidate> matchingMentions(
   cache.baseSkillsLen = skills.length;
   cache.baseMcpServers = mcpServers;
   cache.baseMcpServersLen = mcpServers.length;
+  cache.baseContextProviders = contextProviders;
+  cache.baseContextProvidersLen = contextProviders.length;
   cache.baseItems = items;
   cache.baseIsCloud = ctrl.activeIsCloud;
   cache.baseLanguage = ctrl.settings.uiLanguage;

@@ -1623,6 +1623,38 @@ class AgyController extends ControllerNotifications
   void _ensureCloudSyncTimer(String cascadeId) =>
       _trajectory.ensureCloudSyncTimer(cascadeId);
 
+  /// Creates a diagnostic archive on the language server via
+  /// `CreateDebugBundle` and returns its `bundleUri`.
+  Future<String?> createDebugBundle({
+    List<String> extraFiles = const [],
+    bool includeVoice = false,
+    bool includeVoiceAudio = false,
+  }) async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return null;
+    try {
+      final resp = await rpc(
+        'CreateDebugBundle',
+        {
+          if (extraFiles.isNotEmpty) 'extraFiles': extraFiles,
+          'includeVoice': includeVoice,
+          'includeVoiceAudio': includeVoiceAudio,
+        },
+        kLanguageServerService,
+        const Duration(seconds: 30),
+      );
+      final uri = (resp['bundleUri'] ?? resp['bundle_uri'] ?? '')
+          .toString()
+          .trim();
+      return uri.isEmpty ? null : uri;
+    } catch (e) {
+      if (!_session.disposed) {
+        _session.lastError = 'CreateDebugBundle failed: $e';
+        _notify({});
+      }
+      return null;
+    }
+  }
+
   Map<String, dynamic> _buildMessageRequest({
     required bool isCloud,
     required ModelOption? model,

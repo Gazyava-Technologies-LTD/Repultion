@@ -1957,4 +1957,11 @@ const latvian = <String, String>{
   'Empty prompt response.': 'Tukša uzvednes atbilde.',
   'No changed files reported for this commit.': 'Šim komitam netika ziņots par mainītiem failiem.',
   '{0} files (+{1} / -{2})': '{0} faili (+{1} / -{2})',
+  'Share conversation': 'Koplietot sarunu',
+  'Share link copied': 'Koplietošanas saite nokopēta',
+  'Create Debug Bundle': 'Izveidot atkļūdošanas paku',
+  'Debug bundle created: {0}': 'Atkļūdošanas paka izveidota: {0}',
+  'Import external agents': 'Importēt ārējos aģentus',
+  'No external agent settings found to import.': 'Netika atrasti ārējo aģentu iestatījumi importēšanai.',
+  'Import': 'Importēt',
 };

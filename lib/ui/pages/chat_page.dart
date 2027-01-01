@@ -988,6 +988,32 @@ class _ChatPageState extends State<_ChatPageContent> {
                     } else if (cascadeId != null) {
                       if (action == 'fork') {
                         await ctrl.forkConversation(cascadeId);
+                      } else if (action == 'share') {
+                        final shareUrl = await ctrl.createTrajectoryShare(
+                          cascadeId,
+                        );
+                        if (shareUrl != null && shareUrl.isNotEmpty) {
+                          await Clipboard.setData(
+                            ClipboardData(text: shareUrl),
+                          );
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  context.tr('Share link copied'),
+                                ),
+                                duration: const Duration(seconds: 2),
+                              ),
+                            );
+                          }
+                        } else if (context.mounted && ctrl.lastError != null) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(ctrl.lastError!),
+                              duration: const Duration(seconds: 3),
+                            ),
+                          );
+                        }
                       } else if (action == 'export') {
                         final md = await ctrl.exportConversationMarkdown(
                           cascadeId,

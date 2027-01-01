@@ -92,6 +92,19 @@ Widget buildCustomizationsList(
   builder: (context, snapshot) => ListView(
     padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
     children: [
+      Align(
+        alignment: Alignment.centerRight,
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: OutlinedButton.icon(
+            onPressed: ctrl.serverStatus.isRunning
+                ? () => unawaited(_showExternalMigrationsDialog(context, ctrl))
+                : null,
+            icon: const Icon(Symbols.move_to_inbox_rounded, size: 16),
+            label: Text(context.tr('Import external agents')),
+          ),
+        ),
+      ),
       _CustomizationExpressiveSection(
         title: context.tr('Skills'),
         icon: Symbols.auto_fix_high_rounded,
@@ -251,4 +264,121 @@ class _CustomizationExpressiveSection extends StatelessWidget {
       ],
     );
   }
+}
+
+Future<void> _showExternalMigrationsDialog(
+  BuildContext context,
+  AgyController ctrl,
+) async {
+  final future = ctrl.detectExternalAgentMigrations();
+  final selectedItems = <String>{};
+  final selectedSessions = <String>{};
+  var importing = false;
+  var initialized = false;
+  await showManagedDialog<void>(
+    context: context,
+    builder: (dCtx) => StatefulBuilder(
+      builder: (dCtx, setDialogState) => AlertDialog(
+        title: Text(dCtx.tr('Import external agents')),
+        content: SizedBox(
+          width: 480,
+          child: FutureBuilder<ExternalAgentMigrationsResult?>(
+            future: future,
+            builder: (dCtx, snap) {
+              if (snap.connectionState == ConnectionState.waiting) {
+                return const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 20),
+                  child: Center(child: CircularProgressIndicator()),
+                );
+              }
+              final data = snap.data;
+              if (data == null || data.isEmpty) {
+                return Text(
+                  dCtx.tr('No external agent settings found to import.'),
+                  style: Theme.of(dCtx).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(dCtx).colorScheme.onSurfaceVariant,
+                  ),
+                );
+              }
+              if (!initialized) {
+                initialized = true;
+                selectedItems.addAll(data.items.map((e) => e.id));
+                selectedSessions.addAll(data.sessions.map((e) => e.id));
+              }
+              return ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 300),
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final item in data.items)
+                      CheckboxListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        value: selectedItems.contains(item.id),
+                        onChanged: importing
+                            ? null
+                            : (v) => setDialogState(() {
+                                if (v == true) {
+                                  selectedItems.add(item.id);
+                                } else {
+                                  selectedItems.remove(item.id);
+                                }
+                              }),
+                        title: Text(item.displayLabel),
+                        subtitle: item.source.isNotEmpty
+                            ? Text(item.source)
+                            : null,
+                      ),
+                    for (final sess in data.sessions)
+                      CheckboxListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        value: selectedSessions.contains(sess.id),
+                        onChanged: importing
+                            ? null
+                            : (v) => setDialogState(() {
+                                if (v == true) {
+                                  selectedSessions.add(sess.id);
+                                } else {
+                                  selectedSessions.remove(sess.id);
+                                }
+                              }),
+                        title: Text(sess.displayLabel),
+                        subtitle: sess.source.isNotEmpty
+                            ? Text(sess.source)
+                            : null,
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: importing ? null : () => popRouteOnce(dCtx),
+            child: Text(dCtx.tr('Close')),
+          ),
+          FilledButton(
+            onPressed:
+                importing ||
+                    (selectedItems.isEmpty && selectedSessions.isEmpty)
+                ? null
+                : () async {
+                    setDialogState(() => importing = true);
+                    final ok = await ctrl.importExternalAgentMigrations(
+                      selectedItemIds: selectedItems.toList(),
+                      selectedSessionIds: selectedSessions.toList(),
+                    );
+                    if (dCtx.mounted) {
+                      setDialogState(() => importing = false);
+                      if (ok) popRouteOnce(dCtx);
+                    }
+                  },
+            child: Text(dCtx.tr('Import')),
+          ),
+        ],
+      ),
+    ),
+  );
 }

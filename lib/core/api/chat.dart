@@ -632,6 +632,22 @@ mixin ChatApi {
     gcpGroupName: gcpGroupName,
   );
 
+  Future<String?> createTrajectoryShare(
+    String cascadeId, {
+    String? shareStatus,
+  }) => chatController.createTrajectoryShare(
+    cascadeId,
+    shareStatus: shareStatus,
+  );
+
+  Future<String?> loadSharedTrajectory(
+    String path, {
+    bool openAfterLoad = true,
+  }) => chatController.loadSharedTrajectory(
+    path,
+    openAfterLoad: openAfterLoad,
+  );
+
   void selectSplitModel(ModelOption model) => splitChat.selectSplitModel(model);
 
   Future<void> openSplitConversation(

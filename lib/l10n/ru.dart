@@ -2266,4 +2266,11 @@ const russian = <String, String>{
   'Empty prompt response.': 'Пустой ответ промпта.',
   'No changed files reported for this commit.': 'Для этого коммита не найдено изменённых файлов.',
   '{0} files (+{1} / -{2})': 'Файлов: {0} (+{1} / -{2})',
+  'Share conversation': 'Поделиться разговором',
+  'Share link copied': 'Ссылка на разговор скопирована',
+  'Create Debug Bundle': 'Создать Debug Bundle',
+  'Debug bundle created: {0}': 'Debug Bundle создан: {0}',
+  'Import external agents': 'Импорт внешних агентов',
+  'No external agent settings found to import.': 'Настройки внешних агентов для импорта не найдены.',
+  'Import': 'Импортировать',
 };
