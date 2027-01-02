@@ -481,8 +481,22 @@ class _SplitHistoryState extends State<_SplitHistory> {
   bool _showInheritedContext = false;
   List<ChatTimelineEntry> _entries = const [];
   List<String> _entryIds = const [];
+  AgyController? _slicesController;
+  Listenable? _mergedSlices;
 
   AgyController get ctrl => widget.ctrl;
+
+  Listenable _historySlices() {
+    if (!identical(_slicesController, ctrl) || _mergedSlices == null) {
+      _slicesController = ctrl;
+      _mergedSlices = Listenable.merge([
+        ctrl.splitConversationChanges,
+        ctrl.settingsChanges,
+        ctrl.serverChanges,
+      ]);
+    }
+    return _mergedSlices!;
+  }
 
   @override
   void dispose() {
@@ -492,11 +506,7 @@ class _SplitHistoryState extends State<_SplitHistory> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([
-      ctrl.splitConversationChanges,
-      ctrl.settingsChanges,
-      ctrl.serverChanges,
-    ]),
+    listenable: _historySlices(),
     builder: (context, _) => _buildHistory(context),
   );
 
@@ -1543,15 +1553,27 @@ class _SplitComposerState extends State<_SplitComposer> {
     unawaited(ctrl.sendSplitMessage(text, attachments: staged));
   }
 
+  AgyController? _composerSlicesController;
+  Listenable? _composerMergedSlices;
+
+  Listenable _composerSlices(AgyController ctrl) {
+    if (!identical(_composerSlicesController, ctrl) ||
+        _composerMergedSlices == null) {
+      _composerSlicesController = ctrl;
+      _composerMergedSlices = Listenable.merge([
+        ctrl.splitConversationChanges,
+        ctrl.settingsChanges,
+        ctrl.serverChanges,
+      ]);
+    }
+    return _composerMergedSlices!;
+  }
+
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        ctrl.splitConversationChanges,
-        ctrl.settingsChanges,
-        ctrl.serverChanges,
-      ]),
+      listenable: _composerSlices(ctrl),
       builder: (context, _) => _buildComposer(context, ctrl),
     );
   }
@@ -1597,9 +1619,11 @@ class _SplitComposerState extends State<_SplitComposer> {
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
-                        const AgyExpressiveLoadingIndicator(
-                          size: 24,
-                          contained: true,
+                        const RepaintBoundary(
+                          child: AgyExpressiveLoadingIndicator(
+                            size: 24,
+                            contained: true,
+                          ),
                         ),
                         const SizedBox(width: 8),
                         Flexible(

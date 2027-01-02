@@ -870,45 +870,42 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
                   _buildExtraPanesStrip(context, ctrl),
                 Expanded(
                   child: RepaintBoundary(
-                    child: ListenableBuilder(
-                      listenable: ctrl.conversationChanges,
-                      builder: (context, _) => SplitChatPane(
-                        controller: ctrl,
-                        onOpenFile: (uri) {
-                          void openInInspector() {
-                            ctrl.openFile(uri);
-                            if (!showInspector ||
-                                inspectorTab != InspectorTab.files) {
-                              openInspectorTab(InspectorTab.files);
-                            }
+                    child: SplitChatPane(
+                      controller: ctrl,
+                      onOpenFile: (uri) {
+                        void openInInspector() {
+                          ctrl.openFile(uri);
+                          if (!showInspector ||
+                              inspectorTab != InspectorTab.files) {
+                            openInspectorTab(InspectorTab.files);
                           }
+                        }
 
-                          if (isUrlArtifactUri(uri)) {
-                            unawaited(
-                              ctrl
-                                  .openUrlArtifact(uri)
-                                  .then((opened) {
-                                    if (!opened && mounted) openInInspector();
-                                  })
-                                  .catchError((Object e, StackTrace st) {
-                                    reportCaughtError(
-                                      'OPEN_URL_ARTIFACT',
-                                      e,
-                                      st,
-                                      'DEBUG',
-                                    );
-                                    if (mounted) openInInspector();
-                                  }),
-                            );
-                            return;
-                          }
-                          openInInspector();
-                        },
-                        onOpenCustomization: openCustomization,
-                        onOpenSidecar: openSidecarPanel,
-                        onOpenConversation: openConversationById,
-                        onOpenMcpAppInSidePane: openMcpAppInSidePane,
-                      ),
+                        if (isUrlArtifactUri(uri)) {
+                          unawaited(
+                            ctrl
+                                .openUrlArtifact(uri)
+                                .then((opened) {
+                                  if (!opened && mounted) openInInspector();
+                                })
+                                .catchError((Object e, StackTrace st) {
+                                  reportCaughtError(
+                                    'OPEN_URL_ARTIFACT',
+                                    e,
+                                    st,
+                                    'DEBUG',
+                                  );
+                                  if (mounted) openInInspector();
+                                }),
+                          );
+                          return;
+                        }
+                        openInInspector();
+                      },
+                      onOpenCustomization: openCustomization,
+                      onOpenSidecar: openSidecarPanel,
+                      onOpenConversation: openConversationById,
+                      onOpenMcpAppInSidePane: openMcpAppInSidePane,
                     ),
                   ),
                 ),

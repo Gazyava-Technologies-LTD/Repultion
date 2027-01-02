@@ -675,6 +675,19 @@ class _TimelineScrollbar extends StatefulWidget {
 class _TimelineScrollbarState extends State<_TimelineScrollbar> {
   _ThumbDrag? _drag;
   _ThumbDrag? _oldestEdge;
+  late Listenable _mergedListenable;
+
+  Listenable _buildMergedListenable() => Listenable.merge([
+    widget.controller,
+    widget.metricsChanges,
+    widget.prefixOffsets,
+  ]);
+
+  @override
+  void initState() {
+    super.initState();
+    _mergedListenable = _buildMergedListenable();
+  }
 
   ScrollPosition? get _position {
     final controller = widget.controller;
@@ -686,6 +699,11 @@ class _TimelineScrollbarState extends State<_TimelineScrollbar> {
   @override
   void didUpdateWidget(covariant _TimelineScrollbar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller ||
+        oldWidget.metricsChanges != widget.metricsChanges ||
+        oldWidget.prefixOffsets != widget.prefixOffsets) {
+      _mergedListenable = _buildMergedListenable();
+    }
     if (oldWidget.scopeId != widget.scopeId ||
         oldWidget.controller != widget.controller) {
       if (_drag != null) oldWidget.controller.setThumbDragActive(false);
@@ -800,11 +818,7 @@ class _TimelineScrollbarState extends State<_TimelineScrollbar> {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) => ListenableBuilder(
-      listenable: Listenable.merge([
-        widget.controller,
-        widget.metricsChanges,
-        widget.prefixOffsets,
-      ]),
+      listenable: _mergedListenable,
       builder: (context, _) {
         final drag = _drag;
         final position = _position;
