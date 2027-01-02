@@ -981,11 +981,12 @@ class MemrovaController extends ChangeNotifier {
         final redacted = redactMemrovaText(rawText);
         if (redacted.isEmpty) continue;
 
+        final stableSeq = step.index >= 0 ? step.index : seq;
         final nativeKey = await memrovaSha256Hex(
           'antigravity:$cascadeId:${step.index}:$role',
         );
         final msgId = await memrovaSha256Hex(
-          'antigravity:$profile:$cascadeId:${step.index}:$role:$seq',
+          'antigravity:$profile:$cascadeId:${step.index}:$role:$stableSeq',
         );
         allMessageIds.add(msgId);
         if (!force && syncedSet.contains(msgId)) {
@@ -1004,7 +1005,7 @@ class MemrovaController extends ChangeNotifier {
           'profile': profile,
           'native_id': nativeKey,
           'native_key': nativeKey,
-          'seq': seq,
+          'seq': stableSeq,
           'role': role,
           'kind': 'text',
           'occurred_at': occurredAt,

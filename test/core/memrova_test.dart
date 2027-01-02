@@ -1691,6 +1691,131 @@ void main() {
         expect(settings2.memrovaDeviceId, isEmpty);
       },
     );
+
+    test(
+      'P2 #8: paginated history tail -> older page -> resync preserves stable seq and msgId',
+      () async {
+        final pushedOps = <Map<String, dynamic>>[];
+        var settings = const ClientSettings(
+          memrovaEnabled: true,
+          memrovaUrl: 'http://127.0.0.1:8787',
+          memrovaToken: 'tok_stable_seq_test_1234567890',
+          memrovaAutoSync: true,
+          activeWorkspaceUri: 'file:///repo/app',
+          memrovaProjectBindings: {'file:///repo/app': 'proj-1'},
+        );
+        var currentSteps = <ChatStep>[
+          const ChatStep(
+            index: 200,
+            kind: ChatStepKind.userInput,
+            rawType: 'userInput',
+            status: 'CORTEX_STEP_STATUS_DONE',
+            text: 'Tail question',
+          ),
+          const ChatStep(
+            index: 201,
+            kind: ChatStepKind.plannerResponse,
+            rawType: 'plannerResponse',
+            status: 'CORTEX_STEP_STATUS_DONE',
+            text: 'Tail answer',
+          ),
+        ];
+
+        final ctrl = MemrovaController(
+          readSettings: () => settings,
+          updateSettings: (next) => settings = next,
+          readHomeDir: () => '',
+          reloadMcpServers: ({String? serverName}) async {},
+          readActiveProfileId: () => 'default',
+          readActiveCascadeId: () => 'conv-paged-mem',
+          readActiveSteps: () => currentSteps,
+          readActiveConversationTitle: () => 'Paged chat',
+          readActiveModelLabel: () => 'Gemini',
+          httpClientFactory: () => _FakeHttpClient((method, uri, h, body) {
+            if (uri.path == '/v1/sync/pull') {
+              return (
+                statusCode: 200,
+                payload: {
+                  'stream': 'project:proj-1',
+                  'epoch': 'ep1',
+                  'cursor': 'c1',
+                  'barrier': 'b1',
+                  'events': const [],
+                  'more': false,
+                },
+              );
+            }
+            if (uri.path == '/v1/sync/push') {
+              final map = (body as Map).cast<String, dynamic>();
+              final ops = (map['operations'] as List)
+                  .cast<Map<String, dynamic>>();
+              pushedOps.addAll(ops);
+              return (
+                statusCode: 200,
+                payload: {
+                  'stream': map['stream'],
+                  'epoch': map['epoch'],
+                  'results': [
+                    for (var i = 0; i < ops.length; i++)
+                      {
+                        'op_id': ops[i]['op_id'],
+                        'outcome': 'applied',
+                        'revision': i + 1,
+                      },
+                  ],
+                },
+              );
+            }
+            return (statusCode: 200, payload: const <String, dynamic>{});
+          }),
+          gitRunner: (_) async => (exitCode: 1, stdout: '', stderr: ''),
+        );
+        addTearDown(ctrl.dispose);
+
+        await ctrl.syncActiveConversationNow();
+        final firstBatch = List<Map<String, dynamic>>.of(pushedOps);
+        expect(firstBatch, hasLength(2));
+        expect(
+          [for (final op in firstBatch) (op['payload'] as Map)['seq']],
+          [200, 201],
+        );
+        final tailIds = [
+          for (final op in firstBatch) (op['payload'] as Map)['id'],
+        ];
+
+        // Prepend older page [100, 101] and resync.
+        pushedOps.clear();
+        currentSteps = [
+          const ChatStep(
+            index: 100,
+            kind: ChatStepKind.userInput,
+            rawType: 'userInput',
+            status: 'CORTEX_STEP_STATUS_DONE',
+            text: 'Older question',
+          ),
+          const ChatStep(
+            index: 101,
+            kind: ChatStepKind.plannerResponse,
+            rawType: 'plannerResponse',
+            status: 'CORTEX_STEP_STATUS_DONE',
+            text: 'Older answer',
+          ),
+          ...currentSteps,
+        ];
+        await ctrl.syncActiveConversationNow();
+
+        // Tail steps keep identical msgId and seq after older page prepend.
+        expect(pushedOps, hasLength(4));
+        expect(
+          [for (final op in pushedOps) (op['payload'] as Map)['seq']],
+          [100, 101, 200, 201],
+        );
+        expect(
+          [for (final op in pushedOps.sublist(2)) (op['payload'] as Map)['id']],
+          tailIds,
+        );
+      },
+    );
   });
 }
 

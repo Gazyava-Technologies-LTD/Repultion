@@ -823,19 +823,17 @@ agy_main() {{
     return 0
   }}
 
-  agy_old_pid=
-  agy_old_json=
+  # Never terminate or delete discovery for an already-running shared daemon on
+  # a normal connect: another client or active session may be using it. Reuse
+  # the live daemon safely; newer versions will be installed when the daemon is
+  # next started cleanly (when no live daemon is running).
   if agy_read_live_disc; then
-    if [ -z "$agy_url" ] || [ -z "$agy_live_ver" ] || [ "$agy_live_ver" = "$agy_version" ]; then
-      agy_emit READY "$agy_json"
-      while kill -0 "$agy_pid" 2>/dev/null; do
-        sleep 5
-        printf '\n' 2>/dev/null || exit 0
-      done
-      exit 0
-    fi
-    agy_old_pid="$agy_pid"
-    agy_old_json="$agy_json"
+    agy_emit READY "$agy_json"
+    while kill -0 "$agy_pid" 2>/dev/null; do
+      sleep 5
+      printf '\n' 2>/dev/null || exit 0
+    done
+    exit 0
   fi
 
   mkdir -p "$agy_root/bin" "$agy_datadir" "$agy_daemon" 2>/dev/null ||
@@ -868,14 +866,6 @@ agy_main() {{
           agy_fail "Failed to install remote language_server binary"
       else
         rm -f "$agy_tmp" 2>/dev/null
-        if [ -n "$agy_old_pid" ] && kill -0 "$agy_old_pid" 2>/dev/null; then
-          agy_emit READY "$agy_old_json"
-          while kill -0 "$agy_old_pid" 2>/dev/null; do
-            sleep 5
-            printf '\n' 2>/dev/null || exit 0
-          done
-          exit 0
-        fi
         if [ -n "$agy_existing" ]; then
           agy_bin="$agy_existing"
         else
@@ -889,13 +879,15 @@ agy_main() {{
     fi
   fi
 
-  if [ -n "$agy_old_pid" ] && kill -0 "$agy_old_pid" 2>/dev/null; then
-    kill "$agy_old_pid" 2>/dev/null || true
-    agy_stop_wait=0
-    while [ "$agy_stop_wait" -lt 10 ] && kill -0 "$agy_old_pid" 2>/dev/null; do
-      sleep 1
-      agy_stop_wait=$((agy_stop_wait + 1))
+  # Double-check right before starting in case another client brought the
+  # shared daemon up while we were downloading the binary.
+  if agy_read_live_disc; then
+    agy_emit READY "$agy_json"
+    while kill -0 "$agy_pid" 2>/dev/null; do
+      sleep 5
+      printf '\n' 2>/dev/null || exit 0
     done
+    exit 0
   fi
 
   rm -f "$agy_disc" 2>/dev/null
@@ -1359,7 +1351,7 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_script_forces_file_token_storage_and_upgrades_stale_version() {
+    fn bootstrap_script_forces_file_token_storage_and_preserves_live_daemon() {
         let artifacts = LinuxArtifacts {
             version: "2.43.1".to_string(),
             url_x64: "https://example.com/ls-x64".to_string(),
@@ -1367,8 +1359,10 @@ mod tests {
         };
         let script = build_bootstrap_script("__AGY__", "tok-123", &artifacts);
         assert!(script.contains("AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1"));
-        assert!(script.contains("agy_live_ver"));
-        assert!(script.contains("kill \"$agy_old_pid\""));
+        assert!(script.contains("if agy_read_live_disc; then"));
+        // Normal connect must never SIGTERM a running shared daemon.
+        assert!(!script.contains("kill \"$agy_old_pid\""));
+        assert!(!script.contains("agy_old_pid"));
     }
 
     #[tokio::test]

@@ -88,8 +88,29 @@ class ServerPreferences {
   bool _mintingRemoteControlPairing = false;
   List<RemoteControlSessionItem> _remoteControlSessions = const [];
   String? _cloudUnavailableReason;
+  final Map<String, String> _convLocalPermissionPresets = {};
   final Map<String, Future<void>> _pendingConvPermissionSync = {};
   final Map<String, String> _syncedConvPermissionPresets = {};
+  Future<void> _globalPresetWriteChain = Future<void>.value();
+  ({int context, Future<void> future})? _inFlightGlobalPresetWrite;
+
+  String? localPermissionPresetFor(String? cascadeId) =>
+      (cascadeId == null || cascadeId.isEmpty)
+      ? null
+      : _convLocalPermissionPresets[cascadeId];
+
+  /// Promotes a draft's conversation-local permission override (`activeCascadeId
+  /// == null`) onto the newly created [cascadeId] right after `StartCascade` so
+  /// pre-send sync applies `UpdateConversationAnnotations` for that chat.
+  void promoteDraftPermissionPreset(String cascadeId) {
+    if (cascadeId.isEmpty) return;
+    final draftPreset = _state.localPermissionPreset;
+    if (draftPreset != null &&
+        draftPreset.isNotEmpty &&
+        !_convLocalPermissionPresets.containsKey(cascadeId)) {
+      _convLocalPermissionPresets[cascadeId] = draftPreset;
+    }
+  }
 
   String get globalPermissionPreset => _globalPermissionPreset;
   Map<String, dynamic> get permissionSettingsRaw => _permissionSettingsRaw;
@@ -99,8 +120,15 @@ class ServerPreferences {
   List<RemoteControlSessionItem> get remoteControlSessions =>
       _remoteControlSessions;
   String? get cloudUnavailableReason => _cloudUnavailableReason;
-  String get effectivePermissionPreset =>
-      _state.localPermissionPreset ?? _globalPermissionPreset;
+  String get effectivePermissionPreset {
+    final activeId = _state.activeCascadeId;
+    if (activeId != null && activeId.isNotEmpty) {
+      return _convLocalPermissionPresets[activeId] ??
+          _state.localPermissionPreset ??
+          _globalPermissionPreset;
+    }
+    return _state.localPermissionPreset ?? _globalPermissionPreset;
+  }
 
   void resetProfile() {
     _permissionPresetRequest++;
@@ -116,8 +144,27 @@ class ServerPreferences {
     _remoteControlSessions = const [];
     _session.cloudEnvironments = const [];
     _cloudUnavailableReason = null;
+    _convLocalPermissionPresets.clear();
     _pendingConvPermissionSync.clear();
     _syncedConvPermissionPresets.clear();
+    _inFlightGlobalPresetWrite = null;
+  }
+
+  Future<void> _enqueueJetboxWrite(Future<void> Function() action) {
+    final prev = _globalPresetWriteChain;
+    final next = () async {
+      await prev;
+      await action();
+    }();
+    final tail = () async {
+      try {
+        await next;
+      } catch (e) {
+        _reportCaught('PERMISSIONS_GLOBAL_CHAIN', e, null, 'DEBUG');
+      }
+    }();
+    _globalPresetWriteChain = tail;
+    return next;
   }
 
   void applyRemoteControlSessionsEvent(
@@ -250,11 +297,39 @@ class ServerPreferences {
   }) async {
     if (!saveAsGlobal) {
       _pendingLocalRollback = null;
-      _state.localPermissionPreset = preset;
-      _notify({ChangeSlice.mainConversation});
       final cid = _state.activeCascadeId;
+      final prevConvPreset = (cid != null && cid.isNotEmpty)
+          ? _convLocalPermissionPresets[cid]
+          : null;
+      final prevLocalPreset = _state.localPermissionPreset;
+      final selectionRevision = _state.activeSelectionRevision;
+      _state.localPermissionPreset = preset;
+      if (cid != null && cid.isNotEmpty) {
+        _convLocalPermissionPresets[cid] = preset;
+      }
+      _notify({ChangeSlice.mainConversation});
       if (cid != null && cid.isNotEmpty && _session.serverStatus.isRunning) {
-        unawaited(_startConversationPermissionSync(cid, preset));
+        final context = _session.serverContext;
+        try {
+          await _startConversationPermissionSync(cid, preset);
+        } catch (e) {
+          if (_session.disposed || context != _session.serverContext) return;
+          if (_convLocalPermissionPresets[cid] == preset) {
+            if (prevConvPreset != null) {
+              _convLocalPermissionPresets[cid] = prevConvPreset;
+            } else {
+              _convLocalPermissionPresets.remove(cid);
+            }
+          }
+          if (_state.activeCascadeId == cid &&
+              _state.activeSelectionRevision == selectionRevision &&
+              _state.localPermissionPreset == preset) {
+            _state.localPermissionPreset = prevLocalPreset;
+          }
+          _session.lastError =
+              'Failed to save conversation permission preset: ${userMessage(e)}';
+          _notify({ChangeSlice.mainConversation});
+        }
       }
       return;
     }
@@ -281,48 +356,71 @@ class ServerPreferences {
     _notify({ChangeSlice.mainConversation, ChangeSlice.settings});
     if (_session.serverStatus.isRunning) {
       final context = _session.serverContext;
+      bool isStale() =>
+          _session.disposed ||
+          context != _session.serverContext ||
+          request != _permissionPresetRequest;
+      ({int context, Future<void> future})? record;
+      final globalFuture = () async {
+        try {
+          var cloudRpcSucceeded = false;
+          try {
+            await rpc('UpdatePermissionSettings', {'preset': preset});
+            cloudRpcSucceeded = true;
+          } catch (e) {
+            if (!_isUnsupportedPermissionRpcError(e)) rethrow;
+          }
+          // Check generation again before writing Jetbox so a superseded global
+          // preset (e.g. delayed Turbo) can never overwrite a newer stricter one.
+          if (isStale()) return;
+          // UpdatePermissionSettings routes to cloudproxy (BACKEND_TYPE_REMOTE_AICODE)
+          // on language_server 2.x and never writes local/SSH jetbox_state_store.
+          // Serialize Jetbox writes and fail closed on real errors so the UI
+          // never confirms a preset that the target local/SSH backend rejected.
+          await _enqueueJetboxWrite(() async {
+            if (isStale()) return;
+            try {
+              await _writePermissionPresetToJetbox(preset);
+            } catch (e) {
+              final allowSkipJetbox =
+                  cloudRpcSucceeded && _isUnsupportedPermissionRpcError(e);
+              if (!allowSkipJetbox) rethrow;
+              _reportCaught('PERMISSIONS_JETBOX_SYNC', e, null, 'DEBUG');
+            }
+          });
+          if (isStale()) return;
+          _confirmedGlobalPermissionPreset = preset;
+          _hasServerConfirmedGlobalPreset = true;
+          if (_pendingLocalRollback?.request == request) {
+            _pendingLocalRollback = null;
+          }
+          if (cascadeId != null && cascadeId.isNotEmpty) {
+            _convLocalPermissionPresets.remove(cascadeId);
+            unawaited(
+              _startConversationPermissionSync(
+                cascadeId,
+                preset,
+                ignoreErrors: true,
+              ),
+            );
+          }
+          if (cloudRpcSucceeded) {
+            await _refreshServerSettings();
+          } else if (_session.activeRemoteId == null) {
+            unawaited(loadGeminiUserSettings());
+          }
+        } finally {
+          if (record != null && identical(_inFlightGlobalPresetWrite, record)) {
+            _inFlightGlobalPresetWrite = null;
+          }
+        }
+      }();
+      record = (context: context, future: globalFuture);
+      _inFlightGlobalPresetWrite = record;
       try {
-        var cloudRpcSucceeded = false;
-        try {
-          await rpc('UpdatePermissionSettings', {'preset': preset});
-          cloudRpcSucceeded = true;
-        } catch (e) {
-          if (!_isUnsupportedPermissionRpcError(e)) rethrow;
-        }
-        // UpdatePermissionSettings routes to cloudproxy (BACKEND_TYPE_REMOTE_AICODE)
-        // on language_server 2.x and never writes local/SSH jetbox_state_store.
-        // Always persist the full preset bundle via JetboxWriteState so local
-        // and SSH hosts actually apply Turbo/Auto/Request Review.
-        try {
-          await _writePermissionPresetToJetbox(preset);
-        } catch (e) {
-          if (!cloudRpcSucceeded) rethrow;
-          _reportCaught('PERMISSIONS_JETBOX_SYNC', e, null, 'DEBUG');
-        }
-        if (_session.disposed ||
-            context != _session.serverContext ||
-            request != _permissionPresetRequest) {
-          return;
-        }
-        _confirmedGlobalPermissionPreset = preset;
-        _hasServerConfirmedGlobalPreset = true;
-        if (_pendingLocalRollback?.request == request) {
-          _pendingLocalRollback = null;
-        }
-        if (cascadeId != null && cascadeId.isNotEmpty) {
-          unawaited(_startConversationPermissionSync(cascadeId, preset));
-        }
-        if (cloudRpcSucceeded) {
-          await _refreshServerSettings();
-        } else if (_session.activeRemoteId == null) {
-          unawaited(loadGeminiUserSettings());
-        }
+        await globalFuture;
       } catch (e) {
-        if (_session.disposed ||
-            context != _session.serverContext ||
-            request != _permissionPresetRequest) {
-          return;
-        }
+        if (isStale()) return;
         final shouldRollbackLocal = _pendingLocalRollback?.request == request;
         final rollbackLocal = shouldRollbackLocal
             ? _pendingLocalRollback!.preset
@@ -514,40 +612,67 @@ class ServerPreferences {
     );
   }
 
-  /// Ensures any conversation-scoped permission override (such as selecting
-  /// `Turbo` in the composer on a new draft or existing chat) is synced to
-  /// `language_server` before `SendUserCascadeMessage` executes. Returns `null`
-  /// synchronously when no sync is needed so ordinary sends add zero latency.
+  /// Ensures any conversation-scoped permission override belonging specifically
+  /// to [cascadeId] (plus any in-flight global preset write for the current
+  /// backend) is confirmed before `SendUserCascadeMessage` executes. Returns
+  /// `null` synchronously when no sync is needed so ordinary sends add zero
+  /// latency. Never reads another conversation's local override and never
+  /// widens a conversation-scoped override to global Jetbox settings.
   Future<void>? ensureConversationPermissionSynced(String cascadeId) {
     if (_session.disposed || !_session.serverStatus.isRunning) return null;
+    final inFlightGlobal =
+        _inFlightGlobalPresetWrite != null &&
+            _inFlightGlobalPresetWrite!.context == _session.serverContext
+        ? _inFlightGlobalPresetWrite!.future
+        : null;
     final pending = _pendingConvPermissionSync[cascadeId];
-    final localPreset = _state.localPermissionPreset;
-    if (localPreset == null || localPreset.isEmpty) return pending;
-    if (_syncedConvPermissionPresets[cascadeId] == localPreset &&
-        pending == null) {
-      return null;
+    final convPreset = _convLocalPermissionPresets[cascadeId];
+    Future<void>? convFuture;
+    if (convPreset != null && convPreset.isNotEmpty) {
+      if (_syncedConvPermissionPresets[cascadeId] != convPreset ||
+          pending != null) {
+        convFuture = pending ?? _startConversationPermissionSync(
+          cascadeId,
+          convPreset,
+        );
+      }
+    } else {
+      convFuture = pending;
     }
-    return _startConversationPermissionSync(cascadeId, localPreset);
+    if (inFlightGlobal == null) return convFuture;
+    if (convFuture == null) return inFlightGlobal;
+    return Future.wait([inFlightGlobal, convFuture]).then((_) {});
   }
 
   Future<void> _startConversationPermissionSync(
     String cascadeId,
-    String preset,
-  ) {
-    final future = _syncConversationPermissionPreset(cascadeId, preset);
-    _pendingConvPermissionSync[cascadeId] = future;
-    future.whenComplete(() {
-      if (identical(_pendingConvPermissionSync[cascadeId], future)) {
-        _pendingConvPermissionSync.remove(cascadeId);
+    String preset, {
+    bool ignoreErrors = false,
+  }) {
+    Future<void>? future;
+    future = () async {
+      try {
+        await _syncConversationPermissionPreset(
+          cascadeId,
+          preset,
+          ignoreErrors: ignoreErrors,
+        );
+      } finally {
+        if (future != null &&
+            identical(_pendingConvPermissionSync[cascadeId], future)) {
+          _pendingConvPermissionSync.remove(cascadeId);
+        }
       }
-    });
+    }();
+    _pendingConvPermissionSync[cascadeId] = future;
     return future;
   }
 
   Future<void> _syncConversationPermissionPreset(
     String cascadeId,
-    String preset,
-  ) async {
+    String preset, {
+    bool ignoreErrors = false,
+  }) async {
     if (_session.disposed || !_session.serverStatus.isRunning) return;
     final context = _session.serverContext;
     try {
@@ -567,18 +692,7 @@ class ServerPreferences {
       }
     } catch (e) {
       _reportCaught('PERMISSIONS_CONV_SYNC', e, null, 'DEBUG');
-      if (_session.disposed || context != _session.serverContext) return;
-      // Standalone local/SSH language_server rejects per-conversation
-      // permissionPreset when enable-conversation-scoped-permissions is off;
-      // apply the preset via JetboxWriteState so Turbo actually takes effect.
-      try {
-        await _writePermissionPresetToJetbox(preset);
-        if (!_session.disposed && context == _session.serverContext) {
-          _syncedConvPermissionPresets[cascadeId] = preset;
-        }
-      } catch (fallbackError) {
-        _reportCaught('PERMISSIONS_JETBOX_SYNC', fallbackError, null, 'DEBUG');
-      }
+      if (!ignoreErrors) rethrow;
     }
   }
 
@@ -589,9 +703,12 @@ class ServerPreferences {
     if (_session.disposed || !_session.serverStatus.isRunning) return;
     // Clear any chat-specific override from the previous host before syncing
     // so the first message on the new host inherits the host's global preset.
-    final clearedLocalOverride = _state.localPermissionPreset != null;
+    final clearedLocalOverride =
+        _state.localPermissionPreset != null ||
+        _convLocalPermissionPresets.isNotEmpty;
     _state.localPermissionPreset = null;
     _pendingLocalRollback = null;
+    _convLocalPermissionPresets.clear();
     _pendingConvPermissionSync.clear();
     _syncedConvPermissionPresets.clear();
     final remoteId = _session.activeRemoteId;
@@ -603,54 +720,76 @@ class ServerPreferences {
       return;
     }
     final context = _session.serverContext;
-    // Sync only the user's global preset so a chat-specific local override
-    // (saveAsGlobal: false) never leaks into the SSH host's global settings.
-    final desiredPreset = _globalPermissionPreset;
-    try {
-      Map<String, dynamic> ps = const {};
-      var remotePreset = '';
+    final request = ++_permissionPresetRequest;
+    bool isStale() =>
+        _session.disposed ||
+        context != _session.serverContext ||
+        request != _permissionPresetRequest;
+    ({int context, Future<void> future})? record;
+    final remoteSyncFuture = () async {
       try {
-        ps = await rpc('GetPermissionSettings');
-        if (_session.disposed || context != _session.serverContext) return;
-        _permissionSettingsRaw = ps;
-        remotePreset = ps['globalPreset']?.toString() ?? '';
-      } catch (e) {
-        if (!_isUnsupportedPermissionRpcError(e)) rethrow;
-      }
-      if (desiredPreset.isNotEmpty &&
-          desiredPreset != 'AGENT_PERMISSION_PRESET_UNSPECIFIED' &&
-          remotePreset != desiredPreset) {
+        if (isStale()) return;
+        // Sync only the user's global preset so a chat-specific local override
+        // (saveAsGlobal: false) never leaks into the SSH host's global settings.
+        final desiredPreset = _globalPermissionPreset;
         try {
-          await rpc('UpdatePermissionSettings', {'preset': desiredPreset});
+          Map<String, dynamic> ps = const {};
+          var remotePreset = '';
+          try {
+            ps = await rpc('GetPermissionSettings');
+            if (isStale()) return;
+            _permissionSettingsRaw = ps;
+            remotePreset = ps['globalPreset']?.toString() ?? '';
+          } catch (e) {
+            if (!_isUnsupportedPermissionRpcError(e)) rethrow;
+          }
+          if (desiredPreset.isNotEmpty &&
+              desiredPreset != 'AGENT_PERMISSION_PRESET_UNSPECIFIED' &&
+              remotePreset != desiredPreset) {
+            try {
+              await rpc('UpdatePermissionSettings', {'preset': desiredPreset});
+            } catch (e) {
+              if (!_isUnsupportedPermissionRpcError(e)) rethrow;
+            }
+            if (isStale()) return;
+            _confirmedGlobalPermissionPreset = desiredPreset;
+            _globalPermissionPreset = desiredPreset;
+            _permissionSettingsRaw = {...ps, 'globalPreset': desiredPreset};
+          } else if (remotePreset.isNotEmpty &&
+              remotePreset != 'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
+            _confirmedGlobalPermissionPreset = remotePreset;
+            _globalPermissionPreset = remotePreset;
+          }
+          // GetPermissionSettings/UpdatePermissionSettings route to cloudproxy on
+          // language_server 2.x, so remotePreset matching desiredPreset only proves
+          // cloud settings match — the SSH host's own jetbox_state_store can still
+          // hold its default approval policy. Always sync JetboxWriteState on SSH.
+          final jetboxPreset = _globalPermissionPreset;
+          if (jetboxPreset.isNotEmpty &&
+              jetboxPreset != 'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
+            if (isStale()) return;
+            await _enqueueJetboxWrite(() async {
+              if (isStale()) return;
+              try {
+                await _writePermissionPresetToJetbox(jetboxPreset);
+              } catch (e) {
+                _reportCaught('PERMISSIONS_JETBOX_REMOTE_SYNC', e, null, 'DEBUG');
+              }
+            });
+            if (isStale()) return;
+          }
+          _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
         } catch (e) {
-          if (!_isUnsupportedPermissionRpcError(e)) rethrow;
+          _reportCaught('PERMISSIONS_REMOTE_SYNC', e, null, 'DEBUG');
         }
-        if (_session.disposed || context != _session.serverContext) return;
-        _confirmedGlobalPermissionPreset = desiredPreset;
-        _globalPermissionPreset = desiredPreset;
-        _permissionSettingsRaw = {...ps, 'globalPreset': desiredPreset};
-      } else if (remotePreset.isNotEmpty &&
-          remotePreset != 'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
-        _confirmedGlobalPermissionPreset = remotePreset;
-        _globalPermissionPreset = remotePreset;
-      }
-      // GetPermissionSettings/UpdatePermissionSettings route to cloudproxy on
-      // language_server 2.x, so remotePreset matching desiredPreset only proves
-      // cloud settings match — the SSH host's own jetbox_state_store can still
-      // hold its default approval policy. Always sync JetboxWriteState on SSH.
-      final jetboxPreset = _globalPermissionPreset;
-      if (jetboxPreset.isNotEmpty &&
-          jetboxPreset != 'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
-        try {
-          await _writePermissionPresetToJetbox(jetboxPreset);
-        } catch (e) {
-          _reportCaught('PERMISSIONS_JETBOX_REMOTE_SYNC', e, null, 'DEBUG');
+      } finally {
+        if (record != null && identical(_inFlightGlobalPresetWrite, record)) {
+          _inFlightGlobalPresetWrite = null;
         }
-        if (_session.disposed || context != _session.serverContext) return;
       }
-      _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
-    } catch (e) {
-      _reportCaught('PERMISSIONS_REMOTE_SYNC', e, null, 'DEBUG');
-    }
+    }();
+    record = (context: context, future: remoteSyncFuture);
+    _inFlightGlobalPresetWrite = record;
+    await remoteSyncFuture;
   }
 }

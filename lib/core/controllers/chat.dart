@@ -58,6 +58,7 @@ class ChatController {
     required this._callExportConversationMarkdown,
     required this._refreshSlashCommands,
     this._onActiveConversationChanged,
+    this._promoteDraftPermissionPreset,
     DateTime Function()? interactionNow,
     Duration? interactionAnswerTimeout,
   }) : _interactionNow = interactionNow ?? DateTime.now,
@@ -112,6 +113,7 @@ class ChatController {
   final Future<String?> Function(String) _callExportConversationMarkdown;
   final Future<void> Function() _refreshSlashCommands;
   final void Function(String? nextCascadeId)? _onActiveConversationChanged;
+  final void Function(String cascadeId)? _promoteDraftPermissionPreset;
   final DateTime Function() _interactionNow;
   final Duration _interactionAnswerTimeout;
   String? _pendingDraftPromotionCascadeId;
@@ -1021,6 +1023,7 @@ class ChatController {
         _state.recordTrajectoryId(id, trajId);
         _state.seedConversationModel(id, selModel);
         _state.promoteDraftOrchestratorExecutor(id);
+        _promoteDraftPermissionPreset?.call(id);
         final now = DateTime.now();
         final projectId =
             (proj != null &&

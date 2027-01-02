@@ -340,10 +340,9 @@ void main() {
   );
 
   test(
-    'composer Turbo on a new draft syncs UpdateConversationAnnotations (and JetboxWriteState fallback) before SendUserCascadeMessage',
+    'composer Turbo on a new draft syncs UpdateConversationAnnotations before SendUserCascadeMessage without widening to JetboxWriteState',
     () async {
-      final backend = _RoutingBackend()
-        ..rejectConversationScopedPermissions = true;
+      final backend = _RoutingBackend();
       final controller = await _initializeController(backend);
       await controller.selectRemoteHost('rem-1');
 
@@ -364,12 +363,11 @@ void main() {
       ];
       final startIdx = methods.indexOf('StartCascade');
       final annIdx = methods.indexOf('UpdateConversationAnnotations');
-      final jetboxIdx = methods.indexOf('JetboxWriteState');
       final sendIdx = methods.indexOf('SendUserCascadeMessage');
       expect(startIdx, greaterThanOrEqualTo(0));
       expect(annIdx, greaterThan(startIdx));
-      expect(jetboxIdx, greaterThan(annIdx));
-      expect(sendIdx, greaterThan(jetboxIdx));
+      expect(sendIdx, greaterThan(annIdx));
+      expect(methods, isNot(contains('JetboxWriteState')));
       expect(
         backend.rpcBodies['UpdateConversationAnnotations:$_firstRemoteService'],
         {
@@ -379,18 +377,32 @@ void main() {
           'mergeAnnotations': true,
         },
       );
+
+      // When the backend rejects conversation-scoped permissions, fail closed:
+      // never widen a per-chat override to global JetboxWriteState.
+      final rejectingBackend = _RoutingBackend()
+        ..rejectConversationScopedPermissions = true;
+      final rejectingCtrl = await _initializeController(rejectingBackend);
+      await rejectingCtrl.selectRemoteHost('rem-1');
+      rejectingCtrl.startNewDraft();
+      await rejectingCtrl.setPermissionPreset(
+        'AGENT_PERMISSION_PRESET_TURBO',
+        saveAsGlobal: false,
+      );
+      rejectingBackend.rpcCalls.clear();
+      rejectingBackend.rpcBodies.clear();
+
+      await rejectingCtrl.sendMessage('must not widen');
+      final rejectedMethods = [
+        for (final (m, s) in rejectingBackend.rpcCalls)
+          if (s == _firstRemoteService) m,
+      ];
+      expect(rejectedMethods, contains('UpdateConversationAnnotations'));
+      expect(rejectedMethods, isNot(contains('JetboxWriteState')));
+      expect(rejectedMethods, isNot(contains('SendUserCascadeMessage')));
       expect(
-        backend.rpcBodies['JetboxWriteState:$_firstRemoteService'],
-        {
-          'userConfig': {
-            'userSettings': {
-              'permissionPreset': 'AGENT_PERMISSION_PRESET_TURBO',
-              'autoExecutionPolicy': 'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER',
-              'nonWorkspaceFileAccessPolicy': 'AGENT_SETTING_POLICY_ALLOW',
-              'enableTerminalSandbox': false,
-            },
-          },
-        },
+        rejectingCtrl.lastError,
+        contains('conversation-scoped permissions'),
       );
     },
   );

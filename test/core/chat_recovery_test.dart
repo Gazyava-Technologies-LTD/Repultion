@@ -904,7 +904,11 @@ void main() {
         await open(tester, controller, 'a');
         await openSplit(tester, controller, 'a');
         controller.setPlannerMode('fast');
-        await controller.setPermissionPreset('AGENT_PERMISSION_PRESET_REVIEW');
+        final settingPreset = controller.setPermissionPreset(
+          'AGENT_PERMISSION_PRESET_REVIEW',
+        );
+        await pump(tester);
+        await settingPreset;
         backend.runUpdate('a', {'status': 'CASCADE_RUN_STATUS_RUNNING'});
         await pump(tester);
 

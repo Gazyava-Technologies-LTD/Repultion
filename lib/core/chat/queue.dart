@@ -2174,8 +2174,16 @@ class MessageQueue {
     }
     final permSync = _ensureConversationPermissionSynced?.call(cascadeId);
     if (permSync != null) {
-      await permSync;
-      if (!current()) return null;
+      try {
+        await permSync;
+      } catch (e) {
+        return StateError('Failed to apply permission preset before sending: $e');
+      }
+      if (!current()) {
+        return StateError(
+          'Send cancelled because the active session changed while applying permissions.',
+        );
+      }
     }
     final turn = _createPendingTurn(
       cascadeId,

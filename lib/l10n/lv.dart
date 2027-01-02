@@ -2020,4 +2020,6 @@ const latvian = <String, String>{
   'Inspect recent voice call diagnostics for the active conversation.': 'Skatīt aktīvās sarunas neseno balss zvanu diagnostiku.',
   'View debug': 'Skatīt diagnostiku',
   'No voice call sessions recorded for this conversation.': 'Šai sarunai nav reģistrētu balss zvanu sesiju.',
+  'Trusted': 'Uzticama',
+  'Untrusted': 'Neuzticama',
 };

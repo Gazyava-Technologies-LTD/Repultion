@@ -138,30 +138,46 @@ class GeneralSettings extends StatelessWidget {
         ),
       ),
       if (ctrl.settings.activeWorkspaceUri != null &&
-          ctrl.settings.activeWorkspaceUri!.isNotEmpty)
-        switchTile(
-          context,
-          title: context.tr('Workspace trust'),
-          subtitle: context.tr(
-            'Mark the active workspace ({0}) as trusted for agent tools and MCP servers.',
-            [
-              fileUriToPath(ctrl.settings.activeWorkspaceUri!)
-                      .split(RegExp(r'[/\\]'))
-                      .where((s) => s.isNotEmpty)
-                      .lastOrNull ??
-                  ctrl.settings.activeWorkspaceUri!,
-            ],
-          ),
-          value:
-              ctrl.workspaceTrustFor(ctrl.settings.activeWorkspaceUri)?.trusted ??
-              false,
-          onChanged: ctrl.serverStatus.isRunning
-              ? (v) => ctrl.setWorkspaceTrust(
-                  paths: [fileUriToPath(ctrl.settings.activeWorkspaceUri!)],
-                  trusted: v,
-                )
-              : null,
-        ),
+          ctrl.settings.activeWorkspaceUri!.isNotEmpty) ...[
+        () {
+          final wsUri = ctrl.settings.activeWorkspaceUri!;
+          final wsName =
+              fileUriToPath(wsUri)
+                  .split(RegExp(r'[/\\]'))
+                  .where((s) => s.isNotEmpty)
+                  .lastOrNull ??
+              wsUri;
+          final trust = ctrl.workspaceTrustFor(wsUri);
+          final selected = trust == null
+              ? 'unknown'
+              : (trust.trusted ? 'trusted' : 'untrusted');
+          final subtitle = trust == null
+              ? '${context.tr('Mark the active workspace ({0}) as trusted for agent tools and MCP servers.', [wsName])} (${context.tr('Not set')})'
+              : context.tr(
+                  'Mark the active workspace ({0}) as trusted for agent tools and MCP servers.',
+                  [wsName],
+                );
+          return settingTile(
+            context,
+            title: context.tr('Workspace trust'),
+            subtitle: subtitle,
+            action: choiceGroup(
+              context,
+              options: [
+                ('trusted', context.tr('Trusted')),
+                ('untrusted', context.tr('Untrusted')),
+              ],
+              selected: selected,
+              onSelected: ctrl.serverStatus.isRunning
+                  ? (v) => ctrl.setWorkspaceTrust(
+                      paths: [fileUriToPath(wsUri)],
+                      trusted: v == 'trusted',
+                    )
+                  : (_) {},
+            ),
+          );
+        }(),
+      ],
     ];
   }
 

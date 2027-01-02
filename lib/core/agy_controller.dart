@@ -1006,6 +1006,8 @@ class AgyController extends ControllerNotifications
       workspaceController.syncVcsWatchForConversation();
       unawaited(syncLocalFocusHeartbeat());
     },
+    promoteDraftPermissionPreset:
+        serverPreferences.promoteDraftPermissionPreset,
     interactionNow: _interactionNow,
     interactionAnswerTimeout: _interactionAnswerTimeout,
   );

@@ -2329,4 +2329,6 @@ const russian = <String, String>{
   'Inspect recent voice call diagnostics for the active conversation.': 'Просмотр диагностических сессий голосовых вызовов активного разговора.',
   'View debug': 'Открыть диагностику',
   'No voice call sessions recorded for this conversation.': 'Для этого разговора нет записанных голосовых сессий.',
+  'Trusted': 'Доверена',
+  'Untrusted': 'Не доверена',
 };

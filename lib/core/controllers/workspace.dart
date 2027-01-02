@@ -296,6 +296,8 @@ class WorkspaceController {
   List<int>? openedFileBase;
   String? openedFileTarget;
   bool openedFileRemote = false;
+  bool openedFileFromCloud = false;
+  String? openedFileSourceScope;
   bool openedFileReadOnlyEncoding = false;
 
   final fileEdits =
@@ -410,25 +412,63 @@ class WorkspaceController {
 
   VcsState _vcsState = const VcsState();
 
-  List<WorkspaceEntry> get dirEntries => _dirEntries;
-  bool isFileDirty(String uri) => fileEdits.containsKey(fileKey(uri));
+  String _currentFileSourceScope({
+    String? cloudIdOverride,
+    String? remoteIdOverride,
+    bool useOverrides = false,
+  }) {
+    final cloudId = useOverrides ? cloudIdOverride : _activeCloudConversationId;
+    if (cloudId != null && cloudId.isNotEmpty) {
+      return 'cloud:${_session.serverContext}:$cloudId';
+    }
+    final remoteId = useOverrides ? remoteIdOverride : _session.activeRemoteId;
+    if (remoteId != null && remoteId.isNotEmpty) {
+      return 'remote:${_session.serverContext}:$remoteId';
+    }
+    return 'local';
+  }
 
-  int? fileEditRevision(String uri) => fileEdits[fileKey(uri)]?.revision;
+  /// Returns an edit/conflict map key isolated by file source (local vs SSH
+  /// remote host vs Cloud conversation). Local files retain plain [fileKey]
+  /// for compatibility with git/review dirty checks.
+  String editKeyFor(String uri, {String? scope}) {
+    final resolvedScope = scope ?? _currentFileSourceScope();
+    final pathKey = fileKey(uri);
+    if (resolvedScope == 'local') return pathKey;
+    return '$resolvedScope::$pathKey';
+  }
+
+  String get _openedFileEditKey {
+    final uri = openedFileUri;
+    if (uri == null) return '';
+    return editKeyFor(uri, scope: openedFileSourceScope);
+  }
+
+  List<WorkspaceEntry> get dirEntries => _dirEntries;
+  bool isFileDirty(String uri) => fileEdits.containsKey(editKeyFor(uri));
+
+  int? fileEditRevision(String uri) => fileEdits[editKeyFor(uri)]?.revision;
 
   bool get openedFileDirty =>
-      openedFileUri != null && _callIsFileDirty(openedFileUri!);
+      openedFileUri != null &&
+      ((openedFileSourceScope == null ||
+              openedFileSourceScope == _currentFileSourceScope())
+          ? _callIsFileDirty(openedFileUri!)
+          : fileEdits.containsKey(_openedFileEditKey));
 
   bool get openedFileReadOnly =>
-      openedFileReadOnlyEncoding || activeCloudConversationId != null;
+      openedFileReadOnlyEncoding ||
+      openedFileFromCloud ||
+      activeCloudConversationId != null;
 
   bool get savingOpenedFile =>
       openedFileUri != null &&
-      (savingFiles.contains(fileKey(openedFileUri!)) ||
+      (savingFiles.contains(_openedFileEditKey) ||
           savingTargets.contains(openedFileTarget));
 
   ({List<int>? disk, String target, bool remote})? get openedFileConflict {
     final uri = openedFileUri;
-    return uri == null ? null : fileConflicts[fileKey(uri)];
+    return uri == null ? null : fileConflicts[_openedFileEditKey];
   }
 
   static String fileKey(String uri) {
@@ -848,6 +888,8 @@ class WorkspaceController {
     openedFileBase = null;
     openedFileTarget = null;
     openedFileRemote = false;
+    openedFileFromCloud = false;
+    openedFileSourceScope = null;
     openedFileReadOnlyEncoding = false;
     _notify({ChangeSlice.workspace});
   }
@@ -879,7 +921,14 @@ class WorkspaceController {
       }
       _fileNavIndex = _fileNavHistory.length - 1;
     }
-    final key = fileKey(normalizedUri);
+    final openCloudId = _activeCloudConversationId;
+    final openRemoteId = _session.activeRemoteId;
+    final openScope = _currentFileSourceScope(
+      cloudIdOverride: openCloudId,
+      remoteIdOverride: openRemoteId,
+      useOverrides: true,
+    );
+    final key = editKeyFor(normalizedUri, scope: openScope);
     lastOpenKey = key;
     var kind = classifyFilePreviewKind(fsPath);
     final serverContext = _session.serverContext;
@@ -887,20 +936,20 @@ class WorkspaceController {
     bool isCurrent() =>
         !_session.disposed &&
         request == openRequest &&
-        (!usedServer || serverContext == _session.serverContext) &&
+        serverContext == _session.serverContext &&
+        openScope == _currentFileSourceScope() &&
         (discardRevision == null ||
             (generation == workspaceGeneration &&
-                serverContext == _session.serverContext &&
                 fileEdits[key]?.revision == discardRevision &&
                 !savingOpenedFile));
     try {
-      final cloudId = _activeCloudConversationId;
+      final cloudId = openCloudId;
       final preferServer =
-          cloudId != null ||
-          (_session.activeRemoteId != null &&
-              _session.activeRemoteId!.isNotEmpty);
+          cloudId != null || (openRemoteId != null && openRemoteId.isNotEmpty);
       final localFile = File(fsPath);
-      final target = preferServer ? fileKey(fsPath) : await fileTargetKey(fsPath);
+      final target = preferServer
+          ? editKeyFor(fsPath, scope: openScope)
+          : await fileTargetKey(fsPath);
       final stat = preferServer ? null : await localFile.stat();
       if (stat != null && stat.type == FileSystemEntityType.notFound) {
         try {
@@ -980,6 +1029,8 @@ class WorkspaceController {
       openedFileUri = normalizedUri;
       openedFileContent = latestEdit?.text ?? decoded.text;
       openedFileReadOnlyEncoding = decoded.readOnlyEncoding;
+      openedFileFromCloud = cloudId != null;
+      openedFileSourceScope = openScope;
       openedFileBase = effectiveBase;
       openedFileTarget = latestEdit == null ? target : latestEdit.target;
       openedFileRemote = latestEdit?.remote ?? remote;
@@ -1032,7 +1083,7 @@ class WorkspaceController {
       return;
     }
     openedFileContent = next;
-    final key = fileKey(uri);
+    final key = _openedFileEditKey;
     final base = openedFileBase;
     final prependBom = fileEdits[key]?.prependBom ?? _hasUtf8Bom(base);
     // Keep an edit made during WriteFile until the actual new base is known.
@@ -1060,11 +1111,11 @@ class WorkspaceController {
   Future<bool> discardOpenedFileEdits() async {
     final uri = openedFileUri;
     if (uri == null) return false;
-    return discardFileEdits(uri);
+    return discardFileEdits(uri, scope: openedFileSourceScope);
   }
 
-  Future<bool> discardFileEdits(String uri) async {
-    final key = fileKey(uri);
+  Future<bool> discardFileEdits(String uri, {String? scope}) async {
+    final key = editKeyFor(uri, scope: scope);
     final edit = fileEdits[key];
     if (_session.disposed ||
         edit == null ||
@@ -1072,7 +1123,7 @@ class WorkspaceController {
         savingTargets.contains(edit.target)) {
       return false;
     }
-    if (openedFileUri case final opened? when fileKey(opened) == key) {
+    if (openedFileUri case final opened? when _openedFileEditKey == key) {
       if (lastOpenKey != key) return false;
       return _openFile(
         opened,
@@ -1090,7 +1141,7 @@ class WorkspaceController {
   Future<void> saveOpenedFile() async {
     final uri = openedFileUri;
     if (uri == null || !_session.serverStatus.isRunning) return;
-    if (activeCloudConversationId != null) {
+    if (openedFileFromCloud || activeCloudConversationId != null) {
       _session.lastError =
           'Editing files is not supported in Cloud conversations.';
       _notify({});
@@ -1102,7 +1153,7 @@ class WorkspaceController {
       _notify({});
       return;
     }
-    final key = fileKey(uri);
+    final key = _openedFileEditKey;
     final edit = fileEdits[key];
     final writeTarget = edit?.target;
     if (edit == null ||
@@ -1163,7 +1214,7 @@ class WorkspaceController {
       final clean =
           latest.revision == edit.revision ||
           _matchesEditBase(text, base, prependBom);
-      if (openedFileUri != null && fileKey(openedFileUri!) == key) {
+      if (openedFileUri != null && _openedFileEditKey == key) {
         openedFileBase = base;
         openedFileTarget = target;
         openedFileRemote = remote;
@@ -1239,7 +1290,9 @@ class WorkspaceController {
     String uri, {
     int maxBytes = maxTextPreviewBytes,
   }) async {
+    final serverContext = _session.serverContext;
     final cloudId = _activeCloudConversationId;
+    final remoteId = _session.activeRemoteId;
     final builder = BytesBuilder(copy: false);
     var totalBytes = 0;
     const maxChunks = 256;
@@ -1261,9 +1314,18 @@ class WorkspaceController {
         }
         rethrow;
       }
+      if (_session.disposed ||
+          serverContext != _session.serverContext ||
+          cloudId != _activeCloudConversationId ||
+          remoteId != _session.activeRemoteId) {
+        throw StateError('File read cancelled because the active session changed.');
+      }
       final content = response['content']?.toString();
       if (content == null) {
-        return chunkIndex == 0 ? null : builder.takeBytes();
+        if (chunkIndex == 0) return null;
+        throw StateError(
+          'Incomplete file read: server returned no continuation content after truncated chunk.',
+        );
       }
       final remaining = maxBytes - totalBytes;
       if (content.length > (remaining + 2) ~/ 3 * 4) {
@@ -1287,11 +1349,16 @@ class WorkspaceController {
       if (chunkIndex == 0 && !truncated) {
         return chunkBytes;
       }
+      if (chunkBytes.isEmpty && truncated) {
+        throw StateError(
+          'Incomplete file read: continuation chunk returned 0 bytes while truncated.',
+        );
+      }
       if (chunkBytes.isNotEmpty) {
         builder.add(chunkBytes);
         totalBytes += chunkBytes.length;
       }
-      if (!truncated || chunkBytes.isEmpty) {
+      if (!truncated) {
         return builder.takeBytes();
       }
     }
@@ -1318,7 +1385,7 @@ class WorkspaceController {
     ({List<int>? disk, String target, bool remote}) comparison,
   ) {
     if (openedFileUri != uri) return;
-    final key = fileKey(uri);
+    final key = _openedFileEditKey;
     final edit = fileEdits[key];
     final disk = comparison.disk;
     if (lastOpenKey != key ||
@@ -1534,13 +1601,17 @@ class WorkspaceController {
     }
   }
 
-  final Map<String, WorkspaceTrustStatus> _workspaceTrustByPath = {};
+  final Map<String, WorkspaceTrustStatus> _workspaceTrustByScopedPath = {};
+
+  String _trustScopePrefix({int? context, String? remoteId}) =>
+      '${context ?? _session.serverContext}|${remoteId ?? _session.activeRemoteId ?? 'local'}|';
 
   WorkspaceTrustStatus? workspaceTrustFor(String? pathOrUri) {
     final trimmed = pathOrUri?.trim() ?? '';
     if (trimmed.isEmpty) return null;
-    return _workspaceTrustByPath[fileKey(trimmed)] ??
-        _workspaceTrustByPath[fileKey(fileUriToPath(trimmed))];
+    final prefix = _trustScopePrefix();
+    return _workspaceTrustByScopedPath['$prefix${fileKey(trimmed)}'] ??
+        _workspaceTrustByScopedPath['$prefix${fileKey(fileUriToPath(trimmed))}'];
   }
 
   Future<WorkspaceTrustStatus?> setWorkspaceTrust({
@@ -1553,6 +1624,8 @@ class WorkspaceController {
         .where((p) => p.isNotEmpty)
         .toList();
     if (cleaned.isEmpty || !_session.serverStatus.isRunning) return null;
+    final context = _session.serverContext;
+    final remoteId = _session.activeRemoteId;
     try {
       final resp = await _rpc('SetWorkspaceTrust', {
         'paths': cleaned,
@@ -1560,14 +1633,21 @@ class WorkspaceController {
         if (projectId != null && projectId.trim().isNotEmpty)
           'projectId': projectId.trim(),
       });
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          remoteId != _session.activeRemoteId) {
+        return null;
+      }
       final status = WorkspaceTrustStatus.fromJson(
         resp,
         fallbackTrusted: trusted,
         fallbackPaths: cleaned,
       );
+      final prefix = _trustScopePrefix(context: context, remoteId: remoteId);
       for (final p in cleaned) {
-        _workspaceTrustByPath[fileKey(p)] = status;
-        _workspaceTrustByPath[fileKey(fileUriToPath(p))] = status;
+        _workspaceTrustByScopedPath['$prefix${fileKey(p)}'] = status;
+        _workspaceTrustByScopedPath['$prefix${fileKey(fileUriToPath(p))}'] =
+            status;
       }
       _notify({ChangeSlice.workspace, ChangeSlice.settings});
       return status;
