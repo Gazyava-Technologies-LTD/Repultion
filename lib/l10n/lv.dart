@@ -2002,4 +2002,9 @@ const latvian = <String, String>{
   'Native memories': 'Iebūvētā atmiņa',
   'No native memories saved.': 'Nav saglabātu iebūvētās atmiņas ierakstu.',
   'Memory is managed by an installed plugin.': 'Atmiņu pārvalda instalēts spraudnis.',
+  'Enter OAuth code': 'Ievadīt OAuth kodu',
+  'Complete MCP OAuth: {0}': 'Pabeigt MCP OAuth: {0}',
+  'Paste authorization code…': 'Ielīmējiet autorizācijas kodu…',
+  'Disconnect OAuth': 'Atvienot OAuth',
+  'MCP OAuth disconnected.': 'MCP OAuth atvienots.',
 };

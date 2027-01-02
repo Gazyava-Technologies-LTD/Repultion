@@ -152,6 +152,14 @@ mixin PluginApi {
   Future<void> startMcpOAuthSignIn(McpServerItem server) =>
       pluginController.mcp.startMcpOAuthSignIn(server);
 
+  Future<bool> completeMcpOAuth(
+    String serverName,
+    String authorizationCode,
+  ) => pluginController.mcp.completeMcpOAuth(serverName, authorizationCode);
+
+  Future<bool> disconnectMcpOAuth(String serverName, {String? account}) =>
+      pluginController.mcp.disconnectMcpOAuth(serverName, account: account);
+
   Future<void> toggleMcpServer(String serverName, bool enable) =>
       pluginController.mcp.toggleMcpServer(serverName, enable);
 

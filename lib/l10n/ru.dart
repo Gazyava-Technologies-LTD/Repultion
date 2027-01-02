@@ -2311,4 +2311,9 @@ const russian = <String, String>{
   'Native memories': 'Нативная память',
   'No native memories saved.': 'Сохранённых записей нативной памяти нет.',
   'Memory is managed by an installed plugin.': 'Памятью управляет установленный плагин.',
+  'Enter OAuth code': 'Ввести OAuth-код',
+  'Complete MCP OAuth: {0}': 'Завершить OAuth для MCP: {0}',
+  'Paste authorization code…': 'Вставьте код авторизации…',
+  'Disconnect OAuth': 'Отключить OAuth',
+  'MCP OAuth disconnected.': 'OAuth для MCP отключён.',
 };

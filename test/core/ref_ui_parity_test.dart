@@ -1083,4 +1083,30 @@ void main() {
     expect(res.memories.first.displayTitle, 'Coding style');
     expect(res.memories.first.content, contains('concise commits'));
   });
+
+  test('CompleteMcpOAuth and DisconnectMcpOAuth call expected RPCs', () async {
+    final backend = _ParityBackend();
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    backend.rpcCalls.clear();
+
+    expect(await ctrl.completeMcpOAuth('github', 'auth-code-99'), isTrue);
+    final completeCall = backend.rpcCalls.firstWhere(
+      (c) => c.$1 == 'CompleteMcpOAuth',
+    );
+    expect(completeCall.$2['serverName'], 'github');
+    expect(completeCall.$2['authorizationCode'], 'auth-code-99');
+
+    expect(
+      await ctrl.disconnectMcpOAuth('github', account: 'work'),
+      isTrue,
+    );
+    final disconnectCall = backend.rpcCalls.firstWhere(
+      (c) => c.$1 == 'DisconnectMcpOAuth',
+    );
+    expect(disconnectCall.$2['serverName'], 'github');
+    expect(disconnectCall.$2['account'], 'work');
+  });
 }

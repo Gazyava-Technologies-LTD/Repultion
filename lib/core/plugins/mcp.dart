@@ -314,6 +314,58 @@ class PluginMcp {
     }
   }
 
+  Future<bool> completeMcpOAuth(
+    String serverName,
+    String authorizationCode,
+  ) async {
+    final name = serverName.trim();
+    final code = authorizationCode.trim();
+    if (name.isEmpty || code.isEmpty || !_session.serverStatus.isRunning) {
+      return false;
+    }
+    final context = _session.serverContext;
+    try {
+      await _rpc('CompleteMcpOAuth', {
+        'serverName': name,
+        'authorizationCode': code,
+      });
+      if (_session.disposed || context != _session.serverContext) return false;
+      await _callRefreshMcpServers();
+      return true;
+    } catch (e) {
+      _reportCaught('MCP_OAUTH_COMPLETE', e);
+      if (!_session.disposed && context == _session.serverContext) {
+        _session.lastError = e.toString();
+        _notify({ChangeSlice.extensions}, shellVisible: true);
+      }
+      return false;
+    }
+  }
+
+  Future<bool> disconnectMcpOAuth(String serverName, {String? account}) async {
+    final name = serverName.trim();
+    if (name.isEmpty || !_session.serverStatus.isRunning) return false;
+    final context = _session.serverContext;
+    final trimmedAccount = account?.trim();
+    try {
+      await _rpc('DisconnectMcpOAuth', {
+        'serverName': name,
+        if (trimmedAccount != null && trimmedAccount.isNotEmpty)
+          'account': trimmedAccount,
+      });
+      if (_session.disposed || context != _session.serverContext) return false;
+      await _callRefreshMcpServers();
+      return true;
+    } catch (e) {
+      _reportCaught('MCP_OAUTH_DISCONNECT', e);
+      if (!_session.disposed && context == _session.serverContext) {
+        _session.lastError = e.toString();
+        _notify({ChangeSlice.extensions}, shellVisible: true);
+      }
+      return false;
+    }
+  }
+
   Future<void> toggleMcpServer(String serverName, bool enable) async {
     if (!_session.serverStatus.isRunning) return;
     final server = _serverOrStub(serverName);

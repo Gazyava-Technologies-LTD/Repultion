@@ -159,7 +159,16 @@ Widget _buildMcpRow(
                     : () => unawaited(ctrl.startMcpOAuthSignIn(srv)),
                 child: Text(context.tr('Sign in')),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 4),
+              IconButton(
+                tooltip: context.tr('Enter OAuth code'),
+                visualDensity: VisualDensity.compact,
+                onPressed: !ctrl.serverStatus.isRunning
+                    ? null
+                    : () => unawaited(_showMcpOAuthCodeDialog(context, ctrl, srv.name)),
+                icon: const Icon(Symbols.key_rounded, size: 16),
+              ),
+              const SizedBox(width: 4),
             ],
             if (managedByPlugin) ...[
               Tooltip(
@@ -247,6 +256,23 @@ Widget _buildMcpRow(
                     onPressed: () => unawaited(
                       _showMcpResourcesDialog(context, ctrl, srv.name),
                     ),
+                  ),
+                if (srv.isReady && !managedByPlugin)
+                  ActionChip(
+                    avatar: const Icon(Symbols.link_off_rounded, size: 14),
+                    label: Text(context.tr('Disconnect OAuth')),
+                    onPressed: () async {
+                      final ok = await ctrl.disconnectMcpOAuth(srv.name);
+                      if (ok && context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              context.tr('MCP OAuth disconnected.'),
+                            ),
+                          ),
+                        );
+                      }
+                    },
                   ),
                 for (final prompt in srv.prompts)
                   ActionChip(
@@ -493,4 +519,43 @@ Future<void> _showMcpPromptDialog(
       ],
     ),
   );
+}
+
+Future<void> _showMcpOAuthCodeDialog(
+  BuildContext context,
+  AgyController ctrl,
+  String serverName,
+) async {
+  final codeCtrl = TextEditingController();
+  try {
+    final code = await showManagedDialog<String>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: Text(dCtx.tr('Complete MCP OAuth: {0}', [serverName])),
+        content: TextField(
+          controller: codeCtrl,
+          autofocus: true,
+          decoration: InputDecoration(
+            hintText: dCtx.tr('Paste authorization code…'),
+          ),
+          onSubmitted: (v) => popRouteOnce(dCtx, v.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => popRouteOnce(dCtx),
+            child: Text(dCtx.tr('Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => popRouteOnce(dCtx, codeCtrl.text.trim()),
+            child: Text(dCtx.tr('Submit')),
+          ),
+        ],
+      ),
+    );
+    if (code != null && code.isNotEmpty) {
+      await ctrl.completeMcpOAuth(serverName, code);
+    }
+  } finally {
+    codeCtrl.dispose();
+  }
 }
