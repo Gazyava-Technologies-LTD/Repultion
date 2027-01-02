@@ -168,6 +168,14 @@ class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
   late bool _previewMarkdown = _canPreviewMarkdown;
   late bool _wrapLines = _defaultWrapForLanguage;
 
+  String? _cachedSpanText;
+  String? _cachedSpanLang;
+  Brightness? _cachedSpanBrightness;
+  TextStyle? _cachedSpanStyle;
+  TextSpan? _cachedSpan;
+  List<String> _cachedLines = const [];
+  List<List<TextSpan>> _cachedLineTokenSpans = const [];
+
   String get _lang => widget.block.language.trim().toLowerCase();
 
   bool get _canPreviewMarkdown =>
@@ -189,34 +197,80 @@ class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
         oldWidget.previewDepth != widget.previewDepth) {
       _previewMarkdown = _canPreviewMarkdown;
       _wrapLines = _defaultWrapForLanguage;
+      _cachedSpan = null;
+      _cachedLines = const [];
+      _cachedLineTokenSpans = const [];
     }
   }
 
+  static List<TextSpan> _buildLineSpans(
+    String line, {
+    required Brightness brightness,
+    required String language,
+  }) => [
+    for (final span in highlightCodeLineCached(
+      line,
+      brightness: brightness,
+      baseStyle: const TextStyle(),
+      language: language,
+    ))
+      // The shared cache supplies token colors. The block owns typography.
+      TextSpan(
+        text: span.text,
+        style: TextStyle(
+          color: span.style?.color,
+          fontWeight: span.style?.fontWeight,
+        ),
+      ),
+  ];
+
   TextSpan _highlightedCode(Brightness brightness, TextStyle style) {
-    final lines = widget.block.text.split('\n');
+    final text = widget.block.text;
     final language = _lang;
-    return TextSpan(
+    if (_cachedSpan != null &&
+        _cachedSpanText == text &&
+        _cachedSpanLang == language &&
+        _cachedSpanBrightness == brightness &&
+        _cachedSpanStyle == style) {
+      return _cachedSpan!;
+    }
+
+    final lines = text.split('\n');
+    final canReuseLines =
+        _cachedSpanLang == language &&
+        _cachedSpanBrightness == brightness &&
+        _cachedLines.isNotEmpty;
+    final nextLineSpans = List<List<TextSpan>>.generate(lines.length, (i) {
+      if (canReuseLines &&
+          i < _cachedLines.length &&
+          lines[i] == _cachedLines[i]) {
+        return _cachedLineTokenSpans[i];
+      }
+      return _buildLineSpans(
+        lines[i],
+        brightness: brightness,
+        language: language,
+      );
+    }, growable: false);
+
+    final built = TextSpan(
       style: style,
       children: [
-        for (var i = 0; i < lines.length; i++) ...[
+        for (var i = 0; i < nextLineSpans.length; i++) ...[
           if (i > 0) const TextSpan(text: '\n'),
-          for (final span in highlightCodeLineCached(
-            lines[i],
-            brightness: brightness,
-            baseStyle: const TextStyle(),
-            language: language,
-          ))
-            // The shared cache supplies token colors. The block owns typography.
-            TextSpan(
-              text: span.text,
-              style: TextStyle(
-                color: span.style?.color,
-                fontWeight: span.style?.fontWeight,
-              ),
-            ),
+          ...nextLineSpans[i],
         ],
       ],
     );
+
+    _cachedSpanText = text;
+    _cachedSpanLang = language;
+    _cachedSpanBrightness = brightness;
+    _cachedSpanStyle = style;
+    _cachedLines = lines;
+    _cachedLineTokenSpans = nextLineSpans;
+    _cachedSpan = built;
+    return built;
   }
 
   Widget _modeChip(

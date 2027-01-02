@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/chat/state.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/chat/timeline_index.dart';
@@ -238,6 +241,39 @@ void main() {
         expect(actual?.startedAt, expected?.startedAt);
         expect(actual?.completedAt, expected?.completedAt);
         expect(actual?.duration, expected?.duration);
+      }
+    });
+  });
+
+  group('AgyCoreFfi persistent decode worker', () {
+    test('decodes large event payloads across calls and disposes cleanly', () async {
+      final bigPadding = 'x' * (AgyCoreFfi.pollEventsIsolateThresholdBytes + 1024);
+      final raw = jsonEncode({
+        'ok': true,
+        'data': [
+          {
+            'type': 'logLine',
+            'line': bigPadding,
+          },
+        ],
+      });
+      try {
+        final first = await AgyCoreFfi.decodePollEventsAsync(
+          raw,
+          byteLength: raw.length,
+          usePersistentWorker: true,
+        );
+        final second = await AgyCoreFfi.decodePollEventsAsync(
+          raw,
+          byteLength: raw.length,
+          usePersistentWorker: true,
+        );
+        expect(first, hasLength(1));
+        expect(first.first.type, 'logLine');
+        expect(second, hasLength(1));
+        expect(second.first.raw['line'], bigPadding);
+      } finally {
+        AgyCoreFfi.disposeEventDecodeWorker();
       }
     });
   });

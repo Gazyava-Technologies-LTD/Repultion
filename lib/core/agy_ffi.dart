@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
@@ -591,15 +592,51 @@ class AgyCoreFfi extends AgyCoreBackend {
   /// off the UI isolate so large trajectories and diffs do not drop frames.
   static const int pollEventsIsolateThresholdBytes = 48 * 1024;
 
+  static _FfiEventDecodeWorker? _decodeWorker;
+  static Future<_FfiEventDecodeWorker>? _decodeWorkerSpawning;
+
+  static Future<_FfiEventDecodeWorker> _acquireDecodeWorker() {
+    final existing = _decodeWorker;
+    if (existing != null && !existing.isClosed) {
+      return Future.value(existing);
+    }
+    return _decodeWorkerSpawning ??= _FfiEventDecodeWorker.spawn().then((w) {
+      _decodeWorker = w;
+      _decodeWorkerSpawning = null;
+      return w;
+    }, onError: (Object err, StackTrace st) {
+      _decodeWorkerSpawning = null;
+      Error.throwWithStackTrace(err, st);
+    });
+  }
+
+  /// Disposes the shared background JSON decode worker (called on shutdown
+  /// or memory pressure).
+  static void disposeEventDecodeWorker() {
+    _decodeWorker?.dispose();
+    _decodeWorker = null;
+  }
+
   @visibleForTesting
   static Future<List<CoreEvent>> decodePollEventsAsync(
     String raw, {
     required int byteLength,
-  }) {
-    if (byteLength > pollEventsIsolateThresholdBytes) {
+    bool? usePersistentWorker,
+  }) async {
+    if (byteLength <= pollEventsIsolateThresholdBytes) {
+      return _decodeEvents(_decodeResponse(raw));
+    }
+    final useWorker =
+        usePersistentWorker ?? (Platform.environment['FLUTTER_TEST'] != 'true');
+    if (!useWorker) {
       return Isolate.run(() => _decodeEvents(_decodeResponse(raw)));
     }
-    return Future.value(_decodeEvents(_decodeResponse(raw)));
+    try {
+      final worker = await _acquireDecodeWorker();
+      return await worker.decode(raw);
+    } catch (_) {
+      return Isolate.run(() => _decodeEvents(_decodeResponse(raw)));
+    }
   }
 
   static List<CoreEvent> _decodeEvents(dynamic data) =>
@@ -989,7 +1026,130 @@ class AgyCoreFfi extends AgyCoreBackend {
   @override
   void shutdown() {
     if (_eventWakeup != null) setEventWakeup(null);
+    disposeEventDecodeWorker();
     _consume(_shutdown());
+  }
+}
+
+/// Persistent lazy worker isolate for decoding large (>48 KiB) FFI event JSON
+/// payloads off the UI thread without per-batch isolate spawn overhead.
+/// Automatically exits after 25s of inactivity to release isolate memory.
+class _FfiEventDecodeWorker {
+  _FfiEventDecodeWorker._(this._sendPort, this._receivePort);
+
+  static const Duration _idleTimeout = Duration(seconds: 25);
+
+  final SendPort _sendPort;
+  final ReceivePort _receivePort;
+  final Map<int, Completer<List<CoreEvent>>> _pending = {};
+  int _nextId = 1;
+  bool _closed = false;
+
+  bool get isClosed => _closed;
+
+  static Future<_FfiEventDecodeWorker> spawn() => Zone.root.run(() async {
+    final receive = ReceivePort();
+    final ready = Completer<SendPort>();
+    late final _FfiEventDecodeWorker worker;
+    receive.listen((message) {
+      if (!ready.isCompleted && message is SendPort) {
+        ready.complete(message);
+        return;
+      }
+      if (message == null) {
+        worker._onClosed();
+        return;
+      }
+      if (message is List && message.length == 3) {
+        final id = message[0] as int;
+        final completer = worker._pending.remove(id);
+        if (completer == null) return;
+        final error = message[2];
+        if (error != null) {
+          completer.completeError(StateError(error.toString()));
+        } else {
+          completer.complete(message[1] as List<CoreEvent>);
+        }
+      }
+    });
+    try {
+      await Isolate.spawn(
+        _workerEntry,
+        receive.sendPort,
+        debugName: 'ffi_event_decode',
+      );
+      final sendPort = await ready.future;
+      worker = _FfiEventDecodeWorker._(sendPort, receive);
+      return worker;
+    } catch (_) {
+      receive.close();
+      rethrow;
+    }
+  });
+
+  Future<List<CoreEvent>> decode(String raw) {
+    if (_closed) {
+      return Future.error(StateError('FFI decode worker closed'));
+    }
+    final id = _nextId++;
+    final completer = Completer<List<CoreEvent>>();
+    _pending[id] = completer;
+    _sendPort.send([id, raw]);
+    return completer.future;
+  }
+
+  void dispose() {
+    if (_closed) return;
+    _sendPort.send(null);
+    _onClosed();
+  }
+
+  void _onClosed() {
+    if (_closed) return;
+    _closed = true;
+    _receivePort.close();
+    final pending = _pending.values.toList();
+    _pending.clear();
+    for (final c in pending) {
+      if (!c.isCompleted) {
+        c.completeError(StateError('FFI decode worker closed'));
+      }
+    }
+  }
+
+  static void _workerEntry(SendPort replyPort) {
+    final inbox = ReceivePort();
+    Timer? idleTimer;
+    void resetIdle() {
+      idleTimer?.cancel();
+      idleTimer = Timer(_idleTimeout, () {
+        inbox.close();
+        replyPort.send(null);
+      });
+    }
+
+    resetIdle();
+    inbox.listen((message) {
+      if (message == null) {
+        idleTimer?.cancel();
+        inbox.close();
+        return;
+      }
+      resetIdle();
+      if (message is List && message.length == 2) {
+        final id = message[0] as int;
+        final raw = message[1] as String;
+        try {
+          final events = AgyCoreFfi._decodeEvents(
+            AgyCoreFfi._decodeResponse(raw),
+          );
+          replyPort.send([id, events, null]);
+        } catch (e) {
+          replyPort.send([id, null, e.toString()]);
+        }
+      }
+    });
+    replyPort.send(inbox.sendPort);
   }
 }
 
