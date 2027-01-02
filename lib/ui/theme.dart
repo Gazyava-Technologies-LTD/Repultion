@@ -244,6 +244,13 @@ ThemeData buildAgyTheme({
     ),
     scaffoldBackgroundColor: scheme.surfaceContainerLowest,
     dividerColor: scheme.outlineVariant.withValues(alpha: 0.45),
+    textSelectionTheme: TextSelectionThemeData(
+      cursorColor: scheme.primary,
+      selectionHandleColor: scheme.primary,
+      selectionColor: scheme.primary.withValues(
+        alpha: brightness == Brightness.dark ? 0.38 : 0.28,
+      ),
+    ),
     appBarTheme: AppBarThemeData(
       backgroundColor: scheme.surface,
       foregroundColor: scheme.onSurface,

@@ -467,4 +467,42 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets(
+    'Inline code spans use translucent background so selection highlight stays visible',
+    (tester) async {
+      for (final brightness in [Brightness.dark, Brightness.light]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: _theme(brightness),
+            home: const Scaffold(
+              body: AgyMarkdownView(
+                data: 'Call `CreateCitcWorkspace` and `Cog*` here.',
+              ),
+            ),
+          ),
+        );
+        final richTexts = tester.widgetList<RichText>(find.byType(RichText));
+        TextStyle? codeStyle;
+        for (final rt in richTexts) {
+          rt.text.visitChildren((span) {
+            if (span is TextSpan && span.text == 'CreateCitcWorkspace') {
+              codeStyle = span.style;
+              return false;
+            }
+            return true;
+          });
+          if (codeStyle != null) break;
+        }
+        expect(codeStyle, isNotNull);
+        expect(codeStyle!.backgroundColor, isNotNull);
+        expect(
+          codeStyle!.backgroundColor!.a,
+          lessThan(0.3),
+          reason:
+              'Opaque TextStyle.backgroundColor paints over RenderParagraph selection highlight ($brightness)',
+        );
+      }
+    },
+  );
 }

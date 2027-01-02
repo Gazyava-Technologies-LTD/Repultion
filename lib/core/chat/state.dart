@@ -249,6 +249,7 @@ class ConversationState {
   }
   String? activeCascadeId;
   String? splitCascadeId;
+  final List<String> extraPaneCascadeIds = [];
   bool splitIsSideQuestion = false;
   int splitSelectionRevision = 0;
   int activeSelectionRevision = 0;
@@ -364,6 +365,14 @@ class ConversationState {
       SplayTreeMap<int, ChatStep>();
 
   bool loadingConversation = false;
+  bool loadingOlderSteps = false;
+  int activeTotalStepCount = 0;
+
+  int get activeEarliestLoadedStepIndex =>
+      activeStepsByIndex.isEmpty ? 0 : activeStepsByIndex.keys.first;
+
+  bool get hasOlderSteps =>
+      activeStepsByIndex.isNotEmpty && activeEarliestLoadedStepIndex > 0;
 
   final SplayTreeMap<int, ChatStep> activeStepsByIndex =
       SplayTreeMap<int, ChatStep>();
@@ -375,6 +384,10 @@ class ConversationState {
 
   List<ChatStep>? _activeStepsCache;
   List<ChatStep>? _splitStepsCache;
+  List<int>? _activeUserStepIndicesCache;
+  final Map<int, TurnElapsedTiming?> _turnElapsedCache = {};
+  List<ChatStep>? _cachedActiveGoalsSteps;
+  List<ActiveGoalItem>? _cachedActiveGoals;
 
   ({List<ChatStep> source, List<ChatStep> visible, bool showTools})?
   _activeVisibleStepsCache;
@@ -1006,19 +1019,46 @@ class ConversationState {
 
   bool observeStepsModel(String cascadeId, Iterable<ChatStep> steps) {
     if (cascadeId.isEmpty) return false;
-    final isInheritedStep = _inheritedStepPredicateFor(cascadeId, steps);
+    final forkStepCount = sideQuestionForkStepCounts[cascadeId];
+    final isSideQuestion =
+        sideQuestionParentIds.containsKey(cascadeId) ||
+        forkStepCount != null ||
+        (cascadeId == splitCascadeId && splitIsSideQuestion);
 
     var lastUserIndex = -1;
     ChatStep? latestModelStep;
-    for (final step in steps) {
-      if (step.index < 0 || isInheritedStep(step)) continue;
-      if (step.kind == ChatStepKind.userInput) {
-        if (step.index > lastUserIndex) lastUserIndex = step.index;
-        continue;
-      }
-      if (step.modelLabel.trim().isNotEmpty || _extractStepModelInfo(step) != null) {
-        if (latestModelStep == null || step.index >= latestModelStep.index) {
+    if (!isSideQuestion && steps is List<ChatStep>) {
+      // Fast reverse scan for non-fork conversations: steps are ordered by
+      // ascending step.index (except optional optimistic step with index < 0),
+      // so we can stop as soon as both latestModelStep and lastUserIndex are found.
+      for (var i = steps.length - 1; i >= 0; i--) {
+        final step = steps[i];
+        if (step.index < 0) continue;
+        if (step.kind == ChatStepKind.userInput) {
+          if (step.index > lastUserIndex) lastUserIndex = step.index;
+          if (latestModelStep != null) break;
+          continue;
+        }
+        if (latestModelStep == null &&
+            (step.modelLabel.trim().isNotEmpty ||
+                _extractStepModelInfo(step) != null)) {
           latestModelStep = step;
+          if (lastUserIndex >= 0) break;
+        }
+      }
+    } else {
+      final isInheritedStep = _inheritedStepPredicateFor(cascadeId, steps);
+      for (final step in steps) {
+        if (step.index < 0 || isInheritedStep(step)) continue;
+        if (step.kind == ChatStepKind.userInput) {
+          if (step.index > lastUserIndex) lastUserIndex = step.index;
+          continue;
+        }
+        if (step.modelLabel.trim().isNotEmpty ||
+            _extractStepModelInfo(step) != null) {
+          if (latestModelStep == null || step.index >= latestModelStep.index) {
+            latestModelStep = step;
+          }
         }
       }
     }
@@ -1497,13 +1537,18 @@ class ConversationState {
     } else {
       _activeStepsCache = null;
       _activeVisibleStepsCache = null;
+      _activeUserStepIndicesCache = null;
+      _turnElapsedCache.clear();
+      _cachedActiveGoalsSteps = null;
+      _cachedActiveGoals = null;
     }
   }
 
   Set<ChangeSlice> conversationSlicesFor(String id) => {
     ChangeSlice.conversation,
     if (id == activeCascadeId) ChangeSlice.mainConversation,
-    if (id == splitCascadeId) ChangeSlice.splitConversation,
+    if (id == splitCascadeId || extraPaneCascadeIds.contains(id))
+      ChangeSlice.splitConversation,
   };
 
   String get activeRunStatus => stateFor(activeCascadeId).status;
@@ -1676,43 +1721,49 @@ class ConversationState {
     }
 
     final steps = activeSteps;
+    if (identical(_cachedActiveGoalsSteps, steps) &&
+        _cachedActiveGoals != null) {
+      return _cachedActiveGoals!;
+    }
+    // Single O(N) pass: any later /goal userInput or GOAL_COMPLETE / GOAL_CANCELLED
+    // planner response concludes the currently open /goal item.
     final goals = <ActiveGoalItem>[];
+    int? openGoalIdx;
     for (var i = 0; i < steps.length; i++) {
       final s = steps[i];
-      if (s.kind != ChatStepKind.userInput) continue;
-      final raw = s.text.trim();
-      if (!_kGoalSlashRe.hasMatch(raw)) continue;
-      final body = raw
-          .replaceFirst(_kGoalPrefixRe, '')
-          .replaceAll(_kGoalWhitespaceRe, ' ')
-          .trim();
-      var concluded = false;
-      for (var j = i + 1; j < steps.length; j++) {
-        final later = steps[j];
-        if (later.kind == ChatStepKind.userInput &&
-            _kGoalSlashRe.hasMatch(later.text.trim())) {
-          concluded = true;
-          break;
+      if (s.kind == ChatStepKind.userInput) {
+        final raw = s.text.trim();
+        if (!_kGoalSlashRe.hasMatch(raw)) continue;
+        if (openGoalIdx != null) {
+          goals[openGoalIdx] = goals[openGoalIdx].copyWith(isActive: false);
         }
-        if (later.kind == ChatStepKind.plannerResponse) {
-          final txt = later.text;
-          if (txt.contains('<!-- GOAL_COMPLETE -->') ||
-              txt.contains('<!-- GOAL_CANCELLED -->')) {
-            concluded = true;
-            break;
-          }
+        final body = raw
+            .replaceFirst(_kGoalPrefixRe, '')
+            .replaceAll(_kGoalWhitespaceRe, ' ')
+            .trim();
+        openGoalIdx = goals.length;
+        goals.add(
+          ActiveGoalItem(
+            id: 'goal-${s.index}',
+            title: body.isNotEmpty ? body : 'Goal',
+            isActive: true,
+            stepIndex: s.index,
+          ),
+        );
+      } else if (openGoalIdx != null &&
+          s.kind == ChatStepKind.plannerResponse) {
+        final txt = s.text;
+        if (txt.contains('<!-- GOAL_COMPLETE -->') ||
+            txt.contains('<!-- GOAL_CANCELLED -->')) {
+          goals[openGoalIdx] = goals[openGoalIdx].copyWith(isActive: false);
+          openGoalIdx = null;
         }
       }
-      goals.add(
-        ActiveGoalItem(
-          id: 'goal-${s.index}',
-          title: body.isNotEmpty ? body : 'Goal',
-          isActive: !concluded,
-          stepIndex: s.index,
-        ),
-      );
     }
-    return List.unmodifiable(goals);
+    final result = List<ActiveGoalItem>.unmodifiable(goals);
+    _cachedActiveGoalsSteps = steps;
+    _cachedActiveGoals = result;
+    return result;
   }
 
   /// Number of currently active `/goal` runs in the active conversation.
@@ -1734,6 +1785,93 @@ class ConversationState {
   bool get splitWaitingForInteraction =>
       stateFor(splitCascadeId).status.toUpperCase().contains('WAITING') ||
       splitStepsByIndex.values.any((s) => s.waitingForInteraction);
+
+  final Map<String, Map<String, ArtifactSnapshot>> _artifactSnapshotsByConv =
+      {};
+
+  static String _normalizeArtifactUriKey(String uri) {
+    var clean = uri.trim();
+    final hash = clean.indexOf('#');
+    if (hash >= 0) clean = clean.substring(0, hash);
+    return clean.toLowerCase();
+  }
+
+  /// Applies `artifactSnapshotsUpdate` from `StreamAgentStateUpdates`,
+  /// caching artifact metadata and `urlArtifactPayload` URLs even when the
+  /// remote VM later stops (`ref_ui/main.js`: `OJ`/`PJ`).
+  bool applyArtifactSnapshotsUpdate(String cascadeId, Object? rawUpdate) {
+    if (cascadeId.isEmpty || rawUpdate is! Map) return false;
+    final list =
+        (rawUpdate['artifactSnapshots'] ?? rawUpdate['artifact_snapshots'])
+            as List<dynamic>?;
+    if (list == null || list.isEmpty) return false;
+    final map = _artifactSnapshotsByConv.putIfAbsent(cascadeId, () => {});
+    var changed = false;
+    for (final raw in list) {
+      if (raw is! Map) continue;
+      final snap = ArtifactSnapshot.fromJson(
+        raw.map((k, v) => MapEntry(k.toString(), v)),
+      );
+      if (snap == null) continue;
+      final key = _normalizeArtifactUriKey(snap.artifactAbsoluteUri);
+      final prev = map[key];
+      if (prev == null ||
+          prev.url != snap.url ||
+          prev.title != snap.title ||
+          prev.summary != snap.summary ||
+          prev.artifactName != snap.artifactName ||
+          prev.userFacing != snap.userFacing ||
+          prev.requestFeedback != snap.requestFeedback) {
+        map[key] = snap;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  ArtifactSnapshot? artifactSnapshotFor(String? cascadeId, String uri) {
+    if (cascadeId == null || cascadeId.isEmpty || uri.isEmpty) return null;
+    final map = _artifactSnapshotsByConv[cascadeId];
+    if (map == null) return null;
+    return map[_normalizeArtifactUriKey(uri)];
+  }
+
+  String? artifactSnapshotUrlFor(String? cascadeId, String uri) {
+    final snap = artifactSnapshotFor(cascadeId, uri);
+    final url = snap?.url.trim() ?? '';
+    return url.isNotEmpty ? url : null;
+  }
+
+  void clearArtifactSnapshots() {
+    _artifactSnapshotsByConv.clear();
+  }
+
+  final Map<String, Future<void>> _pendingStartCascades = {};
+
+  /// Returns the in-flight `StartCascade` barrier for [cascadeId], if any
+  /// (mirrors `vQb` in `ref_ui/main.js`).
+  Future<void>? pendingStartCascade(String cascadeId) =>
+      _pendingStartCascades[cascadeId];
+
+  /// Registers a barrier for [cascadeId] so `StreamAgentStateUpdates` and
+  /// initial trajectory history loads wait until `StartCascade` settles.
+  Completer<void> beginStartCascadeBarrier(String cascadeId) {
+    final completer = Completer<void>();
+    final future = completer.future;
+    _pendingStartCascades[cascadeId] = future;
+    unawaited(
+      future.whenComplete(() {
+        if (identical(_pendingStartCascades[cascadeId], future)) {
+          _pendingStartCascades.remove(cascadeId);
+        }
+      }),
+    );
+    return completer;
+  }
+
+  void clearStartCascadeBarriers() {
+    _pendingStartCascades.clear();
+  }
 
   bool isCloudConversation(String id) {
     if (sessionCloudConversations.containsKey(id)) return true;
@@ -1767,22 +1905,37 @@ class ConversationState {
 
   StepTokenUsage? tokenUsageForStep(int stepIndex) => stepTokenUsage[stepIndex];
 
+  List<int> get _activeUserStepIndices => _activeUserStepIndicesCache ??= [
+    for (final entry in activeStepsByIndex.entries)
+      if (entry.value.kind == ChatStepKind.userInput) entry.key,
+  ];
+
+  ({int turnStart, int? nextTurnStart}) _turnBoundsForStep(int stepIndex) {
+    final users = _activeUserStepIndices;
+    if (users.isEmpty) return (turnStart: -1, nextTurnStart: null);
+    // Binary search for the first user step index >= stepIndex.
+    var lo = 0;
+    var hi = users.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (users[mid] < stepIndex) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    final turnStart = lo > 0 ? users[lo - 1] : -1;
+    final nextIdx = (lo < users.length && users[lo] == stepIndex) ? lo + 1 : lo;
+    final nextTurnStart = nextIdx < users.length ? users[nextIdx] : null;
+    return (turnStart: turnStart, nextTurnStart: nextTurnStart);
+  }
+
   /// Aggregates token usage across all LLM calls in the current turn
   /// (from the preceding `userInput` step up to the next `userInput` step).
   StepTokenUsage? turnTokenUsageForStep(int stepIndex) {
     if (genCallUsage.isEmpty) return stepTokenUsage[stepIndex];
 
-    var turnStart = -1;
-    int? nextTurnStart;
-    for (final entry in activeStepsByIndex.entries) {
-      if (entry.value.kind != ChatStepKind.userInput) continue;
-      if (entry.key < stepIndex && entry.key > turnStart) {
-        turnStart = entry.key;
-      } else if (entry.key > stepIndex &&
-          (nextTurnStart == null || entry.key < nextTurnStart)) {
-        nextTurnStart = entry.key;
-      }
-    }
+    final (:turnStart, :nextTurnStart) = _turnBoundsForStep(stepIndex);
 
     StepTokenUsage? sum;
     for (final rec in genCallUsage.values) {
@@ -1808,8 +1961,58 @@ class ConversationState {
 
   /// Wall-clock elapsed time for the single turn ending at [stepIndex]
   /// (from its preceding `userInput` to the output step).
-  TurnElapsedTiming? turnElapsedForStep(int stepIndex) =>
-      TurnElapsedTiming.forStep(activeStepsByIndex.values, stepIndex);
+  TurnElapsedTiming? turnElapsedForStep(int stepIndex) {
+    if (_turnElapsedCache.containsKey(stepIndex)) {
+      return _turnElapsedCache[stepIndex];
+    }
+    final target = activeStepsByIndex[stepIndex];
+    if (target == null) {
+      _turnElapsedCache[stepIndex] = null;
+      return null;
+    }
+    final (:turnStart, nextTurnStart: _) = _turnBoundsForStep(stepIndex);
+    final turnUserStep = turnStart >= 0 ? activeStepsByIndex[turnStart] : null;
+    DateTime? inputAt = turnUserStep?.startedAt ?? turnUserStep?.completedAt;
+    DateTime? outputAt = target.completedAt ?? target.startedAt;
+
+    // Slice only the steps belonging to this turn using binary search on activeSteps.
+    final steps = activeSteps;
+    var lo = 0;
+    var hi = steps.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      final idx = steps[mid].index;
+      if (idx < 0 || idx <= turnStart) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    for (var i = lo; i < steps.length; i++) {
+      final s = steps[i];
+      if (s.index < 0) continue;
+      if (s.index > stepIndex) break;
+      if (s.isInternalStep) continue;
+      final sStart = s.startedAt ?? s.completedAt;
+      final sEnd = s.completedAt ?? s.startedAt;
+      if (turnUserStep == null &&
+          sStart != null &&
+          (inputAt == null || sStart.isBefore(inputAt))) {
+        inputAt = sStart;
+      } else if (inputAt == null && sStart != null) {
+        inputAt = sStart;
+      }
+      if (sEnd != null && (outputAt == null || sEnd.isAfter(outputAt))) {
+        outputAt = sEnd;
+      }
+    }
+
+    final result = (inputAt == null || outputAt == null)
+        ? null
+        : TurnElapsedTiming(startedAt: inputAt, completedAt: outputAt);
+    _turnElapsedCache[stepIndex] = result;
+    return result;
+  }
 
   int get debugSessionCloudConversationCount =>
       sessionCloudConversations.length;

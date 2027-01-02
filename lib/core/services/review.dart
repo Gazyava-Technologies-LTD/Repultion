@@ -24,6 +24,7 @@ class ReviewService {
     required this._isFileDirty,
     required this._notify,
     required this._refreshActiveDiffs,
+    this._rpc,
   });
 
   final GitService _git;
@@ -34,6 +35,38 @@ class ReviewService {
   final bool Function(String) _isFileDirty;
   final NotifyChanges _notify;
   final Future<void> Function() _refreshActiveDiffs;
+  final RpcCall? _rpc;
+
+  /// Discards file edits on the server via `DiscardFileChanges`.
+  Future<bool> discardFileChanges(
+    List<String> uris, {
+    String? workspaceUri,
+  }) async {
+    final rpc = _rpc;
+    if (rpc == null || !_session.serverStatus.isRunning || uris.isEmpty) {
+      return false;
+    }
+    final resolvedWs = workspaceUri ?? _workspace.activeVcsWorkspaceUri;
+    if (resolvedWs == null || resolvedWs.isEmpty) {
+      return false;
+    }
+    final context = _session.serverContext;
+    try {
+      await rpc('DiscardFileChanges', {
+        'workspaceUri': resolvedWs,
+        'uris': uris,
+      });
+      if (_session.disposed || context != _session.serverContext) return true;
+      await _refreshActiveDiffs();
+      return true;
+    } catch (e) {
+      if (!_session.disposed) {
+        _session.lastError = 'DiscardFileChanges failed: $e';
+        _notify({});
+      }
+      return false;
+    }
+  }
 
   Future<bool> revertFileDiff(FileDiffItem diff, {String? patched}) {
     final content = patched ?? diff.originalContent;
@@ -375,6 +408,32 @@ class ReviewService {
     }
 
     try {
+      final isCloud = _workspace.activeCloudConversationId != null;
+      final isSshRemote =
+          !isCloud &&
+          _session.activeRemoteId != null &&
+          _session.activeRemoteId!.isNotEmpty;
+      if (isCloud) {
+        if (!_session.disposed) {
+          _session.lastError =
+              'Reverting file diffs is not supported in remote conversations.';
+          _notify({});
+        }
+        return false;
+      }
+      if (isSshRemote) {
+        if (replacement == null ||
+            identical(text, diff.originalContent) ||
+            text == diff.originalContent) {
+          return await discardFileChanges([uri]);
+        }
+        if (!_session.disposed) {
+          _session.lastError =
+              'Per-hunk revert is not supported on remote SSH workspaces.';
+          _notify({});
+        }
+        return false;
+      }
       final kind = WorkspaceController.classifyFilePreviewKind(
         fileUriToPath(uri),
       );

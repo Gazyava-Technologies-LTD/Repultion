@@ -481,8 +481,22 @@ class _SplitHistoryState extends State<_SplitHistory> {
   bool _showInheritedContext = false;
   List<ChatTimelineEntry> _entries = const [];
   List<String> _entryIds = const [];
+  AgyController? _slicesController;
+  Listenable? _mergedSlices;
 
   AgyController get ctrl => widget.ctrl;
+
+  Listenable _historySlices() {
+    if (!identical(_slicesController, ctrl) || _mergedSlices == null) {
+      _slicesController = ctrl;
+      _mergedSlices = Listenable.merge([
+        ctrl.splitConversationChanges,
+        ctrl.settingsChanges,
+        ctrl.serverChanges,
+      ]);
+    }
+    return _mergedSlices!;
+  }
 
   @override
   void dispose() {
@@ -492,11 +506,7 @@ class _SplitHistoryState extends State<_SplitHistory> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([
-      ctrl.splitConversationChanges,
-      ctrl.settingsChanges,
-      ctrl.serverChanges,
-    ]),
+    listenable: _historySlices(),
     builder: (context, _) => _buildHistory(context),
   );
 
@@ -1160,7 +1170,7 @@ class _SplitComposerState extends State<_SplitComposer> {
         context.tr('Skipped {0} file(s) over 15 MB limit', [skippedTooLarge]),
       );
     } else if (skippedTotalLimit > 0) {
-      ctrl.setInAppNotice(context.tr('Total attachments exceed 30 MB limit'));
+      ctrl.setInAppNotice(context.tr('Total attachments exceed 20 MB limit'));
     } else if (skippedDuplicate > 0) {
       ctrl.setInAppNotice(context.tr('Skipped duplicate attachment'));
     } else if (skippedUnreadable > 0) {
@@ -1366,7 +1376,7 @@ class _SplitComposerState extends State<_SplitComposer> {
           }
           if (existingBytes + byteLen > kMaxTotalAttachmentBytes) {
             ctrl.setInAppNotice(
-              context.tr('Total attachments exceed 30 MB limit'),
+              context.tr('Total attachments exceed 20 MB limit'),
             );
             return;
           }
@@ -1543,15 +1553,27 @@ class _SplitComposerState extends State<_SplitComposer> {
     unawaited(ctrl.sendSplitMessage(text, attachments: staged));
   }
 
+  AgyController? _composerSlicesController;
+  Listenable? _composerMergedSlices;
+
+  Listenable _composerSlices(AgyController ctrl) {
+    if (!identical(_composerSlicesController, ctrl) ||
+        _composerMergedSlices == null) {
+      _composerSlicesController = ctrl;
+      _composerMergedSlices = Listenable.merge([
+        ctrl.splitConversationChanges,
+        ctrl.settingsChanges,
+        ctrl.serverChanges,
+      ]);
+    }
+    return _composerMergedSlices!;
+  }
+
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        ctrl.splitConversationChanges,
-        ctrl.settingsChanges,
-        ctrl.serverChanges,
-      ]),
+      listenable: _composerSlices(ctrl),
       builder: (context, _) => _buildComposer(context, ctrl),
     );
   }
@@ -1597,9 +1619,11 @@ class _SplitComposerState extends State<_SplitComposer> {
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
-                        const AgyExpressiveLoadingIndicator(
-                          size: 24,
-                          contained: true,
+                        const RepaintBoundary(
+                          child: AgyExpressiveLoadingIndicator(
+                            size: 24,
+                            contained: true,
+                          ),
                         ),
                         const SizedBox(width: 8),
                         Flexible(
@@ -1765,9 +1789,17 @@ class _SplitComposerState extends State<_SplitComposer> {
                           lockReason: ctrl.splitModelSelectorLock?.reason,
                           lockedModelLabel:
                               ctrl.splitModelSelectorLock?.modelLabel,
-                          orchestratorExecutor: ctrl.splitOrchestratorExecutor,
-                          onSelectOrchestratorExecutor: (exec) => ctrl
-                              .selectOrchestratorExecutor(exec, split: true),
+                          orchestratorExecutor:
+                              ctrl.splitCapabilities.orchestratorModels
+                              ? ctrl.splitOrchestratorExecutor
+                              : null,
+                          onSelectOrchestratorExecutor:
+                              ctrl.splitCapabilities.orchestratorModels
+                              ? (exec) => ctrl.selectOrchestratorExecutor(
+                                    exec,
+                                    split: true,
+                                  )
+                              : null,
                           onSelected: ctrl.selectSplitModel,
                           onRefreshQuota: () {
                             ctrl.refreshQuota(forceRefresh: true);
@@ -1777,13 +1809,15 @@ class _SplitComposerState extends State<_SplitComposer> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  ComposerVoiceButton(
-                    controller: ctrl,
-                    targetKey: 'split',
-                    isSplit: true,
-                    enabled: ctrl.serverStatus.isRunning,
-                  ),
+                  if (ctrl.splitCapabilities.voice) ...[
+                    const SizedBox(width: 8),
+                    ComposerVoiceButton(
+                      controller: ctrl,
+                      targetKey: 'split',
+                      isSplit: true,
+                      enabled: ctrl.serverStatus.isRunning,
+                    ),
+                  ],
                   const SizedBox(width: 6),
                   AnimatedSwitcher(
                     duration: reduceMotion

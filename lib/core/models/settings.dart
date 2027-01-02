@@ -1,3 +1,7 @@
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart' show TargetPlatform;
+
 import 'account.dart';
 
 class ClientSettings {
@@ -6,6 +10,7 @@ class ClientSettings {
     this.managedBackendsDir,
     this.uiLanguage = 'en',
     this.themeMode = 'system',
+    this.windowTitleBarStyle = 'auto',
     this.seedColorArgb = 0xFF1A73E8,
     this.useDynamicColor = true,
     this.activePluginThemeId,
@@ -59,6 +64,7 @@ class ClientSettings {
   final String? managedBackendsDir;
   final String uiLanguage;
   final String themeMode; // system | light | dark
+  final String windowTitleBarStyle; // auto | flutter | native
   final int seedColorArgb;
   final bool useDynamicColor;
   final String? activePluginThemeId;
@@ -114,6 +120,38 @@ class ClientSettings {
         _ => 820.0,
       };
 
+  static bool isLinuxTilingWmEnv([Map<String, String>? env]) {
+    final map = env ?? Platform.environment;
+    if ((map['HYPRLAND_INSTANCE_SIGNATURE'] ?? '').isNotEmpty ||
+        (map['SWAYSOCK'] ?? '').isNotEmpty ||
+        (map['NIRI_SOCKET'] ?? '').isNotEmpty ||
+        (map['I3SOCK'] ?? '').isNotEmpty) {
+      return true;
+    }
+    final desktop =
+        '${map['XDG_CURRENT_DESKTOP'] ?? ''} ${map['XDG_SESSION_DESKTOP'] ?? ''}'
+            .toLowerCase();
+    for (final wm in const ['hyprland', 'sway', 'niri', 'river', 'i3', 'bspwm']) {
+      if (desktop.contains(wm)) return true;
+    }
+    return false;
+  }
+
+  /// Resolves whether the custom Flutter titlebar should be shown instead of
+  /// the OS-native titlebar/GTK headerbar.
+  bool useFlutterTitleBarFor(
+    TargetPlatform platform, {
+    Map<String, String>? env,
+  }) {
+    if (windowTitleBarStyle == 'flutter') return true;
+    if (windowTitleBarStyle == 'native') return false;
+    if (platform == TargetPlatform.windows) return true;
+    if (platform == TargetPlatform.linux) {
+      return isLinuxTilingWmEnv(env);
+    }
+    return false;
+  }
+
   ClientSettings copyWith({
     String? languageServerPath,
     bool clearLanguageServerPath = false,
@@ -121,6 +159,7 @@ class ClientSettings {
     bool clearManagedBackendsDir = false,
     String? uiLanguage,
     String? themeMode,
+    String? windowTitleBarStyle,
     int? seedColorArgb,
     bool? useDynamicColor,
     String? activePluginThemeId,
@@ -182,6 +221,7 @@ class ClientSettings {
           : (managedBackendsDir ?? this.managedBackendsDir),
       uiLanguage: uiLanguage ?? this.uiLanguage,
       themeMode: themeMode ?? this.themeMode,
+      windowTitleBarStyle: windowTitleBarStyle ?? this.windowTitleBarStyle,
       seedColorArgb: seedColorArgb ?? this.seedColorArgb,
       useDynamicColor: useDynamicColor ?? this.useDynamicColor,
       activePluginThemeId: clearActivePluginThemeId
@@ -254,6 +294,11 @@ class ClientSettings {
           _ => 'en',
         },
         themeMode: json['themeMode'] as String? ?? 'system',
+        windowTitleBarStyle: switch (json['windowTitleBarStyle']) {
+          'flutter' => 'flutter',
+          'native' => 'native',
+          _ => 'auto',
+        },
         seedColorArgb: (json['seedColorArgb'] as num?)?.toInt() ?? 0xFF1A73E8,
         useDynamicColor: json['useDynamicColor'] as bool? ?? true,
         activePluginThemeId: json['activePluginThemeId'] is String
@@ -331,6 +376,7 @@ class ClientSettings {
         'managedBackendsDir': managedBackendsDir,
         'uiLanguage': uiLanguage,
         'themeMode': themeMode,
+        'windowTitleBarStyle': windowTitleBarStyle,
         'seedColorArgb': seedColorArgb,
         'useDynamicColor': useDynamicColor,
         'activePluginThemeId': activePluginThemeId,
@@ -393,6 +439,7 @@ class GeminiUserSettings {
     this.nonWorkspaceFileAccessPolicy = 'AGENT_SETTING_POLICY_ASK',
     this.internetAccessPolicy = 'AGENT_SETTING_POLICY_ASK',
     this.autoExecutionPolicy = 'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO',
+    this.permissionPreset = '',
     this.useAiCredits = false,
     this.commandAllowlist = const [],
     this.commandDenylist = const [],
@@ -406,7 +453,23 @@ class GeminiUserSettings {
   final String nonWorkspaceFileAccessPolicy;
   final String internetAccessPolicy;
   final String autoExecutionPolicy;
+  final String permissionPreset;
   final bool useAiCredits;
+
+  /// Effective permission preset stored in `~/.gemini/config/config.json`,
+  /// falling back to [autoExecutionPolicy] when `permissionPreset` is absent.
+  String get resolvedPermissionPreset {
+    if (permissionPreset.isNotEmpty &&
+        permissionPreset != 'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
+      return permissionPreset;
+    }
+    return switch (autoExecutionPolicy) {
+      'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER' => 'AGENT_PERMISSION_PRESET_TURBO',
+      'CASCADE_COMMANDS_AUTO_EXECUTION_OFF' =>
+        'AGENT_PERMISSION_PRESET_REQUEST_REVIEW',
+      _ => '',
+    };
+  }
   final List<String> commandAllowlist;
   final List<String> commandDenylist;
 
@@ -419,6 +482,7 @@ class GeminiUserSettings {
     String? nonWorkspaceFileAccessPolicy,
     String? internetAccessPolicy,
     String? autoExecutionPolicy,
+    String? permissionPreset,
     bool? useAiCredits,
     List<String>? commandAllowlist,
     List<String>? commandDenylist,
@@ -437,6 +501,7 @@ class GeminiUserSettings {
             nonWorkspaceFileAccessPolicy ?? this.nonWorkspaceFileAccessPolicy,
         internetAccessPolicy: internetAccessPolicy ?? this.internetAccessPolicy,
         autoExecutionPolicy: autoExecutionPolicy ?? this.autoExecutionPolicy,
+        permissionPreset: permissionPreset ?? this.permissionPreset,
         useAiCredits: useAiCredits ?? this.useAiCredits,
         commandAllowlist: commandAllowlist ?? this.commandAllowlist,
         commandDenylist: commandDenylist ?? this.commandDenylist,
@@ -458,6 +523,7 @@ class GeminiUserSettings {
             'AGENT_SETTING_POLICY_ASK',
         autoExecutionPolicy: json['autoExecutionPolicy'] as String? ??
             'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO',
+        permissionPreset: json['permissionPreset'] as String? ?? '',
         useAiCredits: json['useAiCredits'] as bool? ?? false,
         commandAllowlist: (json['commandAllowlist'] as List<dynamic>? ?? const [])
             .map((e) => e.toString())
@@ -479,6 +545,7 @@ class GeminiUserSettings {
         'nonWorkspaceFileAccessPolicy': nonWorkspaceFileAccessPolicy,
         'internetAccessPolicy': internetAccessPolicy,
         'autoExecutionPolicy': autoExecutionPolicy,
+        if (permissionPreset.isNotEmpty) 'permissionPreset': permissionPreset,
         'useAiCredits': useAiCredits,
         'commandAllowlist': commandAllowlist,
         'commandDenylist': commandDenylist,

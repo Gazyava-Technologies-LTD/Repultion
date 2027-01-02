@@ -78,6 +78,21 @@ mixin SettingsApi {
   RemoteControlInfo get remoteControlInfo =>
       serverPreferences.remoteControlInfo;
 
+  RemoteControlPairingSecret? get remoteControlPairing =>
+      serverPreferences.remoteControlPairing;
+
+  bool get mintingRemoteControlPairing =>
+      serverPreferences.mintingRemoteControlPairing;
+
+  List<RemoteControlSessionItem> get remoteControlSessions =>
+      serverPreferences.remoteControlSessions;
+
+  Future<RemoteControlPairingSecret?> mintRemoteControlPairingSecret() =>
+      serverPreferences.mintRemoteControlPairingSecret();
+
+  Future<bool> unpairRemoteControlDevice(String clientInstanceId) =>
+      serverPreferences.unpairRemoteControlDevice(clientInstanceId);
+
   String get globalPermissionPreset => serverPreferences.globalPermissionPreset;
 
   String get effectivePermissionPreset =>

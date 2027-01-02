@@ -72,6 +72,21 @@ mixin PluginApi {
 
   List<CustomizationItem> get workflows => pluginController.workflows;
 
+  List<CustomizationStateItem> get customizationStates =>
+      pluginController.customizationStates;
+
+  List<ContextProviderInfo> get contextProviders =>
+      pluginController.contextProviders;
+
+  List<CustomMarketplaceItem> get customMarketplaces =>
+      pluginController.marketplace.customMarketplaces;
+
+  bool get customMarketplacesLoading =>
+      pluginController.marketplace.customMarketplacesLoading;
+
+  List<McpResourceItem> mcpResourcesFor(String serverName) =>
+      pluginController.mcp.mcpResourcesFor(serverName);
+
   CustomizationTokenBase get customizationTokenBase =>
       pluginController.customizationTokenBase;
 
@@ -137,8 +152,168 @@ mixin PluginApi {
   Future<void> startMcpOAuthSignIn(McpServerItem server) =>
       pluginController.mcp.startMcpOAuthSignIn(server);
 
+  Future<bool> completeMcpOAuth(
+    String serverName,
+    String authorizationCode,
+  ) => pluginController.mcp.completeMcpOAuth(serverName, authorizationCode);
+
+  Future<bool> disconnectMcpOAuth(String serverName, {String? account}) =>
+      pluginController.mcp.disconnectMcpOAuth(serverName, account: account);
+
   Future<void> toggleMcpServer(String serverName, bool enable) =>
       pluginController.mcp.toggleMcpServer(serverName, enable);
+
+  Future<List<McpResourceItem>> listMcpResources({
+    String? serverName,
+    String query = '',
+  }) => pluginController.mcp.listMcpResources(
+    serverName: serverName,
+    query: query,
+  );
+
+  Future<McpPromptResult?> getMcpPrompt({
+    required String serverName,
+    required String name,
+    Map<String, String> arguments = const {},
+  }) => pluginController.mcp.getMcpPrompt(
+    serverName: serverName,
+    name: name,
+    arguments: arguments,
+  );
+
+  Future<List<CustomMarketplaceItem>> refreshCustomMarketplaces() =>
+      pluginController.marketplace.refreshCustomMarketplaces();
+
+  Future<bool> addCustomMarketplace({
+    required String source,
+    String gitRef = '',
+    List<String> sparsePaths = const [],
+    bool autoSync = false,
+    bool validateOnly = false,
+  }) => pluginController.marketplace.addCustomMarketplace(
+    source: source,
+    gitRef: gitRef,
+    sparsePaths: sparsePaths,
+    autoSync: autoSync,
+    validateOnly: validateOnly,
+  );
+
+  Future<bool> syncCustomMarketplace(String name) =>
+      pluginController.marketplace.syncCustomMarketplace(name);
+
+  Future<bool> removeCustomMarketplace(String name) =>
+      pluginController.marketplace.removeCustomMarketplace(name);
+
+  Future<List<CustomizationStateItem>> refreshCustomizationStates({
+    List<String>? workspaceUris,
+  }) => pluginController.refreshCustomizationStates(
+    workspaceUris: workspaceUris,
+  );
+
+  Future<bool> updateCustomization({
+    required String path,
+    required String operation,
+    Map<String, dynamic>? agent,
+    Map<String, dynamic>? plugin,
+  }) => pluginController.updateCustomization(
+    path: path,
+    operation: operation,
+    agent: agent,
+    plugin: plugin,
+  );
+
+  Future<bool> deleteSkill(String skillId) =>
+      pluginController.deleteSkill(skillId);
+
+  Future<ExternalAgentMigrationsResult?> detectExternalAgentMigrations() =>
+      pluginController.detectExternalAgentMigrations();
+
+  Future<bool> importExternalAgentMigrations({
+    List<String> selectedItemIds = const [],
+    List<String> selectedSessionIds = const [],
+  }) => pluginController.importExternalAgentMigrations(
+    selectedItemIds: selectedItemIds,
+    selectedSessionIds: selectedSessionIds,
+  );
+
+  Future<List<ContextProviderInfo>> refreshContextProviders() =>
+      pluginController.refreshContextProviders();
+
+  Future<ContextSearchResult?> searchContext({
+    required String providerId,
+    String query = '',
+    String pageToken = '',
+  }) => pluginController.searchContext(
+    providerId: providerId,
+    query: query,
+    pageToken: pageToken,
+  );
+
+  Future<ContextProviderItem?> resolveContextUri({
+    required String providerId,
+    required String uri,
+  }) => pluginController.resolveContextUri(providerId: providerId, uri: uri);
+
+  NativeMemoriesResult? get nativeMemories => pluginController.nativeMemories;
+
+  Future<NativeMemoriesResult?> refreshNativeMemories({
+    String scope = '',
+    bool includeContent = true,
+  }) => pluginController.refreshNativeMemories(
+    scope: scope,
+    includeContent: includeContent,
+  );
+
+  Future<List<CustomizationPathsFile>> listCustomizationPathsByFile({
+    String type = 'CUSTOMIZATION_TYPE_RULE',
+    bool isGlobal = true,
+  }) => pluginController.listCustomizationPathsByFile(
+    type: type,
+    isGlobal: isGlobal,
+  );
+
+  Future<bool> updateCustomizationPathsFile({
+    required String filePath,
+    required List<String> paths,
+    String operation = 'UPDATE',
+  }) => pluginController.updateCustomizationPathsFile(
+    filePath: filePath,
+    paths: paths,
+    operation: operation,
+  );
+
+  Future<List<PluginItem>> getAvailableCascadePlugins({String? cascadeId}) =>
+      pluginController.getAvailableCascadePlugins(cascadeId: cascadeId);
+
+  Future<CommandPluginResolution?> resolveCommandPlugin({
+    required String commandLine,
+    String? cascadeId,
+    String shellName = '',
+  }) => pluginController.resolveCommandPlugin(
+    commandLine: commandLine,
+    cascadeId: cascadeId,
+    shellName: shellName,
+  );
+
+  Future<bool> includeBundleMember({
+    required String bundleId,
+    required String memberId,
+  }) => pluginController.marketplace.includeBundleMember(
+    bundleId: bundleId,
+    memberId: memberId,
+  );
+
+  Future<List<BuildWithGooglePluginInfo>> getBuildWithGooglePlugins() =>
+      pluginController.marketplace.getBuildWithGooglePlugins();
+
+  Future<bool> downloadBuildWithGooglePlugin(String pluginId) =>
+      pluginController.marketplace.downloadBuildWithGooglePlugin(pluginId);
+
+  OnboardingPersonasResult? get onboardingPersonas =>
+      pluginController.onboardingPersonas;
+
+  Future<OnboardingPersonasResult?> refreshOnboardingPersonas() =>
+      pluginController.refreshOnboardingPersonas();
 
   Future<void> refreshCustomizations() =>
       pluginController.refreshCustomizations();

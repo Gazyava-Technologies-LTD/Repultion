@@ -432,13 +432,18 @@ void main() {
       expect(coordCalls, hasLength(2));
 
       for (final call in coordCalls) {
-        final plannerCfg =
-            (call.body['cascadeConfig'] as Map)['plannerConfig'] as Map;
-        final conv = plannerCfg['conversational'] as Map;
+        final cascadeCfg = call.body['cascadeConfig'] as Map;
+        final plannerCfg = cascadeCfg['plannerConfig'] as Map;
         final permCfg =
             (plannerCfg['toolConfig'] as Map)['permissionConfig'] as Map;
-        expect(conv['agenticMode'], isFalse);
-        expect(conv['plannerMode'], 'CONVERSATIONAL_PLANNER_MODE_NO_PLANNING');
+        final defaultAgent =
+            ((call.body['customAgentSpec'] as Map)['builtinAgent']
+                as Map)['defaultAgent'] as Map;
+        expect(plannerCfg.containsKey('conversational'), isFalse);
+        expect(cascadeCfg['conversationHistoryConfig'], isA<Map>());
+        expect(defaultAgent['isGoogle'], isFalse);
+        expect(defaultAgent['isInteractive'], isFalse);
+        expect(defaultAgent['surface'], 'AGENT_SURFACE_HUB');
         expect(
           permCfg['effectivePermissionPreset'],
           isNot('AGENT_PERMISSION_PRESET_REQUEST_REVIEW'),

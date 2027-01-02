@@ -68,6 +68,7 @@ class SplitChatController {
     final restoredFromCache =
         hydratedSteps != null && hydratedSteps.isNotEmpty;
     _state.splitCascadeId = cascadeId;
+    _state.extraPaneCascadeIds.remove(cascadeId);
     _state.splitIsSideQuestion = isSideQuestion;
     if (switching) {
       _state.splitExecutionStatus = '';
@@ -94,7 +95,7 @@ class SplitChatController {
         ? Map<int, ChatStep>.of(_state.splitStepsByIndex)
         : null;
     try {
-      final rawSteps = await _history.readTrajectoryHistory(
+      final page = await _history.readTrajectoryHistoryPage(
         cascadeId,
         isCurrent: isCurrent,
         joinPrefetch: switching,
@@ -102,6 +103,8 @@ class SplitChatController {
       if (!isCurrent()) {
         return;
       }
+      final rawSteps = page.steps;
+      final stepOffset = page.stepOffset;
       final hadPendingTurns =
           _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
       final bool observedTurn;
@@ -117,6 +120,7 @@ class SplitChatController {
               preLoad: preLoad,
               isCloud: _state.isCloudConversation(cascadeId),
               allowPruneTrailing: allowPrune,
+              stepOffset: stepOffset,
             )
             .observedTurn;
       } else {
@@ -124,6 +128,7 @@ class SplitChatController {
           _state.splitStepsByIndex,
           rawSteps,
           cascadeId: cascadeId,
+          stepOffset: stepOffset,
         );
       }
       _state.observeStepsModel(cascadeId, _state.splitStepsByIndex.values);
@@ -168,7 +173,15 @@ class SplitChatController {
     }
   }
 
-  void closeSplitConversation({bool notify = true}) {
+  void closeSplitConversation({
+    bool notify = true,
+    bool promoteExtra = true,
+  }) {
+    if (promoteExtra && _state.extraPaneCascadeIds.isNotEmpty) {
+      final nextId = _state.extraPaneCascadeIds.removeAt(0);
+      unawaited(_callOpenSplitConversation(nextId, isSideQuestion: false));
+      return;
+    }
     _state.splitSelectionRevision++;
     _state.optimisticSplitStep = null;
     _stopWatch('agent_state_split');
@@ -185,6 +198,76 @@ class SplitChatController {
       if (closing) _releaseInactiveCaches();
       _notify({ChangeSlice.splitConversation}, shellVisible: true);
     }
+  }
+
+  static const int maxExtraConversationPanes = 2;
+
+  List<String> get extraPaneCascadeIds =>
+      List<String>.unmodifiable(_state.extraPaneCascadeIds);
+
+  int get openConversationPaneCount {
+    final ids = <String>{};
+    if (_state.activeCascadeId != null && _state.activeCascadeId!.isNotEmpty) {
+      ids.add(_state.activeCascadeId!);
+    }
+    if (_state.splitCascadeId != null && _state.splitCascadeId!.isNotEmpty) {
+      ids.add(_state.splitCascadeId!);
+    }
+    ids.addAll(_state.extraPaneCascadeIds);
+    return ids.length;
+  }
+
+  /// Opens a 3rd+ conversation alongside Main and Split panes in the same window.
+  Future<void> pinConversationToMultiPane(String cascadeId) async {
+    final id = cascadeId.trim();
+    if (id.isEmpty || !_session.serverStatus.isRunning) return;
+    if (_state.splitCascadeId == null) {
+      await _callOpenSplitConversation(id, isSideQuestion: false);
+      return;
+    }
+    if (_state.splitCascadeId == id || _state.activeCascadeId == id) return;
+    if (!_state.extraPaneCascadeIds.contains(id)) {
+      if (_state.extraPaneCascadeIds.length >= maxExtraConversationPanes) {
+        _state.extraPaneCascadeIds.removeAt(0);
+      }
+      _state.extraPaneCascadeIds.add(id);
+      _notify({ChangeSlice.splitConversation}, shellVisible: true);
+    }
+    unawaited(_history.prefetchConversation(id));
+  }
+
+  void unpinConversationFromMultiPane(String cascadeId) {
+    if (_state.extraPaneCascadeIds.remove(cascadeId)) {
+      _notify({ChangeSlice.splitConversation}, shellVisible: true);
+    }
+  }
+
+  void clearExtraConversationPanes({bool notify = true}) {
+    if (_state.extraPaneCascadeIds.isEmpty) return;
+    _state.extraPaneCascadeIds.clear();
+    if (notify) {
+      _notify({ChangeSlice.splitConversation}, shellVisible: true);
+    }
+  }
+
+  /// Swaps an extra multi-pane conversation into the interactive Split pane
+  /// while keeping the previous Split conversation pinned in the multi-pane strip.
+  Future<void> promoteExtraPaneToSplit(String cascadeId) async {
+    final id = cascadeId.trim();
+    if (id.isEmpty || !_session.serverStatus.isRunning) return;
+    final previousSplit = _state.splitCascadeId;
+    _state.extraPaneCascadeIds.remove(id);
+    if (previousSplit != null &&
+        previousSplit.isNotEmpty &&
+        previousSplit != id &&
+        previousSplit != _state.activeCascadeId &&
+        !_state.extraPaneCascadeIds.contains(previousSplit)) {
+      if (_state.extraPaneCascadeIds.length >= maxExtraConversationPanes) {
+        _state.extraPaneCascadeIds.removeAt(0);
+      }
+      _state.extraPaneCascadeIds.add(previousSplit);
+    }
+    await _callOpenSplitConversation(id, isSideQuestion: false);
   }
 
   Future<void> cancelSplitRun() async {
@@ -230,6 +313,13 @@ class SplitChatController {
     final account = _state.conversationAccountRevision;
     try {
       final parentId = _state.activeCascadeId;
+      final parentSummary = parentId != null ? _state.summaryFor(parentId) : null;
+      if (_state.activeIsCloud || parentSummary?.isCloud == true) {
+        _session.lastError =
+            'Side questions (/btw) are not supported in Cloud conversations.';
+        _notify({ChangeSlice.server}, shellVisible: true);
+        return false;
+      }
       final selModel =
           _state.splitModelOverride ?? _state.modelForConversation(parentId);
       if (selModel != null &&
@@ -240,7 +330,6 @@ class SplitChatController {
         _notify({ChangeSlice.server});
         return false;
       }
-      final parentSummary = parentId != null ? _state.summaryFor(parentId) : null;
       final lastStepIndex = _state.activeStepsByIndex.isNotEmpty
           ? _state.activeStepsByIndex.keys.last
           : ((parentSummary?.stepCount ?? 0) > 0

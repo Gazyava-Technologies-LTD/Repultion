@@ -11,7 +11,12 @@ import '../../core/models.dart';
 import '../theme.dart' show kCodeFontFamily;
 import 'agy_animated_size.dart';
 import 'ansi_terminal_view.dart' show parseAnsiToTextSpans;
-import 'chat_step_card.dart' show ChatRunningIndicator, ElapsedDurationLabel;
+import 'chat_step_card.dart'
+    show
+        ChatRunningIndicator,
+        ElapsedDurationLabel,
+        McpServerChip,
+        McpStepIndicator;
 import 'code_syntax.dart' show diffAddedForeground, diffRemovedForeground;
 import 'file_icon.dart';
 
@@ -181,6 +186,13 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
           context.tr('Editing {0}…', [running.text]),
         ChatStepKind.viewFile when running.text.isNotEmpty =>
           context.tr('Reading {0}…', [running.text]),
+        ChatStepKind.mcpTool => context.tr('Running {0}…', [
+          running.mcpServerName.isNotEmpty && running.mcpToolName.isNotEmpty
+              ? '${running.mcpServerName}:${running.mcpToolName}'
+              : (running.mcpToolName.isNotEmpty
+                    ? running.mcpToolName
+                    : running.title),
+        ]),
         _ => context.tr('Working…'),
       };
       return '$base$elapsedSuffix';
@@ -281,13 +293,15 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
                     const SizedBox(width: 8),
                   ],
                   Flexible(
-                    child: ElapsedDurationLabel(
-                      active: _isLive,
-                      label: _groupHeaderLabel,
-                      style: textTheme.bodySmall?.copyWith(
-                        color: headerColor,
-                        fontWeight: FontWeight.w500,
-                        fontFeatures: const [FontFeature.tabularFigures()],
+                    child: RepaintBoundary(
+                      child: ElapsedDurationLabel(
+                        active: _isLive,
+                        label: _groupHeaderLabel,
+                        style: textTheme.bodySmall?.copyWith(
+                          color: headerColor,
+                          fontWeight: FontWeight.w500,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
                       ),
                     ),
                   ),
@@ -522,6 +536,37 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
       ),
     );
   }
+}
+
+final RegExp _kWhitespaceRun = RegExp(r'\s+');
+final RegExp _kHereDocOpener = RegExp(r'''^(?:@['"]|['"]|\{|\(|<<-?\s*['"]?[A-Za-z0-9_]+['"]?)$''');
+
+/// Collapses newlines and whitespace runs into a single readable preview line
+/// so `Text(..., maxLines: 1)` never renders blank or stops at a leading `\n`.
+String compactStepSingleLine(String raw) {
+  final collapsed = raw.trim().replaceAll(_kWhitespaceRun, ' ');
+  return collapsed;
+}
+
+/// Produces a meaningful single-line preview for shell/PowerShell commands,
+/// skipping leading empty lines and bare here-string delimiters like `@'`
+/// so work-group rows never display `Ran @'` or blank labels.
+String compactStepCommandLabel(String raw) {
+  final lines = raw.replaceAll('\r\n', '\n').split('\n');
+  final meaningful = <String>[];
+  String? fallback;
+  for (final line in lines) {
+    final trimmed = line.trim();
+    if (trimmed.isEmpty) continue;
+    fallback ??= trimmed;
+    if (_kHereDocOpener.hasMatch(trimmed)) continue;
+    meaningful.add(trimmed);
+    if (meaningful.length >= 2 || meaningful.join(' ').length >= 96) break;
+  }
+  final joined = (meaningful.isNotEmpty ? meaningful.join(' ') : (fallback ?? ''))
+      .replaceAll(_kWhitespaceRun, ' ')
+      .trim();
+  return joined;
 }
 
 /// Segment-aware working directory shortener matching Antigravity 2.0 `cL`.
@@ -765,6 +810,7 @@ class _VirtualizedStepCodeBoxState extends State<VirtualizedStepCodeBox> {
   Timer? _copyReset;
 
   final ScrollController _verticalCtrl = ScrollController();
+  final ScrollController _horizontalCtrl = ScrollController();
   final Map<int, _CachedCodeLine> _lineCache = {};
   (bool, TextStyle, Color, TextDirection, TextScaler)? _styleCacheKey;
   double? _cachedLineWidth;
@@ -778,6 +824,7 @@ class _VirtualizedStepCodeBoxState extends State<VirtualizedStepCodeBox> {
   @override
   void dispose() {
     _verticalCtrl.dispose();
+    _horizontalCtrl.dispose();
     _copyReset?.cancel();
     super.dispose();
   }
@@ -1001,64 +1048,82 @@ class _VirtualizedStepCodeBoxState extends State<VirtualizedStepCodeBox> {
             ? constraints.maxWidth
             : measuredLineWidth;
         final scrollWidth = math.max(viewportWidth, measuredLineWidth);
+        final hasHorizontalOverflow = scrollWidth > viewportWidth + 1;
+        final hasVerticalOverflow =
+            _visibleLines.length * lineHeight + 12 > widget.maxHeight;
+        final totalBoxHeight =
+            contentHeight + (hasHorizontalOverflow ? 12.0 : 0.0);
         return SizedBox(
-          height: contentHeight,
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: SizedBox(
-              width: scrollWidth,
-              height: contentHeight,
-              child: SelectionArea(
-                child: Scrollbar(
-                  controller: _verticalCtrl,
-                  thumbVisibility:
-                      _visibleLines.length * lineHeight + 12 > widget.maxHeight,
-                  child: ListView.builder(
-                    controller: _verticalCtrl,
-                    primary: false,
-                    padding: const EdgeInsets.symmetric(vertical: 6),
-                    itemCount: _visibleLines.length,
-                    itemExtent: lineHeight,
-                  itemBuilder: (context, index) {
-                    final rawLine = _visibleLines[index];
-                    final isAdd = widget.diffMode && rawLine.startsWith('+ ');
-                    final isRem = widget.diffMode && rawLine.startsWith('- ');
-                    final lineStyle = isAdd
-                        ? addedStyle
-                        : (isRem ? removedStyle : baseStyle);
-                    final data = _lineData(
-                      index,
-                      baseStyle: baseStyle,
-                      addedStyle: addedStyle,
-                      removedStyle: removedStyle,
-                      isDark: isDark,
-                      bg: bg,
-                    );
-                    final Widget textChild;
-                    if (data.spans != null) {
-                      textChild = Text.rich(
-                        TextSpan(children: data.spans, style: lineStyle),
-                        maxLines: 1,
-                        softWrap: false,
-                      );
-                    } else {
-                      textChild = Text(
-                        data.plainText,
-                        maxLines: 1,
-                        softWrap: false,
-                        style: lineStyle,
-                      );
-                    }
-                    return Container(
-                      color: isAdd
-                          ? addedBg
-                          : (isRem ? removedBg : Colors.transparent),
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      alignment: Alignment.centerLeft,
-                      child: textChild,
-                    );
-                  },
+          height: totalBoxHeight,
+          child: Scrollbar(
+            controller: _verticalCtrl,
+            thumbVisibility: hasVerticalOverflow,
+            notificationPredicate: (n) => n.metrics.axis == Axis.vertical,
+            child: Scrollbar(
+              controller: _horizontalCtrl,
+              thumbVisibility: hasHorizontalOverflow,
+              notificationPredicate: (n) => n.metrics.axis == Axis.horizontal,
+              child: SingleChildScrollView(
+                controller: _horizontalCtrl,
+                primary: false,
+                scrollDirection: Axis.horizontal,
+                padding: EdgeInsets.only(
+                  bottom: hasHorizontalOverflow ? 12 : 0,
+                  right: hasVerticalOverflow ? 8 : 0,
                 ),
+                child: SizedBox(
+                  width: scrollWidth,
+                  height: contentHeight,
+                  child: SelectionArea(
+                    child: ListView.builder(
+                      controller: _verticalCtrl,
+                      primary: false,
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      itemCount: _visibleLines.length,
+                      itemExtent: lineHeight,
+                      itemBuilder: (context, index) {
+                        final rawLine = _visibleLines[index];
+                        final isAdd =
+                            widget.diffMode && rawLine.startsWith('+ ');
+                        final isRem =
+                            widget.diffMode && rawLine.startsWith('- ');
+                        final lineStyle = isAdd
+                            ? addedStyle
+                            : (isRem ? removedStyle : baseStyle);
+                        final data = _lineData(
+                          index,
+                          baseStyle: baseStyle,
+                          addedStyle: addedStyle,
+                          removedStyle: removedStyle,
+                          isDark: isDark,
+                          bg: bg,
+                        );
+                        final Widget textChild;
+                        if (data.spans != null) {
+                          textChild = Text.rich(
+                            TextSpan(children: data.spans, style: lineStyle),
+                            maxLines: 1,
+                            softWrap: false,
+                          );
+                        } else {
+                          textChild = Text(
+                            data.plainText,
+                            maxLines: 1,
+                            softWrap: false,
+                            style: lineStyle,
+                          );
+                        }
+                        return Container(
+                          color: isAdd
+                              ? addedBg
+                              : (isRem ? removedBg : Colors.transparent),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          alignment: Alignment.centerLeft,
+                          child: textChild,
+                        );
+                      },
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -1168,9 +1233,20 @@ class _CompactStepHeader extends StatelessWidget {
     final isFileStep =
         step.kind == ChatStepKind.viewFile ||
         step.kind == ChatStepKind.codeAction;
+    final isMcpStep = step.kind == ChatStepKind.mcpTool;
     return Row(
       children: [
-        if (isLive) ...[
+        if (isMcpStep) ...[
+          McpStepIndicator(isLive: isLive, size: 14),
+          const SizedBox(width: 7),
+          if (step.mcpServerName.isNotEmpty) ...[
+            McpServerChip(
+              serverName: step.mcpServerName,
+              isLive: isLive,
+            ),
+            const SizedBox(width: 6),
+          ],
+        ] else if (isLive) ...[
           ChatRunningIndicator(
             size: 15,
             strokeWidth: 2.0,
@@ -1234,6 +1310,20 @@ class _CompactStepHeader extends StatelessWidget {
           Flexible(
             flex: 2,
             child: _diffStatsBadge(step.subtitle, scheme, textTheme),
+          ),
+        ],
+        if (isMcpStep && step.mcpProgressMessage.isNotEmpty) ...[
+          const SizedBox(width: 6),
+          Flexible(
+            flex: 2,
+            child: Text(
+              compactStepSingleLine(step.mcpProgressMessage),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
           ),
         ],
         if (step.kind == ChatStepKind.runCommand &&
@@ -1314,14 +1404,16 @@ class _CompactStepHeader extends StatelessWidget {
     } else if (step.kind == ChatStepKind.runCommand) {
       primaryLabel = context.tr('Ran');
       secondaryLabel = hasCommandSummary
-          ? '${step.title[0].toLowerCase()}${step.title.substring(1)}'
-          : step.text;
+          ? compactStepSingleLine(
+              '${step.title[0].toLowerCase()}${step.title.substring(1)}',
+            )
+          : compactStepCommandLabel(step.text);
     } else if (step.kind == ChatStepKind.taskBoundary) {
-      primaryLabel = step.title;
-      secondaryLabel = step.subtitle;
+      primaryLabel = compactStepSingleLine(step.title);
+      secondaryLabel = compactStepSingleLine(step.subtitle);
     } else {
-      primaryLabel = step.title;
-      secondaryLabel = step.text;
+      primaryLabel = compactStepSingleLine(step.title);
+      secondaryLabel = compactStepSingleLine(step.text);
     }
 
     return (primaryLabel, secondaryLabel);

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder, Uint8List;
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -86,6 +87,11 @@ class WorkspaceController {
     required this._callLoadDirectory,
     required this._watch,
     required this._recordBreadcrumb,
+    this._readActiveCascadeId,
+    this._readActiveIsCloud,
+    this._readActiveConversationSummary,
+    this._warmUpCloudEnvironment,
+    this._readArtifactSnapshotUrl,
   });
 
   final bool Function(String) _callIsFileDirty;
@@ -109,6 +115,211 @@ class WorkspaceController {
   final Future<void> Function(String) _callLoadDirectory;
   final void Function(String, String, String, Map<String, dynamic>) _watch;
   final void Function(String) _recordBreadcrumb;
+  final String? Function()? _readActiveCascadeId;
+  final bool Function()? _readActiveIsCloud;
+  final ConversationSummary? Function()? _readActiveConversationSummary;
+  final Future<void> Function(String cascadeId, {bool force})?
+  _warmUpCloudEnvironment;
+  final String? Function(String uri)? _readArtifactSnapshotUrl;
+
+  final Map<String, String> _urlArtifactCache = {};
+
+  static String? _validatedHttpUrl(String? raw) {
+    if (raw == null) return null;
+    final clean = raw.trim();
+    if (clean.isEmpty) return null;
+    final parsed = Uri.tryParse(clean);
+    if (parsed == null) return null;
+    final scheme = parsed.scheme.toLowerCase();
+    return ((scheme == 'http' || scheme == 'https') && parsed.host.isNotEmpty)
+        ? clean
+        : null;
+  }
+
+  /// Reads and parses an Antigravity `.url.json` / `.url` artifact into its
+  /// target `http`/`https` URL, mirroring `NJ` in `ref_ui/main.js`.
+  Future<String?> resolveUrlArtifact(String fileUri, {String? knownUrl}) async {
+    final direct = _validatedHttpUrl(knownUrl);
+    if (direct != null) return direct;
+    if (!isUrlArtifactUri(fileUri)) return null;
+    final fromSnapshot = _validatedHttpUrl(
+      _readArtifactSnapshotUrl?.call(fileUri),
+    );
+    if (fromSnapshot != null) return fromSnapshot;
+    final parsed = parseFileLineFragment(fileUri);
+    final path = fileUriToPath(parsed.cleanUri);
+    if (path.isEmpty) return null;
+    final normalizedUri = parsed.cleanUri.startsWith('file://')
+        ? parsed.cleanUri
+        : pathToFileUri(path);
+    final cloudId = activeCloudConversationId;
+    final cacheKey = '${cloudId ?? ''}\x00$normalizedUri';
+    final cached = _urlArtifactCache[cacheKey];
+    if (cached != null) return cached;
+
+    try {
+      final preferServer =
+          cloudId != null ||
+          (_session.activeRemoteId != null &&
+              _session.activeRemoteId!.isNotEmpty);
+      List<int>? bytes;
+      if (!preferServer) {
+        bytes = await readWorkingFile(File(path), limit: 64 * 1024);
+      }
+      if (bytes == null && _session.serverStatus.isRunning) {
+        bytes = await _readServerFile(normalizedUri, maxBytes: 64 * 1024);
+      }
+      if (bytes == null || bytes.isEmpty) return null;
+      final url = extractUrlArtifactTarget(
+        utf8.decode(bytes, allowMalformed: true),
+      );
+      if (url != null) {
+        if (_urlArtifactCache.length >= 256) {
+          _urlArtifactCache.remove(_urlArtifactCache.keys.first);
+        }
+        _urlArtifactCache[cacheKey] = url;
+      }
+      return url;
+    } catch (e) {
+      _reportCaught('URL_ARTIFACT_READ', e, null, 'DEBUG');
+      return null;
+    }
+  }
+
+  /// Reads a Cloud/SSH file via chunked `ReadFile` (up to 200 MB).
+  /// When [fileUri] matches the currently opened preview, uses its captured
+  /// source scope (serverContext, Cloud conversationId, SSH remoteId) so
+  /// switching chats or hosts never silently reads from a different source.
+  Future<({bool ok, Uint8List? bytes, String? error})> readRemoteFileBytes(
+    String fileUri,
+  ) async {
+    if (_session.disposed || !_session.serverStatus.isRunning) {
+      return (ok: false, bytes: null, error: 'Language server is not running.');
+    }
+    final parsed = parseFileLineFragment(fileUri);
+    final path = fileUriToPath(parsed.cleanUri);
+    if (path.isEmpty) {
+      return (ok: false, bytes: null, error: 'Invalid file URI.');
+    }
+    final normalizedUri = parsed.cleanUri.startsWith('file://')
+        ? parsed.cleanUri
+        : pathToFileUri(path);
+    final matchesOpened =
+        openedFileUri != null && fileKey(openedFileUri!) == fileKey(normalizedUri);
+    String? cloudOverride;
+    String? remoteOverride;
+    var useOverrides = false;
+    if (matchesOpened && openedFileSourceScope != null) {
+      if (openedFileServerContext != null &&
+          openedFileServerContext != _session.serverContext) {
+        return (
+          ok: false,
+          bytes: null,
+          error: 'Cannot download file because the active host changed.',
+        );
+      }
+      if (openedFileRemoteId != _session.activeRemoteId) {
+        return (
+          ok: false,
+          bytes: null,
+          error: 'Cannot download file because the active remote host changed.',
+        );
+      }
+      if (openedFileFromCloud) {
+        cloudOverride = openedFileCloudId;
+        remoteOverride = openedFileRemoteId;
+        useOverrides = true;
+      } else if (openedFileSourceScope == 'local' &&
+          activeCloudConversationId != null) {
+        return (
+          ok: false,
+          bytes: null,
+          error:
+              'Cannot download local file from an active Cloud conversation.',
+        );
+      }
+    }
+    try {
+      final bytes = await _readServerFile(
+        normalizedUri,
+        maxBytes: maxRemoteDownloadBytes,
+        cloudIdOverride: cloudOverride,
+        remoteIdOverride: remoteOverride,
+        useOverrides: useOverrides,
+      );
+      if (bytes == null) {
+        return (ok: false, bytes: null, error: 'File content is unavailable.');
+      }
+      return (
+        ok: true,
+        bytes: bytes is Uint8List ? bytes : Uint8List.fromList(bytes),
+        error: null,
+      );
+    } catch (e) {
+      _reportCaught('REMOTE_DOWNLOAD', e, null, 'DEBUG');
+      return (ok: false, bytes: null, error: e.toString());
+    }
+  }
+
+  /// Downloads a Cloud/SSH file via chunked `ReadFile` (up to 200 MB) and
+  /// writes it asynchronously to [destinationPath].
+  Future<({bool ok, int bytes, String? error})> downloadRemoteFile(
+    String fileUri,
+    String destinationPath,
+  ) async {
+    final res = await readRemoteFileBytes(fileUri);
+    if (!res.ok || res.bytes == null) {
+      return (ok: false, bytes: 0, error: res.error);
+    }
+    try {
+      final target = File(destinationPath);
+      await target.parent.create(recursive: true);
+      await target.writeAsBytes(res.bytes!, flush: true);
+      return (ok: true, bytes: res.bytes!.length, error: null);
+    } catch (e) {
+      _reportCaught('REMOTE_DOWNLOAD', e, null, 'DEBUG');
+      return (ok: false, bytes: 0, error: e.toString());
+    }
+  }
+
+  static bool _isVmNotRunningError(Object error) {
+    final msg = error.toString().toLowerCase();
+    return msg.contains('vmnotrunning') ||
+        msg.contains('vm is not running') ||
+        msg.contains('vm not running') ||
+        msg.contains('environment is stopped') ||
+        msg.contains('sandbox is stopped');
+  }
+
+  String? get activeCloudConversationId {
+    if (_readActiveIsCloud?.call() != true) return null;
+    final id = _readActiveCascadeId?.call()?.trim();
+    return (id != null && id.isNotEmpty) ? id : null;
+  }
+
+  String? get _activeCloudConversationId => activeCloudConversationId;
+
+  String? get activeCloudWorkspaceUri {
+    if (activeCloudConversationId == null) return null;
+    final summaryUris = _readActiveConversationSummary?.call()?.workspaceUris;
+    if (summaryUris != null) {
+      for (final uri in summaryUris) {
+        final trimmed = uri.trim();
+        if (trimmed.isNotEmpty) {
+          return trimmed.startsWith('file://')
+              ? trimmed
+              : pathToFileUri(trimmed);
+        }
+      }
+    }
+    return 'file:///home/antigravity';
+  }
+
+  String? get activeVcsWorkspaceUri =>
+      activeCloudConversationId != null
+          ? activeCloudWorkspaceUri
+          : _session.settings.activeWorkspaceUri;
+
   List<String> trackedWorkspaces = const [];
   String? currentDirUri;
   List<WorkspaceEntry> _dirEntries = const [];
@@ -119,11 +330,18 @@ class WorkspaceController {
   final _sweptReviewRoots = <String>{};
   String? _vcsStreamId;
   String? _vcsWorkspaceUri;
+  String? _vcsConversationId;
+  int _vcsWatchSeq = 0;
   String? openedFileUri;
   String openedFileContent = '';
   List<int>? openedFileBase;
   String? openedFileTarget;
   bool openedFileRemote = false;
+  bool openedFileFromCloud = false;
+  int? openedFileServerContext;
+  String? openedFileCloudId;
+  String? openedFileRemoteId;
+  String? openedFileSourceScope;
   bool openedFileReadOnlyEncoding = false;
 
   final fileEdits =
@@ -144,6 +362,7 @@ class WorkspaceController {
 
   static const maxTextPreviewBytes = 2 * 1024 * 1024;
   static const maxImagePreviewBytes = 16 * 1024 * 1024;
+  static const maxRemoteDownloadBytes = 200 * 1024 * 1024;
   final savingFiles = <String>{};
   final savingTargets = <String>{};
   final activeWorkingTreeOps = <int, ({String workspaceKey, String? repoKey})>{};
@@ -237,22 +456,73 @@ class WorkspaceController {
 
   VcsState _vcsState = const VcsState();
 
-  List<WorkspaceEntry> get dirEntries => _dirEntries;
-  bool isFileDirty(String uri) => fileEdits.containsKey(fileKey(uri));
+  String _currentFileSourceScope({
+    String? cloudIdOverride,
+    String? remoteIdOverride,
+    bool useOverrides = false,
+  }) {
+    final profileId = _session.settings.activeAccountId;
+    final cloudId = useOverrides ? cloudIdOverride : _activeCloudConversationId;
+    if (cloudId != null && cloudId.isNotEmpty) {
+      return 'cloud:$profileId:$cloudId';
+    }
+    final remoteId = useOverrides ? remoteIdOverride : _session.activeRemoteId;
+    if (remoteId != null && remoteId.isNotEmpty) {
+      return 'remote:$profileId:$remoteId';
+    }
+    return 'local';
+  }
 
-  int? fileEditRevision(String uri) => fileEdits[fileKey(uri)]?.revision;
+  /// Returns an edit/conflict map key isolated by file source (local vs SSH
+  /// remote host vs Cloud conversation). Local files retain plain [fileKey]
+  /// for compatibility with git/review dirty checks.
+  String editKeyFor(String uri, {String? scope}) {
+    final resolvedScope = scope ?? _currentFileSourceScope();
+    final pathKey = fileKey(uri);
+    if (resolvedScope == 'local') return pathKey;
+    return '$resolvedScope::$pathKey';
+  }
+
+  String get _openedFileEditKey {
+    final uri = openedFileUri;
+    if (uri == null) return '';
+    return editKeyFor(uri, scope: openedFileSourceScope);
+  }
+
+  List<WorkspaceEntry> get dirEntries => _dirEntries;
+  bool isFileDirty(String uri) => fileEdits.containsKey(editKeyFor(uri));
+
+  int? fileEditRevision(String uri) => fileEdits[editKeyFor(uri)]?.revision;
 
   bool get openedFileDirty =>
-      openedFileUri != null && _callIsFileDirty(openedFileUri!);
+      openedFileUri != null &&
+      ((openedFileSourceScope == null ||
+              openedFileSourceScope == _currentFileSourceScope())
+          ? _callIsFileDirty(openedFileUri!)
+          : fileEdits.containsKey(_openedFileEditKey));
+
+  bool get isOpenedFileContextCurrent =>
+      openedFileUri != null &&
+      openedFileSourceScope != null &&
+      openedFileServerContext == _session.serverContext &&
+      openedFileSourceScope == _currentFileSourceScope();
+
+  bool get openedFileReadOnly =>
+      openedFileReadOnlyEncoding ||
+      openedFileFromCloud ||
+      activeCloudConversationId != null ||
+      (openedFileUri != null &&
+          openedFileSourceScope != null &&
+          !isOpenedFileContextCurrent);
 
   bool get savingOpenedFile =>
       openedFileUri != null &&
-      (savingFiles.contains(fileKey(openedFileUri!)) ||
+      (savingFiles.contains(_openedFileEditKey) ||
           savingTargets.contains(openedFileTarget));
 
   ({List<int>? disk, String target, bool remote})? get openedFileConflict {
     final uri = openedFileUri;
-    return uri == null ? null : fileConflicts[fileKey(uri)];
+    return uri == null ? null : fileConflicts[_openedFileEditKey];
   }
 
   static String fileKey(String uri) {
@@ -369,7 +639,7 @@ class WorkspaceController {
 
   bool get hasVcsWatch => _vcsStreamId != null;
 
-  void resetWorkspaceWatch() {
+  void resetWorkspaceWatch({bool closePreview = false}) {
     workspaceGeneration++;
     gitRoots.clear();
     resolvedWorkspaceKeys.clear();
@@ -377,13 +647,80 @@ class WorkspaceController {
     final stream = _vcsStreamId;
     _vcsStreamId = null;
     _vcsWorkspaceUri = null;
+    _vcsConversationId = null;
     _vcsState = const VcsState();
+    _urlArtifactCache.clear();
+    if (closePreview) {
+      // Close active preview on host/profile switch while preserving scoped
+      // dirty drafts in fileEdits so no unsaved edits are lost or cross-written.
+      closeOpenedFile();
+    }
     if (stream != null) _stopWatch(stream);
     _releaseInactiveCaches();
   }
 
+  void _ensureVcsWatch({
+    required String? targetUri,
+    required String? cloudConversationId,
+    bool notifyOnReset = false,
+  }) {
+    if (_session.disposed || !_session.serverStatus.isRunning) return;
+    if (targetUri == null || targetUri.isEmpty) {
+      if (_vcsStreamId != null) {
+        final previous = _vcsStreamId!;
+        _vcsStreamId = null;
+        _vcsWorkspaceUri = null;
+        _vcsConversationId = null;
+        _vcsState = const VcsState();
+        _stopWatch(previous);
+        if (notifyOnReset) _notify({ChangeSlice.workspace});
+      }
+      return;
+    }
+    if (_vcsStreamId != null &&
+        _vcsWorkspaceUri == targetUri &&
+        _vcsConversationId == cloudConversationId) {
+      return;
+    }
+    final previous = _vcsStreamId;
+    final stream = cloudConversationId == null
+        ? 'vcs_state_$workspaceGeneration'
+        : 'vcs_state_${workspaceGeneration}_${++_vcsWatchSeq}';
+    _vcsStreamId = stream;
+    _vcsWorkspaceUri = targetUri;
+    _vcsConversationId = cloudConversationId;
+    _vcsState = const VcsState();
+    if (previous != null) _stopWatch(previous);
+    _watch(stream, kLanguageServerService, 'WatchVersionControlState', {
+      'workspaceUri': targetUri,
+      'conversationId': ?cloudConversationId,
+    });
+    if (notifyOnReset) _notify({ChangeSlice.workspace});
+  }
+
+  void syncVcsWatchForConversation() {
+    if (_session.disposed || !_session.serverStatus.isRunning) return;
+    final cloudId = activeCloudConversationId;
+    final targetUri = cloudId != null
+        ? activeCloudWorkspaceUri
+        : (_session.settings.activeWorkspaceUri ?? currentDirUri);
+    _ensureVcsWatch(
+      targetUri: targetUri,
+      cloudConversationId: cloudId,
+      notifyOnReset: true,
+    );
+  }
+
   void restoreWatch() {
     if (_session.disposed || !_session.serverStatus.isRunning) return;
+    final cloudId = activeCloudConversationId;
+    if (cloudId != null) {
+      _ensureVcsWatch(
+        targetUri: activeCloudWorkspaceUri,
+        cloudConversationId: cloudId,
+      );
+      return;
+    }
     final targetUri = currentDirUri;
     if (targetUri == null || targetUri.isEmpty) return;
     final context = _session.serverContext;
@@ -400,16 +737,7 @@ class WorkspaceController {
         return <String, dynamic>{};
       }),
     );
-    if (_vcsStreamId == null || _vcsWorkspaceUri != targetUri) {
-      final previous = _vcsStreamId;
-      final stream = 'vcs_state_$generation';
-      _vcsStreamId = stream;
-      _vcsWorkspaceUri = targetUri;
-      if (previous != null) _stopWatch(previous);
-      _watch(stream, kLanguageServerService, 'WatchVersionControlState', {
-        'workspaceUri': targetUri,
-      });
-    }
+    _ensureVcsWatch(targetUri: targetUri, cloudConversationId: null);
   }
 
   Future<void> openWorkspace(String fsPathOrUri) async {
@@ -519,13 +847,8 @@ class WorkspaceController {
           !_session.serverStatus.isRunning) {
         return;
       }
-      if (_vcsStreamId == null || _vcsWorkspaceUri != targetUri) {
-        final stream = 'vcs_state_$generation';
-        _vcsStreamId = stream;
-        _vcsWorkspaceUri = targetUri;
-        _watch(stream, kLanguageServerService, 'WatchVersionControlState', {
-          'workspaceUri': targetUri,
-        });
+      if (activeCloudConversationId == null) {
+        _ensureVcsWatch(targetUri: targetUri, cloudConversationId: null);
       }
     }
     _notify({ChangeSlice.workspace});
@@ -545,9 +868,11 @@ class WorkspaceController {
         request == _directoryRequest &&
         generation == workspaceGeneration;
     try {
+      final cloudId = _activeCloudConversationId;
       final resp = await _rpc('ReadDir', {
         'uri': dirUri,
         'userInitiated': true,
+        'conversationId': ?cloudId,
       });
       if (!isCurrent()) return;
       final entries =
@@ -563,7 +888,14 @@ class WorkspaceController {
       _notify({ChangeSlice.workspace});
     } catch (e) {
       if (!isCurrent()) return;
-      _session.lastError = e.toString();
+      final cloudId = _activeCloudConversationId;
+      if (cloudId != null && _isVmNotRunningError(e)) {
+        unawaited(_warmUpCloudEnvironment?.call(cloudId, force: true));
+        _session.lastError =
+            'Cloud environment is starting up. Please try again in a moment.';
+      } else {
+        _session.lastError = e.toString();
+      }
       _notify({});
     }
   }
@@ -615,6 +947,11 @@ class WorkspaceController {
     openedFileBase = null;
     openedFileTarget = null;
     openedFileRemote = false;
+    openedFileFromCloud = false;
+    openedFileServerContext = null;
+    openedFileCloudId = null;
+    openedFileRemoteId = null;
+    openedFileSourceScope = null;
     openedFileReadOnlyEncoding = false;
     _notify({ChangeSlice.workspace});
   }
@@ -646,7 +983,14 @@ class WorkspaceController {
       }
       _fileNavIndex = _fileNavHistory.length - 1;
     }
-    final key = fileKey(normalizedUri);
+    final openCloudId = _activeCloudConversationId;
+    final openRemoteId = _session.activeRemoteId;
+    final openScope = _currentFileSourceScope(
+      cloudIdOverride: openCloudId,
+      remoteIdOverride: openRemoteId,
+      useOverrides: true,
+    );
+    final key = editKeyFor(normalizedUri, scope: openScope);
     lastOpenKey = key;
     var kind = classifyFilePreviewKind(fsPath);
     final serverContext = _session.serverContext;
@@ -654,17 +998,22 @@ class WorkspaceController {
     bool isCurrent() =>
         !_session.disposed &&
         request == openRequest &&
-        (!usedServer || serverContext == _session.serverContext) &&
+        serverContext == _session.serverContext &&
+        openScope == _currentFileSourceScope() &&
         (discardRevision == null ||
             (generation == workspaceGeneration &&
-                serverContext == _session.serverContext &&
                 fileEdits[key]?.revision == discardRevision &&
                 !savingOpenedFile));
     try {
+      final cloudId = openCloudId;
+      final preferServer =
+          cloudId != null || (openRemoteId != null && openRemoteId.isNotEmpty);
       final localFile = File(fsPath);
-      final target = await fileTargetKey(fsPath);
-      final stat = await localFile.stat();
-      if (stat.type == FileSystemEntityType.notFound) {
+      final target = preferServer
+          ? editKeyFor(fsPath, scope: openScope)
+          : await fileTargetKey(fsPath);
+      final stat = preferServer ? null : await localFile.stat();
+      if (stat != null && stat.type == FileSystemEntityType.notFound) {
         try {
           await localFile.resolveSymbolicLinks();
         } on FileSystemException catch (e) {
@@ -673,7 +1022,8 @@ class WorkspaceController {
           if (!isMissing) rethrow;
         }
       }
-      final sizeBytes = stat.type == FileSystemEntityType.file
+      final sizeBytes =
+          stat != null && stat.type == FileSystemEntityType.file
           ? stat.size
           : null;
       final tooLarge =
@@ -687,12 +1037,24 @@ class WorkspaceController {
 
       List<int>? disk;
       List<int>? base;
-      if (kind != FilePreviewKind.image && kind != FilePreviewKind.binary) {
-        disk = await readWorkingFile(localFile);
+      if (kind == FilePreviewKind.image) {
+        if ((preferServer ||
+                (stat != null && stat.type == FileSystemEntityType.notFound)) &&
+            _session.serverStatus.isRunning) {
+          usedServer = true;
+          base = await _readServerFile(
+            normalizedUri,
+            maxBytes: maxImagePreviewBytes,
+          );
+        }
+      } else if (kind != FilePreviewKind.binary) {
+        disk = preferServer ? null : await readWorkingFile(localFile);
         base = disk;
         if (disk == null &&
-            stat.type == FileSystemEntityType.notFound &&
-            (!fileEdits.containsKey(key) ||
+            (preferServer ||
+                (stat != null && stat.type == FileSystemEntityType.notFound)) &&
+            (preferServer ||
+                !fileEdits.containsKey(key) ||
                 (discardRevision != null && fileEdits[key]?.remote == true)) &&
             _session.serverStatus.isRunning) {
           usedServer = true;
@@ -705,8 +1067,9 @@ class WorkspaceController {
           base = null;
         }
       }
-      final diskTarget = await fileTargetKey(fsPath);
-      final localAppeared = usedServer && await localFile.exists();
+      final diskTarget = preferServer ? target : await fileTargetKey(fsPath);
+      final localAppeared =
+          !preferServer && usedServer && await localFile.exists();
       if (!isCurrent()) return false;
       if (workingTreeRevision != currentWorkingTreeRevision || localAppeared) {
         return await _openFile(
@@ -729,14 +1092,29 @@ class WorkspaceController {
       openedFileUri = normalizedUri;
       openedFileContent = latestEdit?.text ?? decoded.text;
       openedFileReadOnlyEncoding = decoded.readOnlyEncoding;
+      openedFileFromCloud = cloudId != null;
+      openedFileServerContext = serverContext;
+      openedFileCloudId = cloudId;
+      openedFileRemoteId = openRemoteId;
+      openedFileSourceScope = openScope;
       openedFileBase = effectiveBase;
       openedFileTarget = latestEdit == null ? target : latestEdit.target;
       openedFileRemote = latestEdit?.remote ?? remote;
       if (latestEdit != null) {
         final editKind = classifyFilePreviewKind(fsPath);
         if (!tooLarge || editKind != FilePreviewKind.image) kind = editKind;
-        // A server-only file is checked with ReadFile before the next write.
-        if (!latestEdit.remote || stat.type != FileSystemEntityType.notFound) {
+        if (preferServer && latestEdit.remote) {
+          // Verify reopened SSH/remote dirty draft against fresh server bytes
+          // so switching hosts A -> B -> A restores the draft AND surfaces any
+          // server-side change as a conflict.
+          if (diskTarget == latestEdit.target &&
+              listEquals(base, latestEdit.base)) {
+            fileConflicts.remove(key);
+          } else {
+            fileConflicts[key] = (disk: base, target: diskTarget, remote: true);
+          }
+        } else if (!latestEdit.remote ||
+            (stat != null && stat.type != FileSystemEntityType.notFound)) {
           if (!tooLarge &&
               !latestEdit.remote &&
               diskTarget == latestEdit.target &&
@@ -762,7 +1140,7 @@ class WorkspaceController {
     } catch (e) {
       if (isCurrent()) {
         final opened = openedFileUri;
-        lastOpenKey = opened == null ? null : fileKey(opened);
+        lastOpenKey = opened == null ? null : _openedFileEditKey;
         _session.lastError = e.toString();
         _notify({});
       }
@@ -773,14 +1151,14 @@ class WorkspaceController {
   void updateOpenedFileContent(String next) {
     final uri = openedFileUri;
     if (uri == null ||
-        openedFileReadOnlyEncoding ||
+        openedFileReadOnly ||
         openedFileKind == FilePreviewKind.binary ||
         openedFileKind == FilePreviewKind.image ||
         next == openedFileContent) {
       return;
     }
     openedFileContent = next;
-    final key = fileKey(uri);
+    final key = _openedFileEditKey;
     final base = openedFileBase;
     final prependBom = fileEdits[key]?.prependBom ?? _hasUtf8Bom(base);
     // Keep an edit made during WriteFile until the actual new base is known.
@@ -808,11 +1186,11 @@ class WorkspaceController {
   Future<bool> discardOpenedFileEdits() async {
     final uri = openedFileUri;
     if (uri == null) return false;
-    return discardFileEdits(uri);
+    return discardFileEdits(uri, scope: openedFileSourceScope);
   }
 
-  Future<bool> discardFileEdits(String uri) async {
-    final key = fileKey(uri);
+  Future<bool> discardFileEdits(String uri, {String? scope}) async {
+    final key = editKeyFor(uri, scope: scope);
     final edit = fileEdits[key];
     if (_session.disposed ||
         edit == null ||
@@ -820,7 +1198,7 @@ class WorkspaceController {
         savingTargets.contains(edit.target)) {
       return false;
     }
-    if (openedFileUri case final opened? when fileKey(opened) == key) {
+    if (openedFileUri case final opened? when _openedFileEditKey == key) {
       if (lastOpenKey != key) return false;
       return _openFile(
         opened,
@@ -838,13 +1216,28 @@ class WorkspaceController {
   Future<void> saveOpenedFile() async {
     final uri = openedFileUri;
     if (uri == null || !_session.serverStatus.isRunning) return;
+    if (openedFileFromCloud || activeCloudConversationId != null) {
+      _session.lastError =
+          'Editing files is not supported in Cloud conversations.';
+      _notify({});
+      return;
+    }
+    final capturedScope = openedFileSourceScope ?? _currentFileSourceScope();
+    if ((openedFileServerContext != null &&
+            openedFileServerContext != _session.serverContext) ||
+        capturedScope != _currentFileSourceScope()) {
+      _session.lastError =
+          'Cannot save file because the active host or conversation context changed.';
+      _notify({});
+      return;
+    }
     if (gitWorkingTreeBusy) {
       _session.lastError =
           'Git operation in progress, try again when it finishes.';
       _notify({});
       return;
     }
-    final key = fileKey(uri);
+    final key = _openedFileEditKey;
     final edit = fileEdits[key];
     final writeTarget = edit?.target;
     if (edit == null ||
@@ -858,39 +1251,77 @@ class WorkspaceController {
     }
     savingTargets.add(writeTarget);
     final serverContext = _session.serverContext;
+    final capturedRemoteId = openedFileRemoteId;
+    final isRemoteHost =
+        (capturedRemoteId != null && capturedRemoteId.isNotEmpty) ||
+        capturedScope.startsWith('remote:');
     _notify({ChangeSlice.workspace});
     try {
       final path = fileUriToPath(uri);
-      final file = File(path);
-      var target = await fileTargetKey(path);
-      var disk = await readWorkingFile(file);
-      var remote = false;
-      if (edit.remote && disk == null) {
-        final serverBytes = await _readServerFile(uri);
-        if (_session.disposed || serverContext != _session.serverContext) {
+      String target;
+      List<int>? disk;
+      bool remote;
+      if (isRemoteHost) {
+        // SSH remote files are scoped strictly to the remote backend and must
+        // never stat/read local filesystem paths that happen to share the path.
+        target = editKeyFor(path, scope: capturedScope);
+        disk = await _readServerFile(
+          uri,
+          remoteIdOverride: capturedRemoteId,
+          useOverrides: true,
+        );
+        if (_session.disposed ||
+            serverContext != _session.serverContext ||
+            capturedScope != _currentFileSourceScope()) {
           return;
         }
+        remote = true;
+        if (!edit.remote || target != edit.target || !listEquals(disk, edit.base)) {
+          fileConflicts[key] = (disk: disk, target: target, remote: true);
+          _session.lastError =
+              'File changed on disk. Compare with your edits before saving.';
+          return;
+        }
+      } else {
+        final file = File(path);
         target = await fileTargetKey(path);
         disk = await readWorkingFile(file);
-        remote = disk == null;
-        disk ??= serverBytes;
-      }
-      final currentTarget = await fileTargetKey(path);
-      if (_session.disposed || serverContext != _session.serverContext) {
-        return;
-      }
-      if (currentTarget != target ||
-          remote != edit.remote ||
-          target != edit.target ||
-          !listEquals(disk, edit.base)) {
-        fileConflicts[key] = (disk: disk, target: target, remote: remote);
-        _session.lastError =
-            'File changed on disk. Compare with your edits before saving.';
-        return;
+        remote = false;
+        if (edit.remote && disk == null) {
+          final serverBytes = await _readServerFile(uri);
+          if (_session.disposed ||
+              serverContext != _session.serverContext ||
+              capturedScope != _currentFileSourceScope()) {
+            return;
+          }
+          target = await fileTargetKey(path);
+          disk = await readWorkingFile(file);
+          remote = disk == null;
+          disk ??= serverBytes;
+        }
+        final currentTarget = await fileTargetKey(path);
+        if (_session.disposed ||
+            serverContext != _session.serverContext ||
+            capturedScope != _currentFileSourceScope()) {
+          return;
+        }
+        if (currentTarget != target ||
+            remote != edit.remote ||
+            target != edit.target ||
+            !listEquals(disk, edit.base)) {
+          fileConflicts[key] = (disk: disk, target: target, remote: remote);
+          _session.lastError =
+              'File changed on disk. Compare with your edits before saving.';
+          return;
+        }
       }
       final textForWrite = _textForWrite(edit.text, edit.prependBom);
       await _rpc('WriteFile', {'uri': uri, 'content': textForWrite});
-      if (_session.disposed || serverContext != _session.serverContext) return;
+      if (_session.disposed ||
+          serverContext != _session.serverContext ||
+          capturedScope != _currentFileSourceScope()) {
+        return;
+      }
       if (lastOpenKey == key) currentWorkingTreeRevision++;
       final base = utf8.encode(textForWrite);
       final latest = fileEdits[key] ?? edit;
@@ -905,7 +1336,7 @@ class WorkspaceController {
       final clean =
           latest.revision == edit.revision ||
           _matchesEditBase(text, base, prependBom);
-      if (openedFileUri != null && fileKey(openedFileUri!) == key) {
+      if (openedFileUri != null && _openedFileEditKey == key) {
         openedFileBase = base;
         openedFileTarget = target;
         openedFileRemote = remote;
@@ -936,7 +1367,7 @@ class WorkspaceController {
         if (latest != null &&
             _matchesEditBase(latest.text, latest.base, latest.prependBom)) {
           if (openedFileUri != null &&
-              fileKey(openedFileUri!) == key &&
+              _openedFileEditKey == key &&
               latest.prependBom != _hasUtf8Bom(latest.base)) {
             openedFileContent = decodeFileContent(latest.base).text;
           }
@@ -977,28 +1408,86 @@ class WorkspaceController {
     }
   }
 
-  Future<List<int>?> _readServerFile(String uri) async {
-    final response = await _rpc('ReadFile', {
-      'uri': uri,
-      'userInitiated': true,
-    });
-    final content = response['content']?.toString();
-    if (content == null) return null;
-    if (content.length > (maxTextPreviewBytes + 2) ~/ 3 * 4) {
-      throw const FormatException('File exceeds the preview byte limit');
+  Future<List<int>?> _readServerFile(
+    String uri, {
+    int maxBytes = maxTextPreviewBytes,
+    String? cloudIdOverride,
+    String? remoteIdOverride,
+    bool useOverrides = false,
+  }) async {
+    final serverContext = _session.serverContext;
+    final cloudId = useOverrides ? cloudIdOverride : _activeCloudConversationId;
+    final remoteId = useOverrides ? remoteIdOverride : _session.activeRemoteId;
+    final builder = BytesBuilder(copy: false);
+    var totalBytes = 0;
+    const maxChunks = 256;
+    for (var chunkIndex = 0; chunkIndex < maxChunks; chunkIndex++) {
+      final Map<String, dynamic> response;
+      try {
+        response = await _rpc('ReadFile', {
+          'uri': uri,
+          'userInitiated': true,
+          'conversationId': ?cloudId,
+          if (totalBytes > 0) 'offset': totalBytes,
+        });
+      } catch (e) {
+        if (cloudId != null && _isVmNotRunningError(e)) {
+          unawaited(_warmUpCloudEnvironment?.call(cloudId, force: true));
+          throw StateError(
+            'Cloud environment is starting up. Please try again in a moment.',
+          );
+        }
+        rethrow;
+      }
+      if (_session.disposed ||
+          serverContext != _session.serverContext ||
+          remoteId != _session.activeRemoteId ||
+          (!useOverrides && cloudId != _activeCloudConversationId)) {
+        throw StateError('File read cancelled because the active session changed.');
+      }
+      final content = response['content']?.toString();
+      if (content == null) {
+        if (chunkIndex == 0) return null;
+        throw StateError(
+          'Incomplete file read: server returned no continuation content after truncated chunk.',
+        );
+      }
+      final remaining = maxBytes - totalBytes;
+      if (content.length > (remaining + 2) ~/ 3 * 4) {
+        throw const FormatException('File exceeds the preview byte limit');
+      }
+      List<int> chunkBytes;
+      try {
+        chunkBytes = base64.decode(content);
+      } on FormatException {
+        final text = utf8.encode(content);
+        if (text.length <= remaining) {
+          chunkBytes = text;
+        } else {
+          throw const FormatException('File exceeds the preview byte limit');
+        }
+      }
+      if (totalBytes + chunkBytes.length > maxBytes) {
+        throw const FormatException('File exceeds the preview byte limit');
+      }
+      final truncated = response['truncated'] == true;
+      if (chunkIndex == 0 && !truncated) {
+        return chunkBytes;
+      }
+      if (chunkBytes.isEmpty && truncated) {
+        throw StateError(
+          'Incomplete file read: continuation chunk returned 0 bytes while truncated.',
+        );
+      }
+      if (chunkBytes.isNotEmpty) {
+        builder.add(chunkBytes);
+        totalBytes += chunkBytes.length;
+      }
+      if (!truncated) {
+        return builder.takeBytes();
+      }
     }
-    final List<int> bytes;
-    try {
-      bytes = base64.decode(content);
-    } on FormatException {
-      final text = utf8.encode(content);
-      if (text.length <= maxTextPreviewBytes) return text;
-      throw const FormatException('File exceeds the preview byte limit');
-    }
-    if (bytes.length > maxTextPreviewBytes) {
-      throw const FormatException('File exceeds the preview byte limit');
-    }
-    return bytes;
+    throw const FormatException('File exceeds the preview byte limit');
   }
 
   static Future<String> fileTargetKey(String path) async {
@@ -1021,7 +1510,7 @@ class WorkspaceController {
     ({List<int>? disk, String target, bool remote}) comparison,
   ) {
     if (openedFileUri != uri) return;
-    final key = fileKey(uri);
+    final key = _openedFileEditKey;
     final edit = fileEdits[key];
     final disk = comparison.disk;
     if (lastOpenKey != key ||
@@ -1059,7 +1548,8 @@ class WorkspaceController {
   /// Read-only workspace file search that does not mutate [searchResults] or
   /// notify [ChangeSlice.workspace].
   Future<List<String>> queryWorkspaceFiles(String query) async {
-    final ws = _session.settings.activeWorkspaceUri;
+    final ws = activeVcsWorkspaceUri;
+    final cloudId = activeCloudConversationId;
     final trimmedQuery = query.trim();
     if (ws == null ||
         trimmedQuery.isEmpty ||
@@ -1070,15 +1560,21 @@ class WorkspaceController {
       final resp = await _rpc('SearchFiles', {
         'workspaceUri': ws,
         'query': trimmedQuery,
+        'conversationId': ?cloudId,
       });
       final raw =
-          (resp['files'] ?? resp['uris'] ?? resp['results'])
+          (resp['results'] ?? resp['matches'] ?? resp['files'] ?? resp['uris'])
               as List<dynamic>? ??
           const [];
       return raw
           .map(
             (e) => e is Map
-                ? (e['uri'] ?? e['path'] ?? '').toString()
+                ? (e['absoluteUri'] ??
+                          e['uri'] ??
+                          e['path'] ??
+                          e['relativePath'] ??
+                          '')
+                      .toString()
                 : e.toString(),
           )
           .where((s) => s.isNotEmpty)
@@ -1092,7 +1588,8 @@ class WorkspaceController {
   Future<void> searchFilesInWorkspace(String query) async {
     final context = _session.serverContext;
     final requestId = ++_fileSearchRequestId;
-    final ws = _session.settings.activeWorkspaceUri;
+    final ws = activeVcsWorkspaceUri;
+    final cloudId = activeCloudConversationId;
     final trimmedQuery = query.trim();
     if (ws == null ||
         trimmedQuery.isEmpty ||
@@ -1105,7 +1602,8 @@ class WorkspaceController {
     if (_session.disposed ||
         context != _session.serverContext ||
         requestId != _fileSearchRequestId ||
-        ws != _session.settings.activeWorkspaceUri) {
+        ws != activeVcsWorkspaceUri ||
+        cloudId != activeCloudConversationId) {
       return;
     }
     _searchResults = results;
@@ -1131,6 +1629,7 @@ class WorkspaceController {
           a.repoPath == b.repoPath &&
           a.commitsAhead == b.commitsAhead &&
           a.commitsBehind == b.commitsBehind &&
+          a.environmentState == b.environmentState &&
           _vcsChangesEqual(a.stagedChanges, b.stagedChanges) &&
           _vcsChangesEqual(a.workingChanges, b.workingChanges));
 
@@ -1138,7 +1637,8 @@ class WorkspaceController {
       !_session.disposed &&
       _vcsStatesEqual(snapshot, _vcsState) &&
       _vcsWorkspaceUri != null &&
-      _vcsWorkspaceUri == _session.settings.activeWorkspaceUri;
+      _vcsWorkspaceUri == activeVcsWorkspaceUri &&
+      _vcsConversationId == activeCloudConversationId;
 
   void applyVcsEvent(
     String streamId,
@@ -1146,10 +1646,139 @@ class WorkspaceController {
     Set<ChangeSlice> slices,
   ) {
     if (streamId == _vcsStreamId &&
-        _vcsWorkspaceUri == _session.settings.activeWorkspaceUri) {
+        _vcsWorkspaceUri == activeVcsWorkspaceUri &&
+        _vcsConversationId == activeCloudConversationId) {
       _vcsState = VcsState.fromJson(payload);
       slices.add(ChangeSlice.workspace);
       return;
+    }
+  }
+
+  Future<List<LspLocation>> lspGetDefinition({
+    required String fileUri,
+    required int line,
+    required int column,
+  }) async {
+    if (!_session.serverStatus.isRunning || fileUri.trim().isEmpty) {
+      return const [];
+    }
+    try {
+      final resp = await _rpc('GetDefinition', {
+        'fileUri': fileUri.trim(),
+        'line': line < 0 ? 0 : line,
+        'column': column < 0 ? 0 : column,
+      });
+      final raw = resp['locations'] as List<dynamic>? ?? const [];
+      return List<LspLocation>.unmodifiable(
+        raw
+            .whereType<Map<String, dynamic>>()
+            .map(LspLocation.fromJson)
+            .where((l) => l.uri.isNotEmpty),
+      );
+    } catch (e) {
+      _reportCaught('LSP_GET_DEFINITION', e, null, 'DEBUG');
+      return const [];
+    }
+  }
+
+  Future<LspReferencesResult> lspGetReferences({
+    required String fileUri,
+    required int line,
+    required int column,
+    bool includeDeclaration = true,
+  }) async {
+    if (!_session.serverStatus.isRunning || fileUri.trim().isEmpty) {
+      return const LspReferencesResult();
+    }
+    try {
+      final resp = await _rpc('GetReferences', {
+        'fileUri': fileUri.trim(),
+        'line': line < 0 ? 0 : line,
+        'column': column < 0 ? 0 : column,
+        'includeDeclaration': includeDeclaration,
+      });
+      return LspReferencesResult.fromJson(resp);
+    } catch (e) {
+      _reportCaught('LSP_GET_REFERENCES', e, null, 'DEBUG');
+      return const LspReferencesResult();
+    }
+  }
+
+  Future<LspHoverResult?> lspGetHover({
+    required String fileUri,
+    required int line,
+    required int column,
+  }) async {
+    if (!_session.serverStatus.isRunning || fileUri.trim().isEmpty) {
+      return null;
+    }
+    try {
+      final resp = await _rpc('GetHover', {
+        'fileUri': fileUri.trim(),
+        'line': line < 0 ? 0 : line,
+        'column': column < 0 ? 0 : column,
+      });
+      final hover = LspHoverResult.fromJson(resp);
+      return hover.isEmpty ? null : hover;
+    } catch (e) {
+      _reportCaught('LSP_GET_HOVER', e, null, 'DEBUG');
+      return null;
+    }
+  }
+
+  final Map<String, WorkspaceTrustStatus> _workspaceTrustByScopedPath = {};
+
+  String _trustScopePrefix({int? context, String? remoteId}) =>
+      '${context ?? _session.serverContext}|${remoteId ?? _session.activeRemoteId ?? 'local'}|';
+
+  WorkspaceTrustStatus? workspaceTrustFor(String? pathOrUri) {
+    final trimmed = pathOrUri?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    final prefix = _trustScopePrefix();
+    return _workspaceTrustByScopedPath['$prefix${fileKey(trimmed)}'] ??
+        _workspaceTrustByScopedPath['$prefix${fileKey(fileUriToPath(trimmed))}'];
+  }
+
+  Future<WorkspaceTrustStatus?> setWorkspaceTrust({
+    required List<String> paths,
+    required bool trusted,
+    String? projectId,
+  }) async {
+    final cleaned = paths
+        .map((p) => p.trim())
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (cleaned.isEmpty || !_session.serverStatus.isRunning) return null;
+    final context = _session.serverContext;
+    final remoteId = _session.activeRemoteId;
+    try {
+      final resp = await _rpc('SetWorkspaceTrust', {
+        'paths': cleaned,
+        'trusted': trusted,
+        if (projectId != null && projectId.trim().isNotEmpty)
+          'projectId': projectId.trim(),
+      });
+      if (_session.disposed ||
+          context != _session.serverContext ||
+          remoteId != _session.activeRemoteId) {
+        return null;
+      }
+      final status = WorkspaceTrustStatus.fromJson(
+        resp,
+        fallbackTrusted: trusted,
+        fallbackPaths: cleaned,
+      );
+      final prefix = _trustScopePrefix(context: context, remoteId: remoteId);
+      for (final p in cleaned) {
+        _workspaceTrustByScopedPath['$prefix${fileKey(p)}'] = status;
+        _workspaceTrustByScopedPath['$prefix${fileKey(fileUriToPath(p))}'] =
+            status;
+      }
+      _notify({ChangeSlice.workspace, ChangeSlice.settings});
+      return status;
+    } catch (e) {
+      _reportCaught('SET_WORKSPACE_TRUST', e);
+      return null;
     }
   }
 }

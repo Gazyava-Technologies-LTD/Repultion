@@ -461,3 +461,66 @@ class VoiceModeState {
     generation,
   );
 }
+
+class NarrationState {
+  const NarrationState({
+    this.active = false,
+    this.sessionId = '',
+    this.ready = false,
+    this.complete = false,
+    this.audioChunksReceived = 0,
+    this.lastAudioBase64 = '',
+  });
+
+  final bool active;
+  final String sessionId;
+  final bool ready;
+  final bool complete;
+  final int audioChunksReceived;
+  final String lastAudioBase64;
+
+  NarrationState copyWith({
+    bool? active,
+    String? sessionId,
+    bool? ready,
+    bool? complete,
+    int? audioChunksReceived,
+    String? lastAudioBase64,
+  }) => NarrationState(
+    active: active ?? this.active,
+    sessionId: sessionId ?? this.sessionId,
+    ready: ready ?? this.ready,
+    complete: complete ?? this.complete,
+    audioChunksReceived: audioChunksReceived ?? this.audioChunksReceived,
+    lastAudioBase64: lastAudioBase64 ?? this.lastAudioBase64,
+  );
+}
+
+class VoiceCallDebugSession {
+  const VoiceCallDebugSession({
+    required this.sessionId,
+    this.status = '',
+    this.startedAt = '',
+    this.endedAt = '',
+    this.summary = '',
+  });
+
+  final String sessionId;
+  final String status;
+  final String startedAt;
+  final String endedAt;
+  final String summary;
+
+  factory VoiceCallDebugSession.fromJson(Map<String, dynamic> json) =>
+      VoiceCallDebugSession(
+        sessionId: (json['sessionId'] ?? json['id'] ?? '').toString().trim(),
+        status: (json['status'] ?? json['state'] ?? '').toString().trim(),
+        startedAt: (json['startedAt'] ?? json['createdAt'] ?? '')
+            .toString()
+            .trim(),
+        endedAt: (json['endedAt'] ?? '').toString().trim(),
+        summary: (json['summary'] ?? json['error'] ?? json['details'] ?? '')
+            .toString()
+            .trim(),
+      );
+}

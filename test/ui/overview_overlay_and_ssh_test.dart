@@ -168,6 +168,13 @@ Host staging.internal
     );
     expect(
       session.resolveServiceForRpc(kLanguageServerService, 'GetUserStatus'),
+      'remote/rem%2F42/$kLanguageServerService',
+    );
+    expect(
+      session.resolveServiceForRpc(
+        kLanguageServerService,
+        'GetRemoteControlInfo',
+      ),
       kLanguageServerService,
     );
     expect(

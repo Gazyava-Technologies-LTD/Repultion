@@ -314,6 +314,7 @@ class AgyController extends ControllerNotifications
     _server.cancelFollowup();
     accountController.cancelModelsRetry();
     _trajectory.cancelCloudSync();
+    _cancelLocalFocusHeartbeat();
     conversationState.clearInteractions();
     quotaService.cancelQuotaRefreshTimer();
     quotaService.flushPersistedQuotasSync();
@@ -346,6 +347,7 @@ class AgyController extends ControllerNotifications
     );
     _events.cancelPoll();
     _tray.stopHeartbeat();
+    _cancelLocalFocusHeartbeat();
     _trajectory.cancelCloudSync();
     quotaService.cancelQuotaRefreshTimer();
     quotaService.flushPersistedQuotasSync();
@@ -367,6 +369,7 @@ class AgyController extends ControllerNotifications
   void setWindowFocused(bool focused) {
     if (_session.disposed) return;
     _tray.setWindowFocused(focused);
+    unawaited(syncLocalFocusHeartbeat());
   }
   Future<void> hideToTray() => _tray.hideToTray();
   Future<void> quitApp() => _tray.quitApp();
@@ -381,15 +384,18 @@ class AgyController extends ControllerNotifications
     logDiag('INFO', 'TRAY', 'inTray=$inTray');
     _tray.startHeartbeat();
     if (_tray.inTray) {
+      _cancelLocalFocusHeartbeat();
       _trajectory.cancelCloudSync();
       quotaService.cancelQuotaRefreshTimer();
     quotaService.flushPersistedQuotasSync();
       _appUpdater.pauseAutoChecks();
       releaseInactiveCaches(includeLiveImages: true);
+      unawaited(syncLocalFocusHeartbeat(force: true));
     } else {
       if (activeIsCloud && conversationState.activeCascadeId != null) {
         _trajectory.ensureCloudSyncTimer(conversationState.activeCascadeId!);
       }
+      unawaited(syncLocalFocusHeartbeat(force: true));
       quotaService.resumeAutoRefresh();
       if (_shouldRunAppAutoChecks) {
         _appUpdater.startAutoChecks();
@@ -414,6 +420,7 @@ class AgyController extends ControllerNotifications
   void releaseInactiveCaches({bool includeLiveImages = false}) {
     if (_session.disposed) return;
     if (includeLiveImages) {
+      AgyCoreFfi.disposeEventDecodeWorker();
       clearBase64DecodeCache();
       pluginController.marketplace.clearCache();
       conversationState.conversationCache.clear();
@@ -458,12 +465,31 @@ class AgyController extends ControllerNotifications
     for (final c in customModels) c.toModelOption(baseModels: models),
   ];
 
+  ConversationCapabilities get activeCapabilities => activeIsCloud
+      ? ConversationCapabilities.cloud
+      : ConversationCapabilities.local;
+
+  ConversationCapabilities get splitCapabilities {
+    final cid = splitCascadeId;
+    final isRemote = cid != null && cid.isNotEmpty
+        ? conversationState.isCloudConversation(cid)
+        : activeIsCloud;
+    return isRemote
+        ? ConversationCapabilities.cloud
+        : ConversationCapabilities.local;
+  }
+
   /// Models available for the active main composer (uses the account's
   /// `remoteCascadeModelConfigOverride` when in Cloud mode or a Cloud chat,
   /// otherwise server models plus user-defined custom models).
-  List<ModelOption> get activeModels => (activeIsCloud && remoteModels.isNotEmpty)
-      ? remoteModels
-      : [...models, ...customModelOptions];
+  List<ModelOption> get activeModels {
+    if (activeIsCloud) {
+      final source = remoteModels.isNotEmpty ? remoteModels : models;
+      final filtered = source.where((m) => !m.isOrchestrator).toList();
+      return filtered.isNotEmpty ? filtered : source;
+    }
+    return [...models, ...customModelOptions];
+  }
 
   /// Models available for the split / `/btw` composer.
   List<ModelOption> get splitModels {
@@ -471,9 +497,12 @@ class AgyController extends ControllerNotifications
     final isRemote = cid != null && cid.isNotEmpty
         ? conversationState.isCloudConversation(cid)
         : activeIsCloud;
-    return (isRemote && remoteModels.isNotEmpty)
-        ? remoteModels
-        : [...models, ...customModelOptions];
+    if (isRemote) {
+      final source = remoteModels.isNotEmpty ? remoteModels : models;
+      final filtered = source.where((m) => !m.isOrchestrator).toList();
+      return filtered.isNotEmpty ? filtered : source;
+    }
+    return [...models, ...customModelOptions];
   }
 
   bool get uiPreferencesReadFailed =>
@@ -677,7 +706,7 @@ class AgyController extends ControllerNotifications
     _server.cancelFollowup();
     accountController.cancelModelsRetry();
     _streams.stopProfileWatches();
-    workspaceController.resetWorkspaceWatch();
+    workspaceController.resetWorkspaceWatch(closePreview: true);
     memrova.invalidateScope();
 
     accountController.resetProfile();
@@ -717,6 +746,12 @@ class AgyController extends ControllerNotifications
     workspaceController.applyVcsEvent(streamId, payload, slices);
     pluginController.applyPluginEvent(streamId, payload, slices);
     terminalController.applyTerminalEvent(streamId, payload, slices);
+    serverPreferences.applyRemoteControlSessionsEvent(
+      streamId,
+      payload,
+      slices,
+    );
+    voiceController.applyNarrationEvent(streamId, payload, slices);
   }
 
   @override
@@ -945,7 +980,7 @@ class AgyController extends ControllerNotifications
     reportCaught: _reportCaught,
     setExecutionMode: setExecutionMode,
     callStartNewDraft: startNewDraft,
-    readPlannerMode: () => plannerMode,
+    readUseAiCredits: () => geminiUserSettings.useAiCredits,
     readEffectivePermissionPreset: () => effectivePermissionPreset,
     recordBreadcrumb: _tray.recordBreadcrumb,
     trajectory: _trajectory,
@@ -966,7 +1001,15 @@ class AgyController extends ControllerNotifications
     callForkConversation: forkConversation,
     callExportConversationMarkdown: exportConversationMarkdown,
     refreshSlashCommands: refreshSlashCommands,
-    onActiveConversationChanged: voiceController.handleActiveConversationChanged,
+    onActiveConversationChanged: (nextCascadeId) {
+      voiceController.handleActiveConversationChanged(nextCascadeId);
+      workspaceController.syncVcsWatchForConversation();
+      unawaited(syncLocalFocusHeartbeat());
+    },
+    readDraftLocalPermissionPreset: () =>
+        serverPreferences.draftLocalPermissionPreset,
+    promoteDraftPermissionPreset:
+        serverPreferences.promoteDraftPermissionPreset,
     interactionNow: _interactionNow,
     interactionAnswerTimeout: _interactionAnswerTimeout,
   );
@@ -1036,6 +1079,8 @@ class AgyController extends ControllerNotifications
     reportCaught: _reportCaught,
     ensureCloudSyncTimer: _ensureCloudSyncTimer,
     scheduleNextPoll: _scheduleNextPoll,
+    ensureConversationPermissionSynced: (cascadeId) =>
+        serverPreferences.ensureConversationPermissionSynced(cascadeId),
   );
 
   @override
@@ -1081,6 +1126,7 @@ class AgyController extends ControllerNotifications
     rpc: rpc,
     updateClientSettings: updateClientSettings,
     loadGeminiUserSettings: loadGeminiUserSettings,
+    readGeminiUserSettings: () => geminiUserSettings,
     refreshServerSettings: refreshServerSettings,
     refreshCloudEnvironments: refreshCloudEnvironments,
     refreshSlashCommands: refreshSlashCommands,
@@ -1088,6 +1134,7 @@ class AgyController extends ControllerNotifications
     hasRemoteModelOverride: () => accountController.remoteModels.isNotEmpty,
     selectRemoteDefaultModel: accountController.selectRemoteDefaultModel,
     clearDraftProject: () => setDraftProject(null),
+    onCloudModeSelected: () => unawaited(chatController.prepareSpareEnvironment()),
   );
 
   @override
@@ -1116,14 +1163,39 @@ class AgyController extends ControllerNotifications
     updateClientSettings: updateClientSettings,
     callFindPluginForMcpServer: findPluginForMcpServer,
     readSelectedModelOption: () => selectedModelOption,
-    buildSlashCommandCascadeConfig: (model) => Map<String, dynamic>.from(
-      _buildMessageRequest(
-            isCloud: activeIsCloud,
-            model: model,
-            cascadeId: activeCascadeId,
-          )['cascadeConfig']
-          as Map,
-    ),
+    buildSlashCommandRequest: (model) {
+      final isCloud = activeIsCloud;
+      final cascadeId = activeCascadeId?.trim() ?? '';
+      final summary = activeConversationSummary;
+      final draft = conversationState.draftProject;
+      final rawProjectId = (summary?.projectId ?? '').trim().isNotEmpty
+          ? summary!.projectId.trim()
+          : (draft != null && draft.isCloud == isCloud ? draft.id.trim() : '');
+      final projectId = rawProjectId == 'outside-of-project'
+          ? ''
+          : rawProjectId;
+      final workspaceUris = <String>[
+        if (summary != null)
+          for (final uri in summary.workspaceUris)
+            if (uri.trim().isNotEmpty) uri.trim(),
+      ];
+      final request = _buildMessageRequest(
+        isCloud: isCloud,
+        model: model,
+        cascadeId: cascadeId.isEmpty ? null : cascadeId,
+      );
+      return {
+        'cascadeConfig': Map<String, dynamic>.from(
+          request['cascadeConfig'] as Map,
+        ),
+        'customAgentSpec': Map<String, dynamic>.from(
+          request['customAgentSpec'] as Map,
+        ),
+        if (cascadeId.isNotEmpty) 'cascadeId': cascadeId,
+        if (projectId.isNotEmpty) 'projectId': projectId,
+        if (workspaceUris.isNotEmpty) 'workspaceUris': workspaceUris,
+      };
+    },
   );
 
   @override
@@ -1260,6 +1332,8 @@ class AgyController extends ControllerNotifications
     readActiveAccount: () => activeAccount,
     quota: quotaService,
     refreshSlashCommands: refreshSlashCommands,
+    onGeminiUserSettingsAdopted: (settings) =>
+        serverPreferences.adoptLocalPermissionPresetFromConfig(settings),
   );
 
   @override
@@ -1310,17 +1384,18 @@ class AgyController extends ControllerNotifications
     _rpc.clearPendingRpcs('Remote host changed');
     _clearTransientRunState();
     _streams.stopProfileWatches();
-    workspaceController.resetWorkspaceWatch();
+    accountController.resetForRemoteSwitch();
+    workspaceController.resetWorkspaceWatch(closePreview: true);
     chatController.resetConversationState();
     terminalController.resetTerminals();
     _streams.restoreSubscriptions(
       activeIsCloud: () => activeIsCloud,
       watchPlugins: pluginController.watchPlugins,
     );
-    if (!accountController.authChecked) unawaited(refreshAuthAndProfile());
-    if (accountController.models.isEmpty) unawaited(refreshModels());
     unawaited(refreshQuota(forceRefresh: false));
     await Future.wait([
+      refreshAuthAndProfile(),
+      refreshModels(),
       serverPreferences.syncPermissionsForRemoteHost(),
       refreshConversations(),
       refreshWorkspaces(),
@@ -1342,6 +1417,7 @@ class AgyController extends ControllerNotifications
     isFileDirty: isFileDirty,
     notify: _notify,
     refreshActiveDiffs: refreshActiveDiffs,
+    rpc: rpc,
   );
 
   @protected
@@ -1385,6 +1461,14 @@ class AgyController extends ControllerNotifications
     callLoadDirectory: loadDirectory,
     watch: _streams.watch,
     recordBreadcrumb: _tray.recordBreadcrumb,
+    readActiveCascadeId: () => activeCascadeId,
+    readActiveIsCloud: () => activeIsCloud,
+    readActiveConversationSummary: () => activeConversationSummary,
+    warmUpCloudEnvironment: (cascadeId, {force = false}) =>
+        chatController.warmUpCloudEnvironment(cascadeId, force: force),
+    readArtifactSnapshotUrl: (uri) =>
+        conversationState.artifactSnapshotUrlFor(activeCascadeId, uri) ??
+        conversationState.artifactSnapshotUrlFor(splitCascadeId, uri),
   );
 
   @override
@@ -1415,6 +1499,9 @@ class AgyController extends ControllerNotifications
     createNewConversation: createNewConversation,
     readSettings: () => settings,
     updateClientSettings: updateClientSettings,
+    rpc: rpc,
+    startStream: _streams.watch,
+    stopStream: _streams.stopWatch,
   );
 
   // These callbacks defer access to features that depend on each other.
@@ -1447,6 +1534,14 @@ class AgyController extends ControllerNotifications
   Future<void> _launchExternalUrl(String rawUrl) =>
       desktopService.launchExternalUrl(rawUrl);
 
+  @override
+  Future<bool> openUrlArtifact(String fileUri, {String? knownUrl}) async {
+    final url = await resolveUrlArtifact(fileUri, knownUrl: knownUrl);
+    if (url == null) return false;
+    await _launchExternalUrl(url);
+    return true;
+  }
+
   void _cancelQuotaRefreshTimer() => quotaService.cancelQuotaRefreshTimer();
 
   void _scheduleQuotaRefreshTimer({bool reset = false}) =>
@@ -1457,8 +1552,118 @@ class AgyController extends ControllerNotifications
   void _markAccountQuotaDirtyById(String id) =>
       quotaService.markAccountQuotaDirtyById(id);
 
+  late final String _heartbeatClientId =
+      'repultion-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-${identityHashCode(this).toRadixString(36)}';
+  Timer? _localFocusHeartbeatTimer;
+  String? _lastLocalFocusKey;
+  bool _localFocusInFlight = false;
+  bool _localFocusPendingResend = false;
+
+  void _cancelLocalFocusHeartbeat() {
+    _localFocusHeartbeatTimer?.cancel();
+    _localFocusHeartbeatTimer = null;
+  }
+
+  /// Sends `Heartbeat` with `localFocus` (`clientId`, `cascadeIds`,
+  /// `windowFocused`) matching `xQb` in `ref_ui/main.js`, keeping the 30s
+  /// keepalive active while a conversation is open in a focused window.
+  Future<void> syncLocalFocusHeartbeat({bool force = false}) async {
+    if (_session.disposed || !_session.serverStatus.isRunning) {
+      _cancelLocalFocusHeartbeat();
+      return;
+    }
+    final ids = <String>{
+      if (activeCascadeId != null && activeCascadeId!.trim().isNotEmpty)
+        activeCascadeId!.trim(),
+      if (splitCascadeId != null && splitCascadeId!.trim().isNotEmpty)
+        splitCascadeId!.trim(),
+    }.toList()..sort();
+    final focused = ids.isNotEmpty && isWindowFocused && !isInTray;
+    if (focused) {
+      _localFocusHeartbeatTimer ??= Timer.periodic(
+        const Duration(seconds: 30),
+        (_) {
+          if (_session.disposed || !_session.serverStatus.isRunning) {
+            _cancelLocalFocusHeartbeat();
+            return;
+          }
+          unawaited(syncLocalFocusHeartbeat(force: true));
+        },
+      );
+    } else {
+      _cancelLocalFocusHeartbeat();
+    }
+    if (ids.isEmpty && _lastLocalFocusKey == null) return;
+    final key = '${ids.join('\x00')}|$focused';
+    if (!force && key == _lastLocalFocusKey) return;
+    if (_localFocusInFlight) {
+      _localFocusPendingResend = true;
+      return;
+    }
+    _localFocusInFlight = true;
+    final context = _session.serverContext;
+    try {
+      await rpc(
+        'Heartbeat',
+        {
+          'localFocus': {
+            'clientId': _heartbeatClientId,
+            'cascadeIds': ids,
+            'windowFocused': focused,
+          },
+        },
+        kLanguageServerService,
+        const Duration(seconds: 5),
+      );
+      if (!_session.disposed && context == _session.serverContext) {
+        _lastLocalFocusKey = ids.isEmpty ? null : key;
+      }
+    } catch (e) {
+      _lastLocalFocusKey = null;
+      _reportCaught('HEARTBEAT', e, null, 'DEBUG');
+    } finally {
+      _localFocusInFlight = false;
+      if (_localFocusPendingResend && !_session.disposed) {
+        _localFocusPendingResend = false;
+        unawaited(syncLocalFocusHeartbeat());
+      }
+    }
+  }
+
   void _ensureCloudSyncTimer(String cascadeId) =>
       _trajectory.ensureCloudSyncTimer(cascadeId);
+
+  /// Creates a diagnostic archive on the language server via
+  /// `CreateDebugBundle` and returns its `bundleUri`.
+  Future<String?> createDebugBundle({
+    List<String> extraFiles = const [],
+    bool includeVoice = false,
+    bool includeVoiceAudio = false,
+  }) async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return null;
+    try {
+      final resp = await rpc(
+        'CreateDebugBundle',
+        {
+          if (extraFiles.isNotEmpty) 'extraFiles': extraFiles,
+          'includeVoice': includeVoice,
+          'includeVoiceAudio': includeVoiceAudio,
+        },
+        kLanguageServerService,
+        const Duration(seconds: 30),
+      );
+      final uri = (resp['bundleUri'] ?? resp['bundle_uri'] ?? '')
+          .toString()
+          .trim();
+      return uri.isEmpty ? null : uri;
+    } catch (e) {
+      if (!_session.disposed) {
+        _session.lastError = 'CreateDebugBundle failed: $e';
+        _notify({});
+      }
+      return null;
+    }
+  }
 
   Map<String, dynamic> _buildMessageRequest({
     required bool isCloud,

@@ -904,7 +904,11 @@ void main() {
         await open(tester, controller, 'a');
         await openSplit(tester, controller, 'a');
         controller.setPlannerMode('fast');
-        await controller.setPermissionPreset('AGENT_PERMISSION_PRESET_REVIEW');
+        final settingPreset = controller.setPermissionPreset(
+          'AGENT_PERMISSION_PRESET_REVIEW',
+        );
+        await pump(tester);
+        await settingPreset;
         backend.runUpdate('a', {'status': 'CASCADE_RUN_STATUS_RUNNING'});
         await pump(tester);
 
@@ -959,14 +963,21 @@ void main() {
         expect(controller.queuedMessages, isEmpty);
         expect(controller.splitQueuedMessages, isEmpty);
 
+        final m3Cascade =
+            backend.sent.last['cascadeConfig'] as Map<String, dynamic>;
         final m3Planner =
-            (backend.sent.last['cascadeConfig']
-                    as Map<String, dynamic>)['plannerConfig']
-                as Map<String, dynamic>;
-        expect(
-          (m3Planner['conversational'] as Map<String, dynamic>)['agenticMode'],
-          isFalse,
-        );
+            m3Cascade['plannerConfig'] as Map<String, dynamic>;
+        expect(m3Planner.containsKey('conversational'), isFalse);
+        expect(m3Cascade['conversationHistoryConfig'], isEmpty);
+        expect(backend.sent.last['customAgentSpec'], {
+          'builtinAgent': {
+            'defaultAgent': {
+              'isGoogle': false,
+              'isInteractive': true,
+              'surface': 'AGENT_SURFACE_HUB',
+            },
+          },
+        });
         expect(
           ((m3Planner['toolConfig'] as Map<String, dynamic>)['permissionConfig']
               as Map<String, dynamic>)['effectivePermissionPreset'],

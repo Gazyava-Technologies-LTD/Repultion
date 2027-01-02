@@ -24,6 +24,9 @@ class VoiceController {
     this._createNewConversation,
     this._readSettings,
     this._updateClientSettings,
+    this._rpc,
+    this._startStream,
+    this._stopStream,
   });
 
   final AgyCoreBackend _backend;
@@ -39,12 +42,19 @@ class VoiceController {
   final Future<String?> Function()? _createNewConversation;
   final ClientSettings Function()? _readSettings;
   final void Function(ClientSettings)? _updateClientSettings;
+  final RpcCall? _rpc;
+  final void Function(String, String, String, Map<String, dynamic>)?
+  _startStream;
+  final void Function(String)? _stopStream;
+
+  static const String narrationStreamId = 'narration';
 
   final Map<String, VoiceTranscriptHandler> _transcriptHandlers = {};
 
   VoiceStatus status = const VoiceStatus();
   VoiceState state = const VoiceState();
   VoiceModeState voiceModeState = const VoiceModeState();
+  NarrationState narrationState = const NarrationState();
   bool statusLoaded = false;
   bool loadingStatus = false;
   bool needsLocalSetupPrompt = false;
@@ -885,7 +895,136 @@ class VoiceController {
   }
 
   void dispose() {
+    _stopStream?.call(narrationStreamId);
     _transcriptHandlers.clear();
     _clearCapturedTarget();
+  }
+
+  /// Starts a streaming narration session via `StartNarration`.
+  bool startNarration({required String userText}) {
+    final text = userText.trim();
+    final start = _startStream;
+    if (text.isEmpty ||
+        start == null ||
+        (_readServerRunning?.call() ?? _session.serverStatus.isRunning) !=
+            true) {
+      return false;
+    }
+    _stopStream?.call(narrationStreamId);
+    narrationState = const NarrationState(active: true);
+    start(narrationStreamId, kLanguageServerService, 'StartNarration', {
+      'userText': text,
+    });
+    _notify({ChangeSlice.voice});
+    return true;
+  }
+
+  void applyNarrationEvent(
+    String streamId,
+    Map<String, dynamic> payload,
+    Set<ChangeSlice> slices,
+  ) {
+    if (streamId != narrationStreamId) return;
+    final readyRaw = payload['ready'];
+    if (readyRaw is Map) {
+      final sid = (readyRaw['sessionId'] ?? readyRaw['session_id'] ?? '')
+          .toString()
+          .trim();
+      narrationState = narrationState.copyWith(
+        active: true,
+        ready: true,
+        sessionId: sid.isNotEmpty ? sid : narrationState.sessionId,
+      );
+      slices.add(ChangeSlice.voice);
+    }
+    final audioRaw = payload['audio'];
+    if (audioRaw is Map) {
+      final data =
+          (audioRaw['data'] ?? audioRaw['audioData'] ?? audioRaw['pcm'] ?? '')
+              .toString();
+      narrationState = narrationState.copyWith(
+        active: true,
+        audioChunksReceived: narrationState.audioChunksReceived + 1,
+        lastAudioBase64: data.isNotEmpty ? data : narrationState.lastAudioBase64,
+      );
+      slices.add(ChangeSlice.voice);
+    }
+    if (payload['complete'] != null) {
+      narrationState = narrationState.copyWith(active: false, complete: true);
+      _stopStream?.call(narrationStreamId);
+      slices.add(ChangeSlice.voice);
+    }
+  }
+
+  /// Sends an additional turn to an active narration session via `SendNarrationTurn`.
+  Future<bool> sendNarrationTurn({
+    String? sessionId,
+    required String text,
+    String role = 'user',
+    bool turnComplete = true,
+  }) async {
+    final rpc = _rpc;
+    final sid = (sessionId ?? narrationState.sessionId).trim();
+    final body = text.trim();
+    if (rpc == null ||
+        sid.isEmpty ||
+        body.isEmpty ||
+        !_session.serverStatus.isRunning) {
+      return false;
+    }
+    try {
+      await rpc('SendNarrationTurn', {
+        'sessionId': sid,
+        'text': body,
+        'role': role.trim().isNotEmpty ? role.trim() : 'user',
+        'turnComplete': turnComplete,
+      });
+      return true;
+    } catch (e) {
+      _reportCaught('SEND_NARRATION_TURN', e);
+      return false;
+    }
+  }
+
+  /// Ends an active narration session via `EndNarration`.
+  Future<bool> endNarration({String? sessionId}) async {
+    final rpc = _rpc;
+    final sid = (sessionId ?? narrationState.sessionId).trim();
+    _stopStream?.call(narrationStreamId);
+    narrationState = narrationState.copyWith(active: false, complete: true);
+    _notify({ChangeSlice.voice});
+    if (rpc == null || sid.isEmpty || !_session.serverStatus.isRunning) {
+      return false;
+    }
+    try {
+      await rpc('EndNarration', {'sessionId': sid});
+      return true;
+    } catch (e) {
+      _reportCaught('END_NARRATION', e, null, 'DEBUG');
+      return false;
+    }
+  }
+
+  /// Fetches voice call debug session records via `GetVoiceCallDebug`.
+  Future<List<VoiceCallDebugSession>> getVoiceCallDebug({
+    String? cascadeId,
+  }) async {
+    final rpc = _rpc;
+    final cid = (cascadeId ?? _readActiveCascadeId?.call() ?? '').trim();
+    if (rpc == null || cid.isEmpty || !_session.serverStatus.isRunning) {
+      return const [];
+    }
+    try {
+      final resp = await rpc('GetVoiceCallDebug', {'cascadeId': cid});
+      final raw = resp['sessions'] as List<dynamic>? ?? const [];
+      return List<VoiceCallDebugSession>.unmodifiable(
+        raw
+            .whereType<Map<String, dynamic>>()
+            .map(VoiceCallDebugSession.fromJson),
+      );
+    } catch (e) {
+      _reportCaught('VOICE_CALL_DEBUG', e, null, 'DEBUG');
+      return const [];
+    }
   }
 }

@@ -81,22 +81,19 @@ class ServerSession {
   String? lastError;
 
   static const Set<String> _localOnlyLanguageServerMethods = {
-    'GetAuthStatus',
-    'GetUserStatus',
     'RetrieveUserQuotaSummary',
-    'Login',
-    'AuthLogout',
-    'CancelLogin',
-    'GetLoginSession',
-    'SubmitLoginAuthCode',
-    'GetCascadeModelConfigData',
-    'GetCascadeModelConfigs',
     'GetRemoteControlInfo',
+    'MintRemoteControlPairingSecret',
+    'SubscribeRemoteControlSessions',
+    'UnpairRemoteControlDevice',
   };
 
   /// Routes LanguageServerService requests through `/remote/<remoteId>/...`
-  /// when an SSH remote host is selected, while keeping auth/quota and
-  /// `RemotingService` calls on the local language server.
+  /// when an SSH remote host is selected (including Auth, UserStatus, and model
+  /// catalog RPCs so the remote `language_server` populates its own
+  /// `modelcatalog.globalCatalog` and reports its real sign-in state), while
+  /// keeping local quota cache, Remote Control, and `RemotingService` calls on
+  /// the local language server.
   String resolveServiceForRpc(String service, String method) {
     final rid = activeRemoteId;
     if (rid == null || rid.isEmpty) return service;

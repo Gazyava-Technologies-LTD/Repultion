@@ -12,19 +12,38 @@ import '../navigation.dart';
 import 'lists.dart';
 import 'controls.dart';
 
-class AppSidebar extends StatelessWidget {
+class AppSidebar extends StatefulWidget {
   const AppSidebar(this.shell, this.ctrl, {super.key});
 
   final ShellNavigation shell;
   final AgyController ctrl;
 
   @override
+  State<AppSidebar> createState() => _AppSidebarState();
+}
+
+class _AppSidebarState extends State<AppSidebar> {
+  AgyController? _slicesCtrl;
+  Listenable? _slices;
+
+  ShellNavigation get shell => widget.shell;
+  AgyController get ctrl => widget.ctrl;
+
+  Listenable _sidebarSlices() {
+    if (!identical(_slicesCtrl, ctrl) || _slices == null) {
+      _slicesCtrl = ctrl;
+      _slices = Listenable.merge([
+        ctrl.sidebarChanges,
+        ctrl.serverChanges,
+        ctrl.settingsChanges,
+      ]);
+    }
+    return _slices!;
+  }
+
+  @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([
-      ctrl.sidebarChanges,
-      ctrl.serverChanges,
-      ctrl.settingsChanges,
-    ]),
+    listenable: _sidebarSlices(),
     builder: (context, _) => LayoutBuilder(
       builder: (context, constraints) => _buildSidebar(context, constraints),
     ),

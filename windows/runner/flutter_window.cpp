@@ -363,6 +363,15 @@ bool FlutterWindow::OnCreate() {
             ILFree(pidl);
             result->Success(flutter::EncodableValue(SUCCEEDED(hr)));
           }
+        } else if (call.method_name() == "revealAfterFirstFrame") {
+          if (flutter_controller_ && flutter_controller_->engine()) {
+            flutter_controller_->engine()->SetNextFrameCallback(
+                [this]() { this->RevealAfterFirstFrame(); });
+            flutter_controller_->ForceRedraw();
+          } else {
+            RevealAfterFirstFrame();
+          }
+          result->Success();
         } else if (call.method_name() == "quitApp") {
           ForceDestroyWindow();
           result->Success();
@@ -391,14 +400,12 @@ bool FlutterWindow::OnCreate() {
 #endif
   CreateTrayIcon();
 
-  flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
-  });
-
-  // Flutter can complete the first frame before the "show window" callback is
-  // registered. The following call ensures a frame is pending to ensure the
-  // window is shown. It is a no-op if the first frame hasn't completed yet.
-  flutter_controller_->ForceRedraw();
+  // Window reveal is triggered from Dart after the first themed Flutter frame
+  // has been presented (avoiding a blank white Impeller/DWM flash). Keep a
+  // safety fallback timer so the window still appears if Dart fails early.
+  if (GetHandle() != nullptr) {
+    SetTimer(GetHandle(), 3, 2500, nullptr);
+  }
 
   return true;
 }

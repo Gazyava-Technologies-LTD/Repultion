@@ -222,6 +222,7 @@ class _MentionCache {
   String termSnippet = '';
 
   bool hasBaseItems = false;
+  bool baseIsCloud = false;
   String? baseLanguage;
   List<MentionCandidate>? baseSymbolsRef;
   String? baseTermId;
@@ -248,6 +249,8 @@ class _MentionCache {
   int baseSkillsLen = 0;
   List<McpServerItem>? baseMcpServers;
   int baseMcpServersLen = 0;
+  List<ContextProviderInfo>? baseContextProviders;
+  int baseContextProvidersLen = 0;
   List<MentionCandidate> baseItems = const [];
 
   String? lastQuery;
@@ -589,9 +592,15 @@ bool _hasValidBaseCache(
       cache.baseSkillsLen != skills.length) {
     return false;
   }
+  if (cache.baseIsCloud != ctrl.activeIsCloud) return false;
   final mcpServers = ctrl.mcpServers;
-  return identical(cache.baseMcpServers, mcpServers) &&
-      cache.baseMcpServersLen == mcpServers.length;
+  if (!identical(cache.baseMcpServers, mcpServers) ||
+      cache.baseMcpServersLen != mcpServers.length) {
+    return false;
+  }
+  final contextProviders = ctrl.contextProviders;
+  return identical(cache.baseContextProviders, contextProviders) &&
+      cache.baseContextProvidersLen == contextProviders.length;
 }
 
 List<MentionCandidate> _scanOpenedFileSymbols(String? uri, String content) {
@@ -750,24 +759,28 @@ List<MentionCandidate> matchingMentions(
   );
   items.addAll(symbolItems.take(12));
 
+  final caps = ctrl.activeCapabilities;
+
   // Workspace files & directories from current folder
   final seenPaths = <String>{};
-  for (final entry in ctrl.dirEntries) {
-    final fsPath = mentionFilePathFromUri(entry.uri);
-    seenPaths.add(fsPath.toLowerCase());
-    items.add(
-      MentionCandidate(
-        category: entry.isDirectory ? 'Folder' : 'File',
-        label: entry.name,
-        subtitle: fsPath,
-        insertText: formatMentionPath(fsPath),
-        icon: entry.isDirectory
-            ? Symbols.folder_rounded
-            : Symbols.description_rounded,
-        filePath: fsPath,
-        isDirectory: entry.isDirectory,
-      ),
-    );
+  if (caps.localPaths) {
+    for (final entry in ctrl.dirEntries) {
+      final fsPath = mentionFilePathFromUri(entry.uri);
+      seenPaths.add(fsPath.toLowerCase());
+      items.add(
+        MentionCandidate(
+          category: entry.isDirectory ? 'Folder' : 'File',
+          label: entry.name,
+          subtitle: fsPath,
+          insertText: formatMentionPath(fsPath),
+          icon: entry.isDirectory
+              ? Symbols.folder_rounded
+              : Symbols.description_rounded,
+          filePath: fsPath,
+          isDirectory: entry.isDirectory,
+        ),
+      );
+    }
   }
   // Workspace index results from read-only queryWorkspaceFiles
   for (final raw in workspaceFiles) {
@@ -801,17 +814,19 @@ List<MentionCandidate> matchingMentions(
     }
   }
   // Conversations
-  for (final conv in ctrl.conversations.take(12)) {
-    if (conv.cascadeId == ctrl.activeCascadeId) continue;
-    items.add(
-      MentionCandidate(
-        category: 'Chat',
-        label: conv.title,
-        subtitle: conv.workspaceName,
-        insertText: '@[${conv.title}](conversation://${conv.cascadeId})',
-        icon: Symbols.chat_bubble_rounded,
-      ),
-    );
+  if (caps.conversationMentions) {
+    for (final conv in ctrl.conversations.take(12)) {
+      if (conv.cascadeId == ctrl.activeCascadeId) continue;
+      items.add(
+        MentionCandidate(
+          category: 'Chat',
+          label: conv.title,
+          subtitle: conv.workspaceName,
+          insertText: '@[${conv.title}](conversation://${conv.cascadeId})',
+          icon: Symbols.chat_bubble_rounded,
+        ),
+      );
+    }
   }
   // Rules & Skills
   for (final r in ctrl.rules) {
@@ -836,18 +851,34 @@ List<MentionCandidate> matchingMentions(
       ),
     );
   }
-  // MCP Servers
-  for (final srv in ctrl.mcpServers) {
-    if (srv.disabled) continue;
-    items.add(
-      MentionCandidate(
-        category: 'MCP',
-        label: srv.name,
-        subtitle: translate(ctrl.settings.uiLanguage, '{0} tools', [srv.tools.length]),
-        insertText: '@mcp:${srv.name}',
-        icon: Symbols.extension_rounded,
-      ),
-    );
+  // MCP Servers & Context Providers
+  if (caps.pluginMentions) {
+    for (final srv in ctrl.mcpServers) {
+      if (srv.disabled) continue;
+      items.add(
+        MentionCandidate(
+          category: 'MCP',
+          label: srv.name,
+          subtitle: translate(ctrl.settings.uiLanguage, '{0} tools', [srv.tools.length]),
+          insertText: '@mcp:${srv.name}',
+          icon: Symbols.extension_rounded,
+        ),
+      );
+    }
+    for (final provider in ctrl.contextProviders) {
+      if (provider.id.isEmpty) continue;
+      items.add(
+        MentionCandidate(
+          category: 'Context',
+          label: provider.displayLabel,
+          subtitle: provider.description.isNotEmpty
+              ? provider.description
+              : provider.pluginName,
+          insertText: '@${provider.id}:',
+          icon: Symbols.hub_rounded,
+        ),
+      );
+    }
   }
 
   final activeDiffs = ctrl.activeDiffs;
@@ -856,6 +887,7 @@ List<MentionCandidate> matchingMentions(
   final rules = ctrl.rules;
   final skills = ctrl.skills;
   final mcpServers = ctrl.mcpServers;
+  final contextProviders = ctrl.contextProviders;
   final dirEntries = ctrl.dirEntries;
 
   cache.baseSymbolsRef = symbolItems;
@@ -883,7 +915,10 @@ List<MentionCandidate> matchingMentions(
   cache.baseSkillsLen = skills.length;
   cache.baseMcpServers = mcpServers;
   cache.baseMcpServersLen = mcpServers.length;
+  cache.baseContextProviders = contextProviders;
+  cache.baseContextProvidersLen = contextProviders.length;
   cache.baseItems = items;
+  cache.baseIsCloud = ctrl.activeIsCloud;
   cache.baseLanguage = ctrl.settings.uiLanguage;
   cache.hasBaseItems = true;
 
@@ -897,10 +932,18 @@ List<MentionCandidate> matchingMentions(
 
 Map<String, SlashCommandItem> allSlashCommands(AgyController ctrl) {
   final combined = <String, SlashCommandItem>{};
+  final caps = ctrl.activeCapabilities;
+
+  bool isAllowedBuiltin(String name) {
+    final lower = name.toLowerCase();
+    if (!caps.sideQuestion && lower == '/btw') return false;
+    if (!caps.browserSubagent && lower == '/browser') return false;
+    return true;
+  }
 
   void addIfAbsent(SlashCommandItem item) {
     final key = item.name.toLowerCase();
-    if (key.length > 1) {
+    if (key.length > 1 && isAllowedBuiltin(key)) {
       combined.putIfAbsent(key, () => item);
     }
   }
@@ -914,17 +957,19 @@ Map<String, SlashCommandItem> allSlashCommands(AgyController ctrl) {
     addIfAbsent(b);
   }
   // MCP server prompts (/mcp:<server>:<prompt>)
-  for (final srv in ctrl.mcpServers) {
-    if (srv.disabled) continue;
-    for (final prompt in srv.prompts) {
-      addIfAbsent(
-        SlashCommandItem(
-          name: '/mcp:${srv.name}:${prompt.name}',
-          title: 'mcp:${srv.name}:${prompt.name}',
-          description: prompt.description,
-          category: 'mcp',
-        ),
-      );
+  if (caps.pluginMentions) {
+    for (final srv in ctrl.mcpServers) {
+      if (srv.disabled) continue;
+      for (final prompt in srv.prompts) {
+        addIfAbsent(
+          SlashCommandItem(
+            name: '/mcp:${srv.name}:${prompt.name}',
+            title: 'mcp:${srv.name}:${prompt.name}',
+            description: prompt.description,
+            category: 'mcp',
+          ),
+        );
+      }
     }
   }
   // Installed skills, plugin skills, and legacy workflows

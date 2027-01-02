@@ -819,9 +819,14 @@ agy_main() {{
     if [ -r "/proc/$agy_pid/cmdline" ]; then
       grep -qa language_server "/proc/$agy_pid/cmdline" 2>/dev/null || return 1
     fi
+    agy_live_ver=$(printf '%s' "$agy_json" | sed -n 's/.*"lsVersion"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
     return 0
   }}
 
+  # Never terminate or delete discovery for an already-running shared daemon on
+  # a normal connect: another client or active session may be using it. Reuse
+  # the live daemon safely; newer versions will be installed when the daemon is
+  # next started cleanly (when no live daemon is running).
   if agy_read_live_disc; then
     agy_emit READY "$agy_json"
     while kill -0 "$agy_pid" 2>/dev/null; do
@@ -874,9 +879,21 @@ agy_main() {{
     fi
   fi
 
+  # Double-check right before starting in case another client brought the
+  # shared daemon up while we were downloading the binary.
+  if agy_read_live_disc; then
+    agy_emit READY "$agy_json"
+    while kill -0 "$agy_pid" 2>/dev/null; do
+      sleep 5
+      printf '\n' 2>/dev/null || exit 0
+    done
+    exit 0
+  fi
+
   rm -f "$agy_disc" 2>/dev/null
   agy_emit STATUS starting
   if grep -qa ANTIGRAVITY_SERVER_CSRF_TOKEN "$agy_bin" 2>/dev/null; then
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \
     ANTIGRAVITY_SERVER_CSRF_TOKEN="$agy_tok" \
     nohup "$agy_bin" \
       --standalone \
@@ -893,6 +910,7 @@ agy_main() {{
       --workspace_id {wsid} \
       </dev/null >>"$agy_log" 2>&1 &
   else
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \
     nohup "$agy_bin" \
       --standalone \
       --override_ide_name antigravity \
@@ -1330,6 +1348,21 @@ mod tests {
 
         assert!(parse_ready_payload("{}").is_err());
         assert!(parse_ready_payload("not-json").is_err());
+    }
+
+    #[test]
+    fn bootstrap_script_forces_file_token_storage_and_preserves_live_daemon() {
+        let artifacts = LinuxArtifacts {
+            version: "2.43.1".to_string(),
+            url_x64: "https://example.com/ls-x64".to_string(),
+            url_arm64: "https://example.com/ls-arm64".to_string(),
+        };
+        let script = build_bootstrap_script("__AGY__", "tok-123", &artifacts);
+        assert!(script.contains("AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1"));
+        assert!(script.contains("if agy_read_live_disc; then"));
+        // Normal connect must never SIGTERM a running shared daemon.
+        assert!(!script.contains("kill \"$agy_old_pid\""));
+        assert!(!script.contains("agy_old_pid"));
     }
 
     #[tokio::test]

@@ -48,7 +48,7 @@ bool _chatStepEquals(ChatStep? a, ChatStep? b) {
       a.subtitle == b.subtitle &&
       a.waitingForInteraction == b.waitingForInteraction &&
       jsonEquals(a.requestedInteraction, b.requestedInteraction) &&
-      jsonEquals(a.raw, b.raw);
+      a.matchesStepRaw(b);
 }
 
 bool _sliceEquals(HarnessSlice a, HarnessSlice b) =>

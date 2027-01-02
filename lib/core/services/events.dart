@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import '../account_harness.dart';
 import '../agy_ffi.dart';
@@ -62,10 +63,21 @@ class EventPoller {
   final void Function(Map<String, dynamic>)? _handleVoiceTranscript;
   Timer? _pollTimer;
   Timer? _yieldTimer;
+  Timer? _wakeupCoalesceTimer;
   Completer<void>? _yieldCompleter;
   bool _pollInFlight = false;
   bool _pollQueued = false;
   bool _wakeupRegistered = false;
+  bool _lastBatchWasStreamOnly = false;
+  DateTime? _lastStreamBatchAt;
+
+  /// Minimum interval between consecutive stream-only wakeup drains (~83 Hz),
+  /// coalescing rapid token micro-bursts into single UI frames without delaying
+  /// RPC results or the first token of a turn.
+  static Duration get _streamCoalesceWindow =>
+      Platform.environment['FLUTTER_TEST'] == 'true'
+      ? Duration.zero
+      : const Duration(milliseconds: 12);
 
   bool get wakeupRegistered => _wakeupRegistered;
 
@@ -152,12 +164,34 @@ class EventPoller {
       return;
     }
     _pollQueued = true;
-    if (!_pollInFlight) scheduleMicrotask(() => unawaited(_pollEvents()));
+    if (_pollInFlight) return;
+    final window = _streamCoalesceWindow;
+    final lastAt = _lastStreamBatchAt;
+    if (_wakeupRegistered &&
+        _lastBatchWasStreamOnly &&
+        window > Duration.zero &&
+        lastAt != null) {
+      final elapsed = DateTime.now().difference(lastAt);
+      if (elapsed < window) {
+        final remaining = window - elapsed;
+        _wakeupCoalesceTimer?.cancel();
+        _wakeupCoalesceTimer = Timer(remaining, () {
+          _wakeupCoalesceTimer = null;
+          if (!_session.disposed && !_pollInFlight) {
+            unawaited(_pollEvents());
+          }
+        });
+        return;
+      }
+    }
+    scheduleMicrotask(() => unawaited(_pollEvents()));
   }
 
   Future<void> _pollEvents() async {
     if (_session.disposed || _pollInFlight) return;
     _pollTimer?.cancel();
+    _wakeupCoalesceTimer?.cancel();
+    _wakeupCoalesceTimer = null;
     _pollInFlight = true;
     try {
       do {
@@ -167,6 +201,11 @@ class EventPoller {
         _session.receivedTerminalOutput = false;
         final events = await _backend.pollEventsAsync();
         if (_session.disposed) return;
+        final streamOnly =
+            events.isNotEmpty &&
+            events.every((e) => e.type == 'streamMessage');
+        _lastBatchWasStreamOnly = streamOnly;
+        _lastStreamBatchAt = streamOnly ? DateTime.now() : null;
         if (context == _session.serverContext) {
           _applyPolledEvents(events, streamGenerations);
         } else {
@@ -190,16 +229,20 @@ class EventPoller {
             !_backend.hasPendingEvents()) {
           break;
         }
-        // Give the UI event loop a turn during a sustained burst.
+        // Give the UI event loop a turn during a sustained burst (coalescing
+        // pure stream bursts to ~1 frame while draining RPCs immediately).
         final yieldCompleter = Completer<void>();
         _yieldCompleter = yieldCompleter;
-        _yieldTimer = Timer(Duration.zero, () {
-          _yieldTimer = null;
-          if (identical(_yieldCompleter, yieldCompleter)) {
-            _yieldCompleter = null;
-          }
-          if (!yieldCompleter.isCompleted) yieldCompleter.complete();
-        });
+        _yieldTimer = Timer(
+          streamOnly ? _streamCoalesceWindow : Duration.zero,
+          () {
+            _yieldTimer = null;
+            if (identical(_yieldCompleter, yieldCompleter)) {
+              _yieldCompleter = null;
+            }
+            if (!yieldCompleter.isCompleted) yieldCompleter.complete();
+          },
+        );
         await yieldCompleter.future;
       } while (!_session.disposed);
     } catch (e, stack) {
@@ -304,6 +347,8 @@ class EventPoller {
   void cancelPoll() {
     _pollTimer?.cancel();
     _pollTimer = null;
+    _wakeupCoalesceTimer?.cancel();
+    _wakeupCoalesceTimer = null;
     _yieldTimer?.cancel();
     _yieldTimer = null;
     final yieldCompleter = _yieldCompleter;

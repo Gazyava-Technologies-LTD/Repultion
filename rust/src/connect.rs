@@ -14,7 +14,7 @@ pub const CONNECT_PROTOCOL_HEADER: &str = "connect-protocol-version";
 pub const CONNECT_FLAG_COMPRESSED: u8 = 0x01;
 pub const CONNECT_FLAG_END_STREAM: u8 = 0x02;
 pub(crate) const MAX_CONNECT_FRAME_BYTES: usize = 64 * 1024 * 1024;
-pub(crate) const MAX_RPC_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_RPC_REQUEST_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_RPC_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ERROR_BODY_BYTES: usize = 1024 * 1024;
 

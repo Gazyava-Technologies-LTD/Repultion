@@ -916,8 +916,8 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
   ) => (
     ctrl,
     ctrl.workspaceGeneration,
-    ctrl.settings.activeWorkspaceUri,
-    ctrl.currentDirUri,
+    ctrl.activeVcsWorkspaceUri,
+    ctrl.activeIsCloud ? ctrl.activeCascadeId : ctrl.currentDirUri,
   );
 
   @override
@@ -949,7 +949,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       setState(() {
         filenameSearchWorkspaceUri = q.isEmpty
             ? null
-            : ctrl.settings.activeWorkspaceUri;
+            : ctrl.activeVcsWorkspaceUri;
         _filenameSearching = filenameSearchWorkspaceUri != null;
       });
       await ctrl.searchFilesInWorkspace(q);
@@ -957,6 +957,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       setState(() => _filenameSearching = false);
       return;
     }
+    if (ctrl.activeIsCloud) return;
     final wsUri = ctrl.settings.activeWorkspaceUri ?? ctrl.currentDirUri;
     if (wsUri == null || q.isEmpty) return;
     setState(() => grepSearching = true);
@@ -975,6 +976,62 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     });
   }
 
+  ({int line, int column})? _editorCursorPosition() {
+    if (!editMode) return null;
+    final sel = editorCtrl.selection;
+    if (!sel.isValid || sel.baseOffset < 0) return null;
+    final text = editorCtrl.text;
+    final offset = sel.baseOffset.clamp(0, text.length);
+    var line = 0;
+    var lastNewline = -1;
+    for (var i = 0; i < offset; i++) {
+      if (text.codeUnitAt(i) == 0x0A) {
+        line++;
+        lastNewline = i;
+      }
+    }
+    return (line: line, column: offset - lastNewline - 1);
+  }
+
+  @override
+  Future<void> runSymbolHover(BuildContext context, AgyController ctrl) async {
+    final openedUri = ctrl.openedFileUri;
+    if (openedUri == null || openedUri.isEmpty) return;
+    final pos = _editorCursorPosition() ?? (line: 0, column: 0);
+    final hover = await ctrl.lspGetHover(
+      fileUri: openedUri,
+      line: pos.line,
+      column: pos.column,
+    );
+    if (!context.mounted) return;
+    if (hover == null || hover.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(context.tr('No hover information available at cursor.')),
+        ),
+      );
+      return;
+    }
+    await showManagedDialog<void>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: Text(dCtx.tr('Hover info')),
+        content: SizedBox(
+          width: 520,
+          child: SingleChildScrollView(
+            child: SelectableText(hover.contents),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dCtx).pop(),
+            child: Text(dCtx.tr('Close')),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Future<void> runSymbolLookup(
     BuildContext context,
@@ -984,6 +1041,55 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
     final scope = currentFileSearchScope(ctrl);
     setState(resetWorkspaceSearch);
     final request = workspaceSearchRequest;
+    final openedUri = ctrl.openedFileUri;
+    final cursorPos = _editorCursorPosition();
+    if (openedUri != null && openedUri.isNotEmpty && cursorPos != null) {
+      final List<LspLocation> lspLocations;
+      if (definitionsOnly) {
+        lspLocations = await ctrl.lspGetDefinition(
+          fileUri: openedUri,
+          line: cursorPos.line,
+          column: cursorPos.column,
+        );
+      } else {
+        final refs = await ctrl.lspGetReferences(
+          fileUri: openedUri,
+          line: cursorPos.line,
+          column: cursorPos.column,
+        );
+        lspLocations = refs.locations;
+      }
+      if (!isCurrentWorkspaceSearch(request, scope)) return;
+      if (lspLocations.isNotEmpty) {
+        if (definitionsOnly && lspLocations.length == 1) {
+          final target = lspLocations.first;
+          await ctrl.openFile('${target.uri}#L${target.lineNumber}');
+          return;
+        }
+        final wsUri = ctrl.settings.activeWorkspaceUri ?? ctrl.currentDirUri;
+        final wsPath = wsUri != null ? fileUriToPath(wsUri) : '';
+        final converted = lspLocations.map((loc) {
+          final fsPath = fileUriToPath(loc.uri);
+          final rel = wsPath.isNotEmpty && fsPath.startsWith(wsPath)
+              ? p.relative(fsPath, from: wsPath)
+              : loc.displayName;
+          return WorkspaceGrepHit(
+            filePath: fsPath,
+            relativePath: rel,
+            lineNumber: loc.lineNumber,
+            lineText: loc.linePreview.isNotEmpty
+                ? loc.linePreview
+                : '${loc.displayName}:${loc.lineNumber}',
+          );
+        }).toList();
+        setState(() {
+          workspaceGrepMode = true;
+          grepHits = converted;
+          grepSearching = false;
+        });
+        return;
+      }
+    }
     final sel = editMode
         ? editorCtrl.selection
         : const TextSelection.collapsed(offset: -1);
@@ -996,6 +1102,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
         ? editorCtrl.text.substring(sel.start, sel.end).trim()
         : '';
     if (symbol.isEmpty) {
+      if (!context.mounted) return;
       final symCtrl = TextEditingController();
       final res = await showManagedDialog<String>(
         context: context,
@@ -1246,22 +1353,34 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
       return const Center(child: CircularProgressIndicator());
     }
     final workspacePath = fileUriToPath(workspaceUri);
-    final results = ctrl.searchResults
-        .map(fileUriToPath)
-        .where((path) => path.isNotEmpty)
+    final rawResults = ctrl.searchResults
+        .where((raw) => fileUriToPath(raw).isNotEmpty)
         .toList();
-    if (workspacePath.isEmpty || results.isEmpty) {
+    if (workspacePath.isEmpty || rawResults.isEmpty) {
       return Center(child: Text(context.tr('No matching files')));
     }
+    final isPosixRemote = ctrl.activeIsCloud || workspacePath.startsWith('/');
     return ListView.builder(
       padding: const EdgeInsets.all(6),
-      itemCount: results.length,
+      itemCount: rawResults.length,
       itemBuilder: (context, index) {
-        final resultPath = results[index];
-        final path = p.isAbsolute(resultPath)
-            ? resultPath
-            : p.join(workspacePath, resultPath);
-        final uri = pathToFileUri(path);
+        final raw = rawResults[index];
+        final resultPath = fileUriToPath(raw);
+        final path = isPosixRemote
+            ? (p.posix.isAbsolute(resultPath)
+                  ? resultPath
+                  : p.posix.join(workspacePath, resultPath))
+            : (p.isAbsolute(resultPath)
+                  ? resultPath
+                  : p.join(workspacePath, resultPath));
+        final uri = raw.startsWith('file://')
+            ? raw
+            : (isPosixRemote
+                  ? Uri(scheme: 'file', path: path).toString()
+                  : pathToFileUri(path));
+        final relPath = isPosixRemote
+            ? p.posix.relative(path, from: workspacePath)
+            : p.relative(path, from: workspacePath);
         final theme = Theme.of(context);
         return InkWell(
           borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
@@ -1277,13 +1396,13 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        p.basename(path),
+                        isPosixRemote ? p.posix.basename(path) : p.basename(path),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall,
                       ),
                       Text(
-                        p.relative(path, from: workspacePath),
+                        relPath,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.labelSmall?.copyWith(
@@ -1305,7 +1424,7 @@ class _InspectorPanelState extends State<InspectorPanel> with InspectorSession {
 
   @override
   String relativeDirFor(String uri, AgyController ctrl) {
-    final wsUri = ctrl.settings.activeWorkspaceUri;
+    final wsUri = ctrl.activeVcsWorkspaceUri;
     final key = (uri, wsUri);
     final cached = _relativeDirCache[key];
     if (cached != null) return cached;

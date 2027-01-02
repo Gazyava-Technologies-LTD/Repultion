@@ -1250,16 +1250,25 @@ void main() {
             as Map;
     expect(cloudPlanner.containsKey('toolConfig'), isFalse);
 
-    // Changing planner mode refreshes slash commands too.
-    final beforePlanner = backend.calls
+    // Changing useAiCredits refreshes slash commands too.
+    final beforeCredits = backend.calls
         .where((c) => c.method == 'GetSlashCommands')
         .length;
-    ctrl.setPlannerMode('fast');
+    await ctrl.updateGeminiUserSettings(
+      ctrl.geminiUserSettings.copyWith(useAiCredits: true),
+    );
     await pumpUntil(
       () =>
           backend.calls.where((c) => c.method == 'GetSlashCommands').length ==
-          beforePlanner + 1,
+          beforeCredits + 1,
     );
+    final creditsPlanner =
+        (backend.calls
+                .where((c) => c.method == 'GetSlashCommands')
+                .last
+                .body['cascadeConfig'] as Map)['plannerConfig']
+            as Map;
+    expect(creditsPlanner['useAiCredits'], isTrue);
     await pumpEventQueue();
   });
 

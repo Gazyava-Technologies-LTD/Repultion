@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import '../../../l10n/strings.dart';
 import '../../design/design.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
@@ -25,6 +26,72 @@ class FilePreviews {
   final AgyController Function() readController;
 
   void clear() {}
+
+  Future<void> downloadRemoteFile(
+    BuildContext context,
+    String fileUri,
+  ) async {
+    final fsPath = fileUriToPath(fileUri);
+    final baseName = fsPath
+        .replaceAll('\\', '/')
+        .split('/')
+        .where((s) => s.isNotEmpty)
+        .lastOrNull ?? 'download';
+    final downloaded = await readController().readRemoteFileBytes(fileUri);
+    if (!context.mounted) return;
+    if (!downloaded.ok || downloaded.bytes == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            context.tr('Download failed: {0}', [downloaded.error ?? '']),
+          ),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+      return;
+    }
+    final bytes = downloaded.bytes!;
+    Uri? saveUri;
+    try {
+      saveUri = await FilePicker.saveFile(
+        dialogTitle: context.tr('Save file as'),
+        fileName: baseName,
+        bytes: bytes,
+      );
+    } catch (e) {
+      reportCaughtError('REMOTE_DOWNLOAD_PICKER', e, null, 'DEBUG');
+      return;
+    }
+    if (saveUri == null || !context.mounted) return;
+    final outPath = saveUri.isScheme('file')
+        ? fileUriToPath(saveUri.toString())
+        : (saveUri.scheme.isEmpty && saveUri.path.isNotEmpty
+              ? saveUri.toFilePath(windows: Platform.isWindows)
+              : '');
+    if (outPath.isNotEmpty) {
+      try {
+        await File(outPath).writeAsBytes(bytes, flush: true);
+      } catch (e) {
+        reportCaughtError('REMOTE_DOWNLOAD_WRITE', e, null, 'DEBUG');
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(context.tr('Download failed: {0}', [e.toString()])),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+        return;
+      }
+    }
+    if (!context.mounted) return;
+    final savedName = outPath.isNotEmpty ? p.basename(outPath) : baseName;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(context.tr('Saved {0}', [savedName])),
+        duration: const Duration(seconds: 3),
+      ),
+    );
+  }
 
   Future<void> _revealInFileManager(String fsPath) async {
     try {
@@ -96,12 +163,22 @@ class FilePreviews {
   Widget buildImagePreview(
     BuildContext context,
     String fsPath,
-    int? sizeBytes,
-  ) {
+    int? sizeBytes, {
+    List<int>? bytes,
+    bool isRemote = false,
+    String? fileUri,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final file = File(fsPath);
-    final sizeLabel = _formatBytes(sizeBytes);
+    final hasMemoryBytes = bytes != null && bytes.isNotEmpty;
+    final showLocalActions = !isRemote;
+    final sizeLabel = _formatBytes(sizeBytes ?? bytes?.length);
+    final cacheWidth = boundedImageCachePxForDpr(
+      1920,
+      MediaQuery.devicePixelRatioOf(context),
+      maxPx: 2560,
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -113,19 +190,29 @@ class FilePreviews {
             child: Center(
               child: Padding(
                 padding: const EdgeInsets.all(12),
-                child: Image.file(
-                  file,
-                  fit: BoxFit.contain,
-                  cacheWidth: boundedImageCachePxForDpr(
-                    1920,
-                    MediaQuery.devicePixelRatioOf(context),
-                    maxPx: 2560,
-                  ),
-                  errorBuilder: (_, _, _) => Text(
-                    context.tr('Unable to load image.'),
-                    style: textTheme.bodySmall?.copyWith(color: scheme.error),
-                  ),
-                ),
+                child: hasMemoryBytes
+                    ? Image.memory(
+                        Uint8List.fromList(bytes),
+                        fit: BoxFit.contain,
+                        cacheWidth: cacheWidth,
+                        errorBuilder: (_, _, _) => Text(
+                          context.tr('Unable to load image.'),
+                          style: textTheme.bodySmall?.copyWith(
+                            color: scheme.error,
+                          ),
+                        ),
+                      )
+                    : Image.file(
+                        file,
+                        fit: BoxFit.contain,
+                        cacheWidth: cacheWidth,
+                        errorBuilder: (_, _, _) => Text(
+                          context.tr('Unable to load image.'),
+                          style: textTheme.bodySmall?.copyWith(
+                            color: scheme.error,
+                          ),
+                        ),
+                      ),
               ),
             ),
           ),
@@ -143,23 +230,34 @@ class FilePreviews {
                 ),
               ),
               const Spacer(),
-              TextButton.icon(
-                onPressed: () => _revealInFileManager(fsPath),
-                icon: const Icon(Symbols.folder_open_rounded, size: 15),
-                label: Text(context.tr('Reveal')),
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
+              if (showLocalActions) ...[
+                TextButton.icon(
+                  onPressed: () => _revealInFileManager(fsPath),
+                  icon: const Icon(Symbols.folder_open_rounded, size: 15),
+                  label: Text(context.tr('Reveal')),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 4),
-              FilledButton.tonalIcon(
-                onPressed: () => _openExternally(context, fsPath),
-                icon: const Icon(Symbols.open_in_new_rounded, size: 15),
-                label: Text(context.tr('Open')),
-                style: FilledButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
+                const SizedBox(width: 4),
+                FilledButton.tonalIcon(
+                  onPressed: () => _openExternally(context, fsPath),
+                  icon: const Icon(Symbols.open_in_new_rounded, size: 15),
+                  label: Text(context.tr('Open')),
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
                 ),
-              ),
+              ] else if (fileUri != null && fileUri.isNotEmpty) ...[
+                FilledButton.tonalIcon(
+                  onPressed: () => downloadRemoteFile(context, fileUri),
+                  icon: const Icon(Symbols.download_rounded, size: 15),
+                  label: Text(context.tr('Download')),
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -170,8 +268,10 @@ class FilePreviews {
   Widget buildBinaryFileCard(
     BuildContext context,
     String fsPath,
-    int? sizeBytes,
-  ) {
+    int? sizeBytes, {
+    bool isRemote = false,
+    String? fileUri,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final ext = p.extension(fsPath).toLowerCase();
@@ -222,24 +322,33 @@ class FilePreviews {
                   color: scheme.onSurfaceVariant,
                 ),
               ),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                alignment: WrapAlignment.center,
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: () => _revealInFileManager(fsPath),
-                    icon: const Icon(Symbols.folder_open_rounded, size: 16),
-                    label: Text(context.tr('Reveal in File Manager')),
-                  ),
-                  FilledButton.tonalIcon(
-                    onPressed: () => _openExternally(context, fsPath),
-                    icon: const Icon(Symbols.open_in_new_rounded, size: 16),
-                    label: Text(context.tr('Open Externally')),
-                  ),
-                ],
-              ),
+              if (!isRemote) ...[
+                const SizedBox(height: 16),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () => _revealInFileManager(fsPath),
+                      icon: const Icon(Symbols.folder_open_rounded, size: 16),
+                      label: Text(context.tr('Reveal in File Manager')),
+                    ),
+                    FilledButton.tonalIcon(
+                      onPressed: () => _openExternally(context, fsPath),
+                      icon: const Icon(Symbols.open_in_new_rounded, size: 16),
+                      label: Text(context.tr('Open Externally')),
+                    ),
+                  ],
+                ),
+              ] else if (fileUri != null && fileUri.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                FilledButton.tonalIcon(
+                  onPressed: () => downloadRemoteFile(context, fileUri),
+                  icon: const Icon(Symbols.download_rounded, size: 16),
+                  label: Text(context.tr('Download')),
+                ),
+              ],
             ],
           ),
         ),

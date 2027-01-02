@@ -142,6 +142,7 @@ mixin InspectorSession implements OverviewHost {
     AgyController ctrl, {
     required bool definitionsOnly,
   });
+  Future<void> runSymbolHover(BuildContext context, AgyController ctrl);
   void replaceInFile({required bool all});
   void openFileFind();
   Future<void> compareFileConflict(AgyController ctrl);

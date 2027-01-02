@@ -64,8 +64,11 @@ class _ExpressiveSlidingToggleState<T>
   late final AnimationController _pos;
   int? _pressedIndex;
 
+  int _selectedIndex(T value) =>
+      widget.options.indexWhere((o) => o.value == value);
+
   int _indexFor(T value) {
-    final idx = widget.options.indexWhere((o) => o.value == value);
+    final idx = _selectedIndex(value);
     return idx < 0 ? 0 : idx;
   }
 
@@ -81,15 +84,21 @@ class _ExpressiveSlidingToggleState<T>
   @override
   void didUpdateWidget(covariant ExpressiveSlidingToggle<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final target = _indexFor(widget.selected).toDouble();
+    final oldRawIdx = _selectedIndex(oldWidget.selected);
+    final newRawIdx = _selectedIndex(widget.selected);
+    if (newRawIdx < 0) return;
     final maxIdx = math.max(0, widget.options.length - 1).toDouble();
-    final clampedTarget = target.clamp(0.0, maxIdx);
+    final clampedTarget = newRawIdx.toDouble().clamp(0.0, maxIdx);
+    if (oldRawIdx < 0) {
+      _pos.stop();
+      _pos.value = clampedTarget;
+      return;
+    }
     if ((_pos.value - clampedTarget).abs() < 0.0005 && !_pos.isAnimating) {
       return;
     }
-    final oldIdx = _indexFor(oldWidget.selected);
-    final newIdx = _indexFor(widget.selected);
-    if (oldIdx == newIdx && widget.options.length == oldWidget.options.length) {
+    if (oldRawIdx == newRawIdx &&
+        widget.options.length == oldWidget.options.length) {
       return;
     }
     final disableAnimations =
@@ -196,6 +205,7 @@ class _ExpressiveSlidingToggleState<T>
             child: AnimatedBuilder(
               animation: _pos,
               builder: (context, _) {
+                final hasSelection = _selectedIndex(widget.selected) >= 0;
                 final posValue = _pos.value.clamp(
                   0.0,
                   math.max(0, count - 1).toDouble(),
@@ -206,39 +216,42 @@ class _ExpressiveSlidingToggleState<T>
                 return Stack(
                   children: [
                     // Sliding pill indicator moved strictly on GPU via Transform.
-                    Positioned.fill(
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: Transform.translate(
-                          offset: Offset(visualIndex * slotWidth, 0),
-                          child: AnimatedScale(
-                            scale: isPressed ? 0.96 : 1.0,
-                            duration: disableAnimations
-                                ? Duration.zero
-                                : const Duration(milliseconds: 90),
-                            curve: ExpressiveMotion.emphasizedDecelerate,
-                            child: Container(
-                              width: slotWidth,
-                              decoration: BoxDecoration(
-                                color: indicatorBg,
-                                borderRadius: innerRadius,
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: scheme.shadow.withValues(
-                                      alpha: theme.brightness == Brightness.dark
-                                          ? 0.22
-                                          : 0.08,
+                    // Hidden when selected does not match any option (e.g. unset state).
+                    if (hasSelection)
+                      Positioned.fill(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Transform.translate(
+                            offset: Offset(visualIndex * slotWidth, 0),
+                            child: AnimatedScale(
+                              scale: isPressed ? 0.96 : 1.0,
+                              duration: disableAnimations
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 90),
+                              curve: ExpressiveMotion.emphasizedDecelerate,
+                              child: Container(
+                                width: slotWidth,
+                                decoration: BoxDecoration(
+                                  color: indicatorBg,
+                                  borderRadius: innerRadius,
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: scheme.shadow.withValues(
+                                        alpha:
+                                            theme.brightness == Brightness.dark
+                                            ? 0.22
+                                            : 0.08,
+                                      ),
+                                      blurRadius: 4,
+                                      offset: const Offset(0, 1),
                                     ),
-                                    blurRadius: 4,
-                                    offset: const Offset(0, 1),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ),
                           ),
                         ),
                       ),
-                    ),
                     Row(
                       mainAxisSize: MainAxisSize.max,
                       children: [
@@ -247,10 +260,9 @@ class _ExpressiveSlidingToggleState<T>
                             context,
                             index: i,
                             option: widget.options[i],
-                            activeWeight: (1.0 - (posValue - i).abs()).clamp(
-                              0.0,
-                              1.0,
-                            ),
+                            activeWeight: hasSelection
+                                ? (1.0 - (posValue - i).abs()).clamp(0.0, 1.0)
+                                : 0.0,
                             selected: widget.options[i].value == widget.selected,
                             activeFg: activeFg,
                             inactiveFg: inactiveFg,

@@ -34,12 +34,18 @@ mixin WorkspaceApi {
 
   String get openedFileContent => workspaceController.openedFileContent;
 
+  List<int>? get openedFileBase => workspaceController.openedFileBase;
+
+  bool get openedFileRemote => workspaceController.openedFileRemote;
+
   bool isFileDirty(String uri) => workspaceController.isFileDirty(uri);
 
   bool get openedFileDirty => workspaceController.openedFileDirty;
 
   bool get openedFileReadOnlyEncoding =>
       workspaceController.openedFileReadOnlyEncoding;
+
+  bool get openedFileReadOnly => workspaceController.openedFileReadOnly;
 
   int get fileOpenRequest => workspaceController.openRequest;
 
@@ -71,7 +77,15 @@ mixin WorkspaceApi {
 
   List<String> get searchResults => workspaceController.searchResults;
 
+  @protected
+  ClientSettings get settings;
+
   VcsState get vcsState => workspaceController.vcsState;
+
+  String? get activeVcsWorkspaceUri =>
+      workspaceController.activeCloudConversationId != null
+      ? workspaceController.activeCloudWorkspaceUri
+      : settings.activeWorkspaceUri;
 
   bool get gitWorkingTreeBusy => workspaceController.gitWorkingTreeBusy;
 
@@ -85,6 +99,20 @@ mixin WorkspaceApi {
 
   Future<void> openFile(String fileUri, {bool recordHistory = true}) =>
       workspaceController.openFile(fileUri, recordHistory: recordHistory);
+
+  Future<String?> resolveUrlArtifact(String fileUri, {String? knownUrl}) =>
+      workspaceController.resolveUrlArtifact(fileUri, knownUrl: knownUrl);
+
+  Future<({bool ok, Uint8List? bytes, String? error})> readRemoteFileBytes(
+    String fileUri,
+  ) => workspaceController.readRemoteFileBytes(fileUri);
+
+  Future<({bool ok, int bytes, String? error})> downloadRemoteFile(
+    String fileUri,
+    String destinationPath,
+  ) => workspaceController.downloadRemoteFile(fileUri, destinationPath);
+
+  Future<bool> openUrlArtifact(String fileUri, {String? knownUrl});
 
   void closeOpenedFile() => workspaceController.closeOpenedFile();
 
@@ -109,6 +137,51 @@ mixin WorkspaceApi {
 
   Future<void> searchFilesInWorkspace(String query) =>
       workspaceController.searchFilesInWorkspace(query);
+
+  Future<List<LspLocation>> lspGetDefinition({
+    required String fileUri,
+    required int line,
+    required int column,
+  }) => workspaceController.lspGetDefinition(
+    fileUri: fileUri,
+    line: line,
+    column: column,
+  );
+
+  Future<LspReferencesResult> lspGetReferences({
+    required String fileUri,
+    required int line,
+    required int column,
+    bool includeDeclaration = true,
+  }) => workspaceController.lspGetReferences(
+    fileUri: fileUri,
+    line: line,
+    column: column,
+    includeDeclaration: includeDeclaration,
+  );
+
+  Future<LspHoverResult?> lspGetHover({
+    required String fileUri,
+    required int line,
+    required int column,
+  }) => workspaceController.lspGetHover(
+    fileUri: fileUri,
+    line: line,
+    column: column,
+  );
+
+  WorkspaceTrustStatus? workspaceTrustFor(String? pathOrUri) =>
+      workspaceController.workspaceTrustFor(pathOrUri);
+
+  Future<WorkspaceTrustStatus?> setWorkspaceTrust({
+    required List<String> paths,
+    required bool trusted,
+    String? projectId,
+  }) => workspaceController.setWorkspaceTrust(
+    paths: paths,
+    trusted: trusted,
+    projectId: projectId,
+  );
 
   bool isCurrentVcsSnapshot(VcsState snapshot) =>
       workspaceController.isCurrentVcsSnapshot(snapshot);
@@ -221,8 +294,41 @@ mixin WorkspaceApi {
 
   Future<({bool ok, String output})> gitStashPop() => gitService.gitStashPop();
 
+  Future<CommitDetails?> getCommitDetails(
+    String commitId, {
+    String? workspaceUri,
+  }) => gitService.getCommitDetails(commitId, workspaceUri: workspaceUri);
+
+  Future<List<GitHubPullRequestStatus>> getGitHubPullRequests(
+    List<GitHubPullRequestRef> refs,
+  ) => gitService.getGitHubPullRequests(refs);
+
+  Future<({bool ok, String? error})> deleteWorktree({
+    required String worktreeDirUri,
+    String? repoUri,
+  }) => gitService.deleteWorktree(
+    worktreeDirUri: worktreeDirUri,
+    repoUri: repoUri,
+  );
+
+  Future<({bool ok, String? error})> checkoutCommit(
+    String commitId, {
+    String? workspaceUri,
+    String? mode,
+  }) => gitService.checkoutCommit(
+    commitId,
+    workspaceUri: workspaceUri,
+    mode: mode,
+  );
+
+  Future<List<RepoInfoItem>> getRepoInfos(List<String> repoUris) =>
+      gitService.getRepoInfos(repoUris);
+
   Future<bool> revertFileDiff(FileDiffItem diff, {String? patched}) =>
       reviewService.revertFileDiff(diff, patched: patched);
+
+  Future<bool> discardFileChanges(List<String> uris, {String? workspaceUri}) =>
+      reviewService.discardFileChanges(uris, workspaceUri: workspaceUri);
 
   List<TerminalSession> get terminals => terminalController.terminals;
 

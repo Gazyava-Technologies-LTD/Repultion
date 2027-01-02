@@ -47,7 +47,11 @@ void debugDispatchWorkspaceDirChanged(
 typedef _FileTreeRow = ({WorkspaceEntry? entry, String directory, int depth});
 
 class _WorkspaceFileTree extends ChangeNotifier {
-  _WorkspaceFileTree(this.rootUri, this._generation);
+  _WorkspaceFileTree(
+    this.rootUri,
+    this._generation, {
+    this.cloudConversationId,
+  });
 
   // The pane can be removed while the same workspace remains open.
   static final _trees = Expando<_WorkspaceFileTree>();
@@ -55,7 +59,29 @@ class _WorkspaceFileTree extends ChangeNotifier {
   static const _maxCollapsedDirectories = 32;
   static const _maxCollapsedEntries = 4096;
 
+  static String? _cloudConversationId(AgyController ctrl) {
+    if (!ctrl.activeIsCloud) return null;
+    final id = ctrl.activeCascadeId?.trim();
+    return (id != null && id.isNotEmpty) ? id : null;
+  }
+
   static String? _workspaceRoot(AgyController ctrl) {
+    if (ctrl.activeIsCloud) {
+      final cloudId = _cloudConversationId(ctrl);
+      if (cloudId == null) return null;
+      final summaryUris = ctrl.activeConversationSummary?.workspaceUris;
+      if (summaryUris != null) {
+        for (final uri in summaryUris) {
+          final trimmed = uri.trim();
+          if (trimmed.isNotEmpty) {
+            return trimmed.startsWith('file://')
+                ? trimmed
+                : pathToFileUri(trimmed);
+          }
+        }
+      }
+      return 'file:///home/antigravity';
+    }
     final workspace = ctrl.settings.activeWorkspaceUri;
     return workspace != null && workspace.isNotEmpty
         ? workspace
@@ -82,7 +108,11 @@ class _WorkspaceFileTree extends ChangeNotifier {
       _listeningControllers[ctrl] = true;
       ctrl.cacheEvictionSignal.addListener(() => _evict(ctrl));
     }
-    return _trees[ctrl] = _WorkspaceFileTree(root, ctrl.workspaceGeneration);
+    return _trees[ctrl] = _WorkspaceFileTree(
+      root,
+      ctrl.workspaceGeneration,
+      cloudConversationId: _cloudConversationId(ctrl),
+    );
   }
 
   static int activeWatchCount(AgyController ctrl) =>
@@ -110,6 +140,7 @@ class _WorkspaceFileTree extends ChangeNotifier {
 
   final String rootUri;
   final int _generation;
+  final String? cloudConversationId;
   final _children = <String, List<WorkspaceEntry>>{};
   final _expanded = <String>{};
   final _requests = <String, Object>{};
@@ -334,7 +365,11 @@ class _WorkspaceFileTree extends ChangeNotifier {
     if (_rootLoadInFlight || _disposed || !isCurrent(ctrl)) return;
     _rootLoadInFlight = true;
     try {
-      await ctrl.loadDirectory(rootUri);
+      if (cloudConversationId != null) {
+        await load(ctrl, rootUri, force: true);
+      } else {
+        await ctrl.loadDirectory(rootUri);
+      }
     } finally {
       _rootLoadInFlight = false;
       if (!_disposed && isCurrent(ctrl) && _pendingChangedDirs.isNotEmpty) {
@@ -377,6 +412,7 @@ class _WorkspaceFileTree extends ChangeNotifier {
   bool isCurrent(AgyController ctrl) =>
       identical(_trees[ctrl], this) &&
       ctrl.workspaceGeneration == _generation &&
+      cloudConversationId == _cloudConversationId(ctrl) &&
       _workspaceRoot(ctrl) == rootUri;
 
   bool isExpanded(String uri) => _expanded.contains(uri);
@@ -386,7 +422,7 @@ class _WorkspaceFileTree extends ChangeNotifier {
   bool needsRootLoad(AgyController ctrl) =>
       isCurrent(ctrl) &&
       !ctrl.isInTray &&
-      ctrl.currentDirUri != rootUri &&
+      (cloudConversationId != null || ctrl.currentDirUri != rootUri) &&
       ctrl.serverStatus.isRunning &&
       !_children.containsKey(rootUri) &&
       !hasFailed(rootUri) &&
@@ -394,7 +430,7 @@ class _WorkspaceFileTree extends ChangeNotifier {
       !refreshing;
 
   List<_FileTreeRow> rows(AgyController ctrl) {
-    final root = ctrl.currentDirUri == rootUri
+    final root = cloudConversationId == null && ctrl.currentDirUri == rootUri
         ? ctrl.dirEntries
         : _children[rootUri] ?? const <WorkspaceEntry>[];
     final cached = _rows;
@@ -494,6 +530,7 @@ class _WorkspaceFileTree extends ChangeNotifier {
       final response = await ctrl.rpc('ReadDir', {
         'uri': directory,
         'userInitiated': true,
+        'conversationId': ?cloudConversationId,
       });
       if (!isCurrent(ctrl) || _requests[directory] != request) return;
       _children[directory] =
@@ -541,7 +578,11 @@ class _WorkspaceFileTree extends ChangeNotifier {
     _syncWatches(ctrl);
     notifyListeners();
     try {
-      await ctrl.loadDirectory(rootUri);
+      if (cloudConversationId != null) {
+        await load(ctrl, rootUri, force: true);
+      } else {
+        await ctrl.loadDirectory(rootUri);
+      }
     } finally {
       refreshing = false;
       if (isCurrent(ctrl)) {
@@ -1077,13 +1118,14 @@ class InspectorFilesTab extends StatelessWidget {
               : null,
           icon: const Icon(Symbols.refresh_rounded),
         ),
-        IconButton(
-          tooltip: context.tr('Open folder'),
-          iconSize: 15,
-          style: compactIconStyle,
-          onPressed: state.pickFolder,
-          icon: const Icon(Symbols.folder_open_rounded),
-        ),
+        if (!ctrl.activeIsCloud)
+          IconButton(
+            tooltip: context.tr('Open folder'),
+            iconSize: 15,
+            style: compactIconStyle,
+            onPressed: state.pickFolder,
+            icon: const Icon(Symbols.folder_open_rounded),
+          ),
       ],
     );
   }
@@ -1096,7 +1138,7 @@ class InspectorFilesTab extends StatelessWidget {
       flex: ctrl.openedFileUri == null ? 1 : 4,
       child:
           searchWorkspaceUri != null &&
-              searchWorkspaceUri == ctrl.settings.activeWorkspaceUri
+              searchWorkspaceUri == ctrl.activeVcsWorkspaceUri
           ? state.buildFilenameSearchResults(ctrl, searchWorkspaceUri)
           : tree == null
           ? Center(
@@ -1419,7 +1461,7 @@ class InspectorFilesTab extends StatelessWidget {
     }
   }
 
-  bool get _editing => state.editMode && !ctrl.openedFileReadOnlyEncoding;
+  bool get _editing => state.editMode && !ctrl.openedFileReadOnly;
 
   Widget _fileTabs(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -1698,7 +1740,7 @@ class InspectorFilesTab extends StatelessWidget {
             ),
           ),
         ] else if (ctrl.openedFileKind == FilePreviewKind.text &&
-            !ctrl.openedFileReadOnlyEncoding) ...[
+            !ctrl.openedFileReadOnly) ...[
           TextButton(
             onPressed: () => state.updatePanel(() {
               state.editMode = !state.editMode;
@@ -1711,6 +1753,20 @@ class InspectorFilesTab extends StatelessWidget {
             child: Text(state.editMode ? context.tr('View') : context.tr('Edit')),
           ),
         ],
+        if ((ctrl.openedFileRemote ||
+                ctrl.activeIsCloud ||
+                ctrl.activeRemote != null) &&
+            ctrl.openedFileUri != null)
+          IconButton(
+            tooltip: context.tr('Download'),
+            visualDensity: VisualDensity.compact,
+            iconSize: 17,
+            onPressed: () => state.previews.downloadRemoteFile(
+              context,
+              ctrl.openedFileUri!,
+            ),
+            icon: const Icon(Symbols.download_rounded),
+          ),
         Tooltip(
           message: context.tr('Quote selection or file in chat'),
           child: IconButton(
@@ -1765,6 +1821,25 @@ class InspectorFilesTab extends StatelessWidget {
             onPressed: () =>
                 state.runSymbolLookup(context, ctrl, definitionsOnly: true),
             icon: const Icon(Symbols.travel_explore_rounded),
+          ),
+        ),
+        Tooltip(
+          message: context.tr('Find References'),
+          child: IconButton(
+            visualDensity: VisualDensity.compact,
+            iconSize: 16,
+            onPressed: () =>
+                state.runSymbolLookup(context, ctrl, definitionsOnly: false),
+            icon: const Icon(Symbols.hub_rounded),
+          ),
+        ),
+        Tooltip(
+          message: context.tr('Hover info'),
+          child: IconButton(
+            visualDensity: VisualDensity.compact,
+            iconSize: 16,
+            onPressed: () => state.runSymbolHover(context, ctrl),
+            icon: const Icon(Symbols.info_rounded),
           ),
         ),
         Tooltip(
@@ -1950,16 +2025,23 @@ class InspectorFilesTab extends StatelessWidget {
   );
 
   Widget _fileContent(BuildContext context) {
+    final isRemoteFile =
+        ctrl.openedFileRemote || ctrl.activeIsCloud || ctrl.activeRemote != null;
     return switch (ctrl.openedFileKind) {
       FilePreviewKind.image => state.previews.buildImagePreview(
         context,
         fileUriToPath(ctrl.openedFileUri!),
         ctrl.openedFileSizeBytes,
+        bytes: ctrl.openedFileBase,
+        isRemote: isRemoteFile,
+        fileUri: ctrl.openedFileUri,
       ),
       FilePreviewKind.binary => state.previews.buildBinaryFileCard(
         context,
         fileUriToPath(ctrl.openedFileUri!),
         ctrl.openedFileSizeBytes,
+        isRemote: isRemoteFile,
+        fileUri: ctrl.openedFileUri,
       ),
       FilePreviewKind.markdown || FilePreviewKind.notebook
           when state.previewMode =>

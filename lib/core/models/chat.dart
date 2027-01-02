@@ -386,6 +386,195 @@ String formatCompactingElapsed(Duration elapsed) {
   return '${minutes}m ${seconds}s';
 }
 
+/// True when [uri] points to an Antigravity URL-link artifact (`.url.json` or
+/// `.url`), mirroring `HJ` in `ref_ui/main.js`.
+bool isUrlArtifactUri(String? uri) {
+  if (uri == null || uri.isEmpty) return false;
+  var clean = uri.trim();
+  final hash = clean.indexOf('#');
+  if (hash >= 0) clean = clean.substring(0, hash);
+  final query = clean.indexOf('?');
+  if (query >= 0) clean = clean.substring(0, query);
+  final lower = clean.toLowerCase();
+  return lower.endsWith('.url.json') || lower.endsWith('.url');
+}
+
+/// Strips the `.url.json` or `.url` suffix from an artifact display name,
+/// mirroring `VGb` in `ref_ui/main.js`
+/// (`helium-yandex-fork.zip.url.json` -> `helium-yandex-fork.zip`).
+String stripUrlArtifactExtension(String name) {
+  final trimmed = name.trim();
+  final lower = trimmed.toLowerCase();
+  if (lower.endsWith('.url.json') && trimmed.length > 9) {
+    return trimmed.substring(0, trimmed.length - 9);
+  }
+  if (lower.endsWith('.url') && trimmed.length > 4) {
+    return trimmed.substring(0, trimmed.length - 4);
+  }
+  return trimmed;
+}
+
+/// Extracts a safe `http://` or `https://` target URL from `.url.json`,
+/// Windows `.url` INI content, or a code-action diff snippet, mirroring `NJ`
+/// and `ZK` in `ref_ui/main.js`.
+String? extractUrlArtifactTarget(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+
+  String? validateHttpUrl(String? candidate) {
+    if (candidate == null) return null;
+    final clean = candidate.trim();
+    if (clean.isEmpty) return null;
+    final parsed = Uri.tryParse(clean);
+    if (parsed == null) return null;
+    final scheme = parsed.scheme.toLowerCase();
+    if ((scheme == 'http' || scheme == 'https') && parsed.host.isNotEmpty) {
+      return clean;
+    }
+    return null;
+  }
+
+  // 1. Direct JSON object (`{"url": "https://..."}`).
+  try {
+    final decoded = jsonDecode(trimmed);
+    if (decoded is Map) {
+      final url = validateHttpUrl(decoded['url']?.toString());
+      if (url != null) return url;
+    }
+  } on FormatException {
+    // ignore-silent-catch: raw content may be INI (.url) or unified diff text.
+  }
+
+  // 2. Strip unified diff `+ ` prefixes and re-try JSON or INI (`URL=...`).
+  final unprefixed = const LineSplitter()
+      .convert(trimmed)
+      .map((line) => line.startsWith('+ ') ? line.substring(2) : line)
+      .join('\n')
+      .trim();
+  if (unprefixed != trimmed) {
+    try {
+      final decoded = jsonDecode(unprefixed);
+      if (decoded is Map) {
+        final url = validateHttpUrl(decoded['url']?.toString());
+        if (url != null) return url;
+      }
+    } on FormatException {
+      // ignore-silent-catch: fall through to INI/regex extraction.
+    }
+  }
+
+  // 3. INI-style `.url` (`URL=https://...`).
+  for (final line in const LineSplitter().convert(unprefixed)) {
+    final match = RegExp(r'^\s*url\s*=\s*(.+)$', caseSensitive: false)
+        .firstMatch(line);
+    if (match != null) {
+      final url = validateHttpUrl(match.group(1));
+      if (url != null) return url;
+    }
+  }
+  return null;
+}
+
+/// Snapshot of an artifact received via `StreamAgentStateUpdates`
+/// (`artifactSnapshotsUpdate`, mirroring `ArtifactSnapshot` / `OJ` in `ref_ui/main.js`).
+class ArtifactSnapshot {
+  const ArtifactSnapshot({
+    required this.artifactAbsoluteUri,
+    this.artifactName = '',
+    this.url = '',
+    this.title = '',
+    this.summary = '',
+    this.userFacing = true,
+    this.requestFeedback = false,
+  });
+
+  final String artifactAbsoluteUri;
+  final String artifactName;
+  final String url;
+  final String title;
+  final String summary;
+  final bool userFacing;
+  final bool requestFeedback;
+
+  bool get isUrlArtifact => isUrlArtifactUri(artifactAbsoluteUri) || url.isNotEmpty;
+
+  String get displayName {
+    if (title.isNotEmpty) return title;
+    final raw = artifactName.isNotEmpty
+        ? artifactName
+        : shortFileName(artifactAbsoluteUri);
+    return isUrlArtifactUri(artifactAbsoluteUri)
+        ? stripUrlArtifactExtension(raw)
+        : raw;
+  }
+
+  static ArtifactSnapshot? fromJson(Map<String, dynamic> json) {
+    final uri =
+        (json['artifactAbsoluteUri'] ?? json['artifact_absolute_uri'] ?? '')
+            .toString()
+            .trim();
+    if (uri.isEmpty) return null;
+    final name = (json['artifactName'] ?? json['artifact_name'] ?? '')
+        .toString()
+        .trim();
+    final meta = _asStringMap(
+      json['artifactMetadata'] ?? json['artifact_metadata'],
+    );
+    final urlPayload = _asStringMap(
+      json['urlArtifactPayload'] ?? json['url_artifact_payload'],
+    );
+    var parsedUrl = (urlPayload?['url'] ?? '').toString().trim();
+    if (parsedUrl.isEmpty && isUrlArtifactUri(uri)) {
+      final content = json['content']?.toString() ?? '';
+      if (content.isNotEmpty) {
+        parsedUrl = extractUrlArtifactTarget(content) ?? '';
+      }
+    }
+    final title = (urlPayload?['title'] ?? '').toString().trim();
+    final summary = (meta?['summary'] ?? meta?['Summary'] ?? '')
+        .toString()
+        .trim();
+    final explicitUserFacing =
+        meta?['userFacing'] ?? meta?['user_facing'] ?? meta?['UserFacing'];
+    final reqFeedback =
+        meta?['requestFeedback'] == true ||
+        meta?['request_feedback'] == true ||
+        meta?['RequestFeedback'] == true;
+    return ArtifactSnapshot(
+      artifactAbsoluteUri: uri,
+      artifactName: name,
+      url: parsedUrl,
+      title: title,
+      summary: summary,
+      userFacing: explicitUserFacing != false,
+      requestFeedback: reqFeedback,
+    );
+  }
+}
+
+/// Preview entry returned by `GetRevertPreview` (`CodeEditRevertPreview`).
+class RevertFilePreview {
+  const RevertFilePreview({
+    required this.fileUri,
+    this.actionType = '',
+  });
+
+  final String fileUri;
+  final String actionType;
+
+  String get displayName => shortFileName(fileUri);
+
+  static RevertFilePreview? fromJson(Map<String, dynamic> json) {
+    final uri = (json['fileUri'] ?? json['file_uri'] ?? '').toString().trim();
+    if (uri.isEmpty) return null;
+    return RevertFilePreview(
+      fileUri: uri,
+      actionType:
+          (json['actionType'] ?? json['action_type'] ?? '').toString().trim(),
+    );
+  }
+}
+
 class ChatStep {
   const ChatStep({
     required this.index,
@@ -405,8 +594,10 @@ class ChatStep {
     this.fileUri,
     this.exitCode,
     this.isArtifact = false,
+    this.userFacing = false,
     this.requestFeedback = false,
     this.artifactSummary = '',
+    this.artifactUrl = '',
     this.waitingForInteraction = false,
     this.requestedInteraction,
     this.mediaBase64 = const [],
@@ -422,6 +613,8 @@ class ChatStep {
     this.mcpProgressTotal,
     this.verificationRequired,
     this.raw = const {},
+    this.rawFingerprint,
+    this.rawCompacted = false,
   });
 
   final int index;
@@ -441,8 +634,12 @@ class ChatStep {
   final String? fileUri;
   final int? exitCode;
   final bool isArtifact;
+  final bool userFacing;
   final bool requestFeedback;
   final String artifactSummary;
+  final String artifactUrl;
+
+  bool get isUrlArtifact => isUrlArtifactUri(fileUri);
   final bool waitingForInteraction;
   final Map<String, dynamic>? requestedInteraction;
   final List<PendingAttachment> mediaBase64;
@@ -458,6 +655,110 @@ class ChatStep {
   final double? mcpProgressTotal;
   final AccountVerificationInfo? verificationRequired;
   final Map<String, dynamic> raw;
+  final ({int hi, int lo})? rawFingerprint;
+  final bool rawCompacted;
+
+  /// Checks whether this step was parsed from a JSON map equivalent to [incoming],
+  /// using the 128-bit pre-compaction structural fingerprint when [rawCompacted]
+  /// is true so compacted terminal steps still deduplicate accurately.
+  bool matchesRawJson(Map<String, dynamic> incoming) {
+    if (!rawCompacted) return _stepJsonEquals(raw, incoming);
+    return rawFingerprint != null &&
+        rawFingerprint == structuralJsonFingerprint(incoming);
+  }
+
+  /// Checks raw payload equivalence between two [ChatStep] instances.
+  bool matchesStepRaw(ChatStep other) {
+    if (identical(this, other)) return true;
+    if (rawCompacted || other.rawCompacted) {
+      final aFp = rawFingerprint ?? structuralJsonFingerprint(raw);
+      final bFp = other.rawFingerprint ?? structuralJsonFingerprint(other.raw);
+      return aFp == bFp;
+    }
+    return _stepJsonEquals(raw, other.raw);
+  }
+
+  /// Rough Dart heap estimate (bytes) used to enforce memory budgets in
+  /// `ConversationSnapshotCache`.
+  int get estimatedBytes {
+    var bytes =
+        384 +
+        2 *
+            (text.length +
+                thinking.length +
+                title.length +
+                subtitle.length +
+                codeOrOutput.length +
+                artifactSummary.length +
+                mcpToolArgsJson.length +
+                mcpProgressMessage.length +
+                (fileUri?.length ?? 0));
+    for (final att in mediaBase64) {
+      bytes += 128 + 2 * att.base64Data.length + att.name.length * 2;
+    }
+    if (!rawCompacted && raw.isNotEmpty) {
+      // Uncompacted step retains a parallel copy of raw fields.
+      bytes += (bytes ~/ 2);
+    }
+    return bytes;
+  }
+
+  ChatStep _copyWithCompactedRaw(
+    Map<String, dynamic> compactedRaw,
+    ({int hi, int lo}) fingerprint,
+  ) => ChatStep(
+    index: index,
+    kind: kind,
+    rawType: rawType,
+    status: status,
+    text: text,
+    thinking: thinking,
+    thinkingDuration: thinkingDuration,
+    startedAt: startedAt,
+    completedAt: completedAt,
+    messageId: messageId,
+    modelLabel: modelLabel,
+    title: title,
+    subtitle: subtitle,
+    codeOrOutput: codeOrOutput,
+    fileUri: fileUri,
+    exitCode: exitCode,
+    isArtifact: isArtifact,
+    userFacing: userFacing,
+    requestFeedback: requestFeedback,
+    artifactSummary: artifactSummary,
+    artifactUrl: artifactUrl,
+    waitingForInteraction: waitingForInteraction,
+    requestedInteraction: requestedInteraction,
+    mediaBase64: mediaBase64,
+    checklistItems: checklistItems,
+    inlineChecklistItems: inlineChecklistItems,
+    inlineFocus: inlineFocus,
+    mcpAppView: mcpAppView,
+    mcpServerName: mcpServerName,
+    mcpToolName: mcpToolName,
+    mcpToolArgsJson: mcpToolArgsJson,
+    mcpProgressMessage: mcpProgressMessage,
+    mcpProgress: mcpProgress,
+    mcpProgressTotal: mcpProgressTotal,
+    verificationRequired: verificationRequired,
+    raw: compactedRaw,
+    rawFingerprint: fingerprint,
+    rawCompacted: true,
+  );
+
+  ChatStep _compactRawIfHeavy() {
+    if (!isTerminalStepStatus(status) ||
+        waitingForInteraction ||
+        requestedInteraction?.isNotEmpty == true ||
+        raw.isEmpty) {
+      return this;
+    }
+    if (!_hasHeavyDuplicateRawField(raw)) return this;
+    final fp = structuralJsonFingerprint(raw);
+    final compacted = _compactRawMap(raw);
+    return _copyWithCompactedRaw(compacted, fp);
+  }
 
   bool get isRunning =>
       status.contains('RUNNING') ||
@@ -654,6 +955,16 @@ class ChatStep {
   /// Set [interactionResumed] when execution has resumed and the snapshot still
   /// carries the confirmed request. An explicit waiting status still applies.
   factory ChatStep.fromJson(
+    int index,
+    Map<String, dynamic> json, {
+    bool interactionResumed = false,
+  }) => _parseFromJson(
+    index,
+    json,
+    interactionResumed: interactionResumed,
+  )._compactRawIfHeavy();
+
+  static ChatStep _parseFromJson(
     int index,
     Map<String, dynamic> json, {
     bool interactionResumed = false,
@@ -1120,13 +1431,16 @@ class ChatStep {
         actionTitle = 'Edited';
       }
 
+      final isUrlArtifact = isUrlArtifactUri(uri);
       final fileName = shortFileName(uri);
+      final cleanFileName =
+          isUrlArtifact ? stripUrlArtifactExtension(fileName) : fileName;
       final desc = ca['description']?.toString() ??
           ca['codeInstruction']?.toString() ??
           cmdSpec?['instruction']?.toString() ??
           createSpec?['instruction']?.toString() ??
           '';
-      final displayText = fileName.isNotEmpty ? fileName : desc;
+      final displayText = cleanFileName.isNotEmpty ? cleanFileName : desc;
 
       final artifactMeta = _asStringMap(
         ca['artifactMetadata'] ?? ca['artifact_metadata'],
@@ -1135,10 +1449,29 @@ class ChatStep {
           artifactMeta?['requestFeedback'] == true ||
           artifactMeta?['request_feedback'] == true ||
           artifactMeta?['RequestFeedback'] == true;
+      final explicitUserFacing =
+          artifactMeta?['userFacing'] ??
+          artifactMeta?['user_facing'] ??
+          artifactMeta?['UserFacing'];
+      final isArtifactFile = ca['isArtifactFile'] == true || isUrlArtifact;
+      final isUserFacing =
+          isArtifactFile &&
+          (explicitUserFacing == true ||
+              (explicitUserFacing == null && isUrlArtifact));
       final artSummary =
           (artifactMeta?['summary'] ?? artifactMeta?['Summary'] ?? '')
               .toString()
               .trim();
+      final diffText = diffBuf.toString().trimRight();
+      final rawUrlSource =
+          createSpec?['replacementContent']?.toString() ??
+          createSpec?['content']?.toString() ??
+          diffText;
+      final parsedArtifactUrl = isUrlArtifact
+          ? (extractUrlArtifactTarget(rawUrlSource) ??
+                extractUrlArtifactTarget(diffText) ??
+                '')
+          : '';
 
       return ChatStep(
         index: index,
@@ -1148,11 +1481,13 @@ class ChatStep {
         title: actionTitle,
         subtitle: statStr,
         text: displayText,
-        codeOrOutput: diffBuf.toString().trimRight(),
+        codeOrOutput: diffText,
         fileUri: uri.isNotEmpty ? uri : null,
-        isArtifact: ca['isArtifactFile'] == true,
-        requestFeedback: ca['isArtifactFile'] == true && reqFeedback,
+        isArtifact: isArtifactFile,
+        userFacing: isUserFacing,
+        requestFeedback: isArtifactFile && reqFeedback,
         artifactSummary: artSummary,
+        artifactUrl: parsedArtifactUrl,
         startedAt: startedAt,
         completedAt: completedAt,
         waitingForInteraction: waiting,
@@ -1167,15 +1502,26 @@ class ChatStep {
       final rawCode = wf['codeContent']?.toString() ?? '';
       final codeContent =
           rawCode.isNotEmpty ? rawCode : (wf['content']?.toString() ?? '');
+      final isUrlArtifact = isUrlArtifactUri(uri);
+      final fileName = shortFileName(uri);
+      final displayText =
+          isUrlArtifact ? stripUrlArtifactExtension(fileName) : fileName;
+      final parsedArtifactUrl =
+          isUrlArtifact ? (extractUrlArtifactTarget(codeContent) ?? '') : '';
       return ChatStep(
         index: index,
         kind: ChatStepKind.codeAction,
         rawType: rawType,
         status: status,
-        title: wf['fileCreated'] == true ? 'Create File' : 'Write File',
-        text: shortFileName(uri),
+        title: isUrlArtifact
+            ? 'Artifact'
+            : (wf['fileCreated'] == true ? 'Create File' : 'Write File'),
+        text: displayText,
         codeOrOutput: codeContent,
         fileUri: uri.isNotEmpty ? uri : null,
+        isArtifact: isUrlArtifact,
+        userFacing: isUrlArtifact,
+        artifactUrl: parsedArtifactUrl,
         startedAt: startedAt,
         completedAt: completedAt,
         waitingForInteraction: waiting,
@@ -1388,6 +1734,205 @@ class ChatStep {
       raw: json,
     );
   }
+}
+
+const int _kHeavyRawStringThreshold = 256;
+
+const Set<String> _kHeavyDuplicateRawKeys = {
+  'inlineData',
+  'inline_data',
+  'data',
+  'response',
+  'modifiedResponse',
+  'modified_response',
+  'thinking',
+  'thought',
+  'thoughtText',
+  'thought_text',
+  'combinedOutput',
+  'combined_output',
+  'output',
+  'stdout',
+  'stderr',
+  'delta',
+  'content',
+  'fileContent',
+  'file_content',
+  'originalContent',
+  'original_content',
+  'modifiedContent',
+  'modified_content',
+  'replacementContent',
+  'replacement_content',
+  'targetContent',
+  'target_content',
+  'codeContent',
+  'code_content',
+  'unifiedDiff',
+  'unified_diff',
+  'diff',
+  'resultString',
+  'result_string',
+  'toolOutput',
+  'tool_output',
+  'argumentsJson',
+  'arguments_json',
+};
+
+bool _hasHeavyDuplicateRawField(Object? value, [int depth = 0]) {
+  if (depth > 8 || value == null) return false;
+  if (value is Map) {
+    for (final entry in value.entries) {
+      final key = entry.key;
+      final v = entry.value;
+      if (v is String &&
+          v.length > _kHeavyRawStringThreshold &&
+          key is String &&
+          _kHeavyDuplicateRawKeys.contains(key)) {
+        return true;
+      }
+      if ((v is Map || v is List) && _hasHeavyDuplicateRawField(v, depth + 1)) {
+        return true;
+      }
+    }
+  } else if (value is List) {
+    for (final item in value) {
+      if ((item is Map || item is List) &&
+          _hasHeavyDuplicateRawField(item, depth + 1)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+Map<String, dynamic> _compactRawMap(Map<String, dynamic> map, [int depth = 0]) {
+  if (depth > 8) return map;
+  final out = <String, dynamic>{};
+  map.forEach((key, value) {
+    if (value is String &&
+        value.length > _kHeavyRawStringThreshold &&
+        _kHeavyDuplicateRawKeys.contains(key)) {
+      return;
+    }
+    if (value is Map<String, dynamic>) {
+      out[key] = _compactRawMap(value, depth + 1);
+    } else if (value is List) {
+      out[key] = _compactRawList(value, depth + 1);
+    } else {
+      out[key] = value;
+    }
+  });
+  return out;
+}
+
+List<dynamic> _compactRawList(List<dynamic> list, int depth) {
+  if (depth > 8) return list;
+  return [
+    for (final item in list)
+      if (item is Map<String, dynamic>)
+        _compactRawMap(item, depth + 1)
+      else if (item is List)
+        _compactRawList(item, depth + 1)
+      else
+        item,
+  ];
+}
+
+bool _stepJsonEquals(Object? a, Object? b) {
+  if (identical(a, b)) return true;
+  if (a == null || b == null) return false;
+  if (a is List && b is List) {
+    final len = a.length;
+    if (len != b.length) return false;
+    for (var i = 0; i < len; i++) {
+      if (!_stepJsonEquals(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (a is Map && b is Map) {
+    if (a.length != b.length) return false;
+    for (final key in a.keys) {
+      if (!b.containsKey(key) || !_stepJsonEquals(a[key], b[key])) return false;
+    }
+    return true;
+  }
+  return a == b;
+}
+
+/// Computes a fast, allocation-free 128-bit (two independent 53-bit-safe lanes)
+/// structural fingerprint of a JSON-compatible value. Map keys are combined in
+/// order-independent fashion (XOR + sum) so key insertion order does not affect
+/// equality, matching [jsonEquals].
+({int hi, int lo}) structuralJsonFingerprint(Object? value) {
+  var h1 = 0x811c9dc5;
+  var h2 = 0x01000193;
+
+  void mix(int v) {
+    h1 = ((h1 ^ (v & 0xffffffff)) * 0x01000193) & 0xffffffff;
+    h2 = ((h2 ^ ((v + 0x9e3779b9) & 0xffffffff)) * 0x85ebca6b) & 0xffffffff;
+  }
+
+  void mixString(String s) {
+    mix(0x53);
+    final len = s.length;
+    mix(len);
+    for (var i = 0; i < len; i++) {
+      final cu = s.codeUnitAt(i);
+      h1 = ((h1 ^ cu) * 0x01000193) & 0xffffffff;
+      h2 = ((h2 ^ (cu + i)) * 0x85ebca6b) & 0xffffffff;
+    }
+  }
+
+  void visit(Object? v) {
+    if (v == null) {
+      mix(0x00);
+    } else if (v is bool) {
+      mix(v ? 0x02 : 0x01);
+    } else if (v is int) {
+      mix(0x03);
+      mix(v);
+      mix(v >> 32);
+    } else if (v is double) {
+      mix(0x04);
+      mix(v.hashCode);
+    } else if (v is String) {
+      mixString(v);
+    } else if (v is List) {
+      mix(0x05);
+      mix(v.length);
+      for (var i = 0; i < v.length; i++) {
+        visit(v[i]);
+      }
+    } else if (v is Map) {
+      mix(0x06);
+      mix(v.length);
+      var xorHi = 0;
+      var xorLo = 0;
+      var sumHi = 0;
+      var sumLo = 0;
+      v.forEach((k, val) {
+        final kFp = structuralJsonFingerprint(k);
+        final vFp = structuralJsonFingerprint(val);
+        final eHi = ((kFp.hi * 31) ^ vFp.hi) & 0xffffffff;
+        final eLo = ((kFp.lo * 37) ^ vFp.lo) & 0xffffffff;
+        xorHi ^= eHi;
+        xorLo ^= eLo;
+        sumHi = (sumHi + eHi) & 0xffffffff;
+        sumLo = (sumLo + eLo) & 0xffffffff;
+      });
+      mix(xorHi);
+      mix(xorLo);
+      mix(sumHi);
+      mix(sumLo);
+    } else {
+      mix(0x07);
+      mix(v.hashCode);
+    }
+  }
+
+  visit(value);
+  return (hi: h1, lo: h2);
 }
 
 Map<String, dynamic>? _asStringMap(Object? value) =>
@@ -1992,4 +2537,151 @@ VoiceUserMessage? parseVoiceUserMessage(String rawText) {
     return const VoiceUserMessage(lines: []);
   }
   return VoiceUserMessage(lines: lines, extraText: stripped);
+}
+
+class SuggestedUserInput {
+  const SuggestedUserInput({
+    required this.text,
+    this.stepIndex = 0,
+    this.predictionId = '',
+  });
+
+  final String text;
+  final int stepIndex;
+  final String predictionId;
+
+  bool get isEmpty => text.trim().isEmpty;
+
+  factory SuggestedUserInput.fromJson(
+    String cascadeId,
+    Map<String, dynamic> json,
+  ) {
+    final text = (json['suggestedUserInput'] ??
+            json['suggested_user_input'] ??
+            json['text'] ??
+            '')
+        .toString()
+        .trim();
+    final stepIndex =
+        ((json['stepIndex'] ?? json['step_index']) as num?)?.toInt() ?? 0;
+    return SuggestedUserInput(
+      text: text,
+      stepIndex: stepIndex,
+      predictionId: '$cascadeId:$stepIndex',
+    );
+  }
+}
+
+class InputCompletionResult {
+  const InputCompletionResult({
+    required this.completionId,
+    this.startOffset = 0,
+    this.endOffset = 0,
+    this.replacement = '',
+    this.outputTextId = '',
+  });
+
+  final String completionId;
+  final int startOffset;
+  final int endOffset;
+  final String replacement;
+  final String outputTextId;
+
+  bool get isEmpty => replacement.isEmpty;
+
+  factory InputCompletionResult.fromJson(
+    Map<String, dynamic> json, {
+    String fallbackCompletionId = '',
+  }) => InputCompletionResult(
+    completionId:
+        (json['completionId'] ?? json['completion_id'] ?? fallbackCompletionId)
+            .toString()
+            .trim(),
+    startOffset:
+        ((json['startOffset'] ?? json['start_offset']) as num?)?.toInt() ?? 0,
+    endOffset:
+        ((json['endOffset'] ?? json['end_offset']) as num?)?.toInt() ?? 0,
+    replacement: (json['replacement'] ?? '').toString(),
+    outputTextId:
+        (json['outputTextId'] ?? json['output_text_id'] ?? '').toString(),
+  );
+}
+
+class ConversationChapter {
+  const ConversationChapter({
+    required this.startStepIndex,
+    required this.endStepIndexExclusive,
+    required this.title,
+    this.generatedAt,
+  });
+
+  final int startStepIndex;
+  final int endStepIndexExclusive;
+  final String title;
+  final DateTime? generatedAt;
+
+  bool containsStep(int stepIndex) =>
+      stepIndex >= startStepIndex && stepIndex < endStepIndexExclusive;
+
+  factory ConversationChapter.fromJson(Map<String, dynamic> json) =>
+      ConversationChapter(
+        startStepIndex:
+            ((json['startStepIndex'] ?? json['start_step_index']) as num?)
+                ?.toInt() ??
+            0,
+        endStepIndexExclusive:
+            ((json['endStepIndexExclusive'] ??
+                        json['end_step_index_exclusive'])
+                    as num?)
+                ?.toInt() ??
+            0,
+        title: (json['title'] ?? '').toString().trim(),
+        generatedAt: DateTime.tryParse(
+          (json['generatedAt'] ?? json['generated_at'] ?? '').toString(),
+        ),
+      );
+}
+
+class TrajectoryTurnSummary {
+  const TrajectoryTurnSummary({
+    required this.stepIndex,
+    this.turnNumber = 0,
+    this.title = '',
+    this.userPrompt = '',
+    this.assistantSummary = '',
+    this.stepCount = 0,
+  });
+
+  final int stepIndex;
+  final int turnNumber;
+  final String title;
+  final String userPrompt;
+  final String assistantSummary;
+  final int stepCount;
+
+  factory TrajectoryTurnSummary.fromJson(Map<String, dynamic> json) {
+    final steps = json['steps'] as List<dynamic>? ?? const [];
+    return TrajectoryTurnSummary(
+      stepIndex:
+          ((json['stepIndex'] ?? json['startStepIndex'] ?? json['step_index'])
+                  as num?)
+              ?.toInt() ??
+          0,
+      turnNumber:
+          ((json['turnNumber'] ?? json['turnIndex'] ?? json['turn_number'])
+                  as num?)
+              ?.toInt() ??
+          0,
+      title: (json['title'] ?? json['chapterTitle'] ?? '').toString().trim(),
+      userPrompt: (json['userPrompt'] ?? json['userInput'] ?? '')
+          .toString()
+          .trim(),
+      assistantSummary: (json['assistantSummary'] ?? json['summary'] ?? '')
+          .toString()
+          .trim(),
+      stepCount:
+          ((json['stepCount'] ?? json['step_count']) as num?)?.toInt() ??
+          steps.length,
+    );
+  }
 }

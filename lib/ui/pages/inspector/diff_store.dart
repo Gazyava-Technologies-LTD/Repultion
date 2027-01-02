@@ -30,6 +30,32 @@ class ReviewDiffStore {
 
   String? selectedDiffUri;
   int? selectedTurnStepIndex;
+  final Map<int, List<FileDiffItem>> serverTurnDiffsByStep = {};
+  int _turnDiffRequestSeq = 0;
+
+  void selectTurn(int? stepIndex) {
+    selectedTurnStepIndex = stepIndex;
+    if (stepIndex == null || serverTurnDiffsByStep.containsKey(stepIndex)) {
+      return;
+    }
+    final ctrl = readController();
+    final cascadeId = ctrl.activeCascadeId;
+    if (cascadeId == null || cascadeId.isEmpty) return;
+    final reqSeq = ++_turnDiffRequestSeq;
+    unawaited(
+      ctrl.getTurnDiff(stepIndex, cascadeId: cascadeId).then((result) {
+        if (!isMounted() ||
+            reqSeq != _turnDiffRequestSeq ||
+            readController().activeCascadeId != cascadeId) {
+          return;
+        }
+        if (result != null && result.fileDiffs.isNotEmpty) {
+          serverTurnDiffsByStep[stepIndex] = result.fileDiffs;
+          onChanged();
+        }
+      }),
+    );
+  }
   final Set<String> collapsedDiffUris = {};
   final Map<String, ReviewDiffSnapshot> acceptedDiffsByUri = {};
   GlobalKey<VirtualizedReviewDiffListState> reviewListKey = GlobalKey();
@@ -222,6 +248,8 @@ class ReviewDiffStore {
     if (reviewScope != _reviewScope) {
       _reviewScope = reviewScope;
       selectedTurnStepIndex = null;
+      serverTurnDiffsByStep.clear();
+      _turnDiffRequestSeq++;
       selectedDiffUri = null;
       collapsedDiffUris.clear();
       acceptedDiffsByUri.clear();

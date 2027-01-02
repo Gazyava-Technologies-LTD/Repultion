@@ -194,6 +194,15 @@ mixin ChatApi {
 
   bool get loadingConversation => conversationState.loadingConversation;
 
+  bool get loadingOlderSteps => conversationState.loadingOlderSteps;
+
+  bool get hasOlderSteps => conversationState.hasOlderSteps;
+
+  int get activeEarliestLoadedStepIndex =>
+      conversationState.activeEarliestLoadedStepIndex;
+
+  int get activeTotalStepCount => conversationState.activeTotalStepCount;
+
   List<ChatStep> get activeSteps => conversationState.activeSteps;
 
   List<ChatStep> get activeVisibleSteps => conversationState.activeVisibleSteps;
@@ -420,6 +429,14 @@ mixin ChatApi {
   Future<void> reloadActiveConversation() =>
       chatController.reloadActiveConversation();
 
+  Future<bool> loadOlderTrajectorySteps({
+    int pageSize = 50,
+    bool split = false,
+  }) => chatController.loadOlderTrajectorySteps(
+    pageSize: pageSize,
+    split: split,
+  );
+
   void startNewDraft({ProjectItem? project, bool preserveDraft = false}) =>
       chatController.startNewDraft(
         project: project,
@@ -428,6 +445,9 @@ mixin ChatApi {
 
   Future<String?> createNewConversation({String? workspaceUri}) =>
       chatController.createNewConversation(workspaceUri: workspaceUri);
+
+  Future<List<RevertFilePreview>> getRevertPreview(int stepIndex) =>
+      chatController.getRevertPreview(stepIndex);
 
   Future<bool> revertToStep(int stepIndex, {bool conversationOnly = false}) =>
       chatController.revertToStep(
@@ -503,6 +523,9 @@ mixin ChatApi {
 
   Future<void> cancelActiveCascade() => chatController.cancelActiveCascade();
 
+  Future<List<String>> forceStopCascadeTree({String? cascadeId}) =>
+      chatController.forceStopCascadeTree(cascadeId: cascadeId);
+
   Future<void> deleteConversation(String cascadeId) =>
       chatController.deleteConversation(cascadeId);
 
@@ -528,6 +551,23 @@ mixin ChatApi {
   Future<void> checkExpiredAnsweredInteractions() =>
       chatController.checkExpiredAnsweredInteractions();
 
+  @visibleForTesting
+  Completer<void> beginStartCascadeBarrier(String cascadeId) =>
+      conversationState.beginStartCascadeBarrier(cascadeId);
+
+  Future<void> warmUpCloudEnvironment(
+    String cascadeId, {
+    String? projectId,
+    bool force = false,
+  }) => chatController.warmUpCloudEnvironment(
+    cascadeId,
+    projectId: projectId,
+    force: force,
+  );
+
+  Future<void> prepareSpareEnvironment({bool force = false}) =>
+      chatController.prepareSpareEnvironment(force: force);
+
   Future<void> respondToInteraction({
     required int stepIndex,
     required Map<String, dynamic> interactionPayload,
@@ -539,6 +579,176 @@ mixin ChatApi {
   );
 
   Future<void> refreshActiveDiffs() => chatController.refreshActiveDiffs();
+
+  Future<TurnDiffResult?> getTurnDiff(
+    int stepIndex, {
+    String? cascadeId,
+    bool statsOnly = false,
+    List<String>? fileUris,
+  }) => chatController.getTurnDiff(
+    stepIndex,
+    cascadeId: cascadeId,
+    statsOnly: statsOnly,
+    fileUris: fileUris,
+  );
+
+  Future<bool> endBattleMode({
+    required String sourceConversationId,
+    String winnerConversationId = '',
+    String endType = 'BATTLE_END_TYPE_WINNER',
+    String mergeStrategy = 'MERGE_STRATEGY_SAFE_MERGE',
+    bool forceStopRunning = true,
+  }) => chatController.endBattleMode(
+    sourceConversationId: sourceConversationId,
+    winnerConversationId: winnerConversationId,
+    endType: endType,
+    mergeStrategy: mergeStrategy,
+    forceStopRunning: forceStopRunning,
+  );
+
+  Future<BattleModeInfo?> eliminateBattleModeArm({
+    required String sourceConversationId,
+    required String eliminatedConversationId,
+  }) => chatController.eliminateBattleModeArm(
+    sourceConversationId: sourceConversationId,
+    eliminatedConversationId: eliminatedConversationId,
+  );
+
+  Future<List<VcsChangeItem>> getBattleWorktreeDiff({
+    required String armWorkspaceUri,
+    required String parentWorkspaceUri,
+  }) => chatController.getBattleWorktreeDiff(
+    armWorkspaceUri: armWorkspaceUri,
+    parentWorkspaceUri: parentWorkspaceUri,
+  );
+
+  Future<ImportedProjectResult?> importProjectFromUrl({
+    required String blobId,
+    required String signature,
+    String gcpGroupName = '',
+  }) => chatController.importProjectFromUrl(
+    blobId: blobId,
+    signature: signature,
+    gcpGroupName: gcpGroupName,
+  );
+
+  Future<String?> createTrajectoryShare(
+    String cascadeId, {
+    String? shareStatus,
+  }) => chatController.createTrajectoryShare(
+    cascadeId,
+    shareStatus: shareStatus,
+  );
+
+  Future<String?> loadSharedTrajectory(
+    String path, {
+    bool openAfterLoad = true,
+  }) => chatController.loadSharedTrajectory(
+    path,
+    openAfterLoad: openAfterLoad,
+  );
+
+  Future<SuggestedUserInput?> getSuggestedUserInput({String? cascadeId}) =>
+      chatController.getSuggestedUserInput(cascadeId: cascadeId);
+
+  Future<InputCompletionResult?> getInputCompletion({
+    required String content,
+    required int cursor,
+    String? cascadeId,
+    String? completionId,
+  }) => chatController.getInputCompletion(
+    content: content,
+    cursor: cursor,
+    cascadeId: cascadeId,
+    completionId: completionId,
+  );
+
+  Future<void> sendInputCompletionFeedback({
+    required String completionId,
+    required int feedback,
+    int durationMs = 0,
+    String outputTextId = '',
+  }) => chatController.sendInputCompletionFeedback(
+    completionId: completionId,
+    feedback: feedback,
+    durationMs: durationMs,
+    outputTextId: outputTextId,
+  );
+
+  List<ConversationChapter> get activeChapters =>
+      chatController.chaptersForConversation(activeCascadeId);
+
+  List<ConversationChapter> chaptersForConversation(String? cascadeId) =>
+      chatController.chaptersForConversation(cascadeId);
+
+  Future<List<ConversationChapter>> getChapterTitles(
+    List<({int startStepIndex, int endStepIndexExclusive})> ranges, {
+    String? cascadeId,
+  }) => chatController.getChapterTitles(ranges, cascadeId: cascadeId);
+
+  Future<List<TrajectoryTurnSummary>> getTrajectoryTurns({
+    List<int> stepIndices = const [],
+    String? cascadeId,
+  }) => chatController.getTrajectoryTurns(
+    stepIndices: stepIndices,
+    cascadeId: cascadeId,
+  );
+
+  Future<bool> sendAgentMessage({
+    required String recipient,
+    required String content,
+    String? senderId,
+    String displayTitle = '',
+    Map<String, dynamic>? sourceMetadata,
+  }) => chatController.sendAgentMessage(
+    recipient: recipient,
+    content: content,
+    senderId: senderId,
+    displayTitle: displayTitle,
+    sourceMetadata: sourceMetadata,
+  );
+
+  Future<bool> cancelAgentTurn({
+    required String agentId,
+    required String sessionId,
+    String threadId = '',
+    String? queueAction,
+  }) => chatController.cancelAgentTurn(
+    agentId: agentId,
+    sessionId: sessionId,
+    threadId: threadId,
+    queueAction: queueAction,
+  );
+
+  Future<bool> deleteAgentMessage({
+    required String conversationId,
+    required String messageId,
+  }) => chatController.deleteAgentMessage(
+    conversationId: conversationId,
+    messageId: messageId,
+  );
+
+  Future<FileDiffItem?> getCodeActionDiff(int stepIndex, {String? cascadeId}) =>
+      chatController.getCodeActionDiff(stepIndex, cascadeId: cascadeId);
+
+  Future<List<BackgroundTaskItem>> refreshBackgroundTasks({
+    String? cascadeId,
+  }) => chatController.refreshBackgroundTasks(cascadeId: cascadeId);
+
+  Future<String?> saveMediaAsArtifact({
+    required String mimeType,
+    String inlineDataBase64 = '',
+    String uri = '',
+    String description = '',
+  }) => chatController.saveMediaAsArtifact(
+    mimeType: mimeType,
+    inlineDataBase64: inlineDataBase64,
+    uri: uri,
+    description: description,
+  );
+
+  Future<bool> deleteMediaArtifact(String uri) =>
+      chatController.deleteMediaArtifact(uri);
 
   void selectSplitModel(ModelOption model) => splitChat.selectSplitModel(model);
 
@@ -552,6 +762,21 @@ mixin ChatApi {
 
   void closeSplitConversation({bool notify = true}) =>
       splitChat.closeSplitConversation(notify: notify);
+
+  List<String> get extraPaneCascadeIds => splitChat.extraPaneCascadeIds;
+
+  int get openConversationPaneCount => splitChat.openConversationPaneCount;
+
+  Future<void> pinConversationToMultiPane(String cascadeId) =>
+      splitChat.pinConversationToMultiPane(cascadeId);
+
+  void unpinConversationFromMultiPane(String cascadeId) =>
+      splitChat.unpinConversationFromMultiPane(cascadeId);
+
+  Future<void> promoteExtraPaneToSplit(String cascadeId) =>
+      splitChat.promoteExtraPaneToSplit(cascadeId);
+
+  void clearExtraConversationPanes() => splitChat.clearExtraConversationPanes();
 
   Future<void> cancelSplitRun() => splitChat.cancelSplitRun();
 

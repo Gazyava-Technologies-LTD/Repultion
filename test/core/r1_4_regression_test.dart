@@ -318,10 +318,10 @@ void main() {
       'AGENT_PERMISSION_PRESET_MANUAL',
       saveAsGlobal: true,
     );
-    await pumpUntil(() => updates.length == 2);
 
     updates[0].completeError(StateError('draft 1 failed'));
     await saveDraft1;
+    await pumpUntil(() => updates.length == 2);
     updates[1].completeError(StateError('draft 2 failed'));
     await saveDraft2;
 

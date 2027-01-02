@@ -145,10 +145,18 @@ class TrajectoryController {
     _activeSync = sync;
     final seq = ++_activeSyncSeq;
     final previous = Map<int, ChatStep>.of(_state.activeStepsByIndex);
+    final requestedOffset = _state.hasOlderSteps
+        ? _state.activeEarliestLoadedStepIndex
+        : 0;
     try {
       final stepsResp = await _rpc(
         'GetCascadeTrajectorySteps',
-        {'cascadeId': cascadeId},
+        {
+          'cascadeId': cascadeId,
+          if (requestedOffset > 0) 'stepOffset': requestedOffset,
+          if (requestedOffset > 0)
+            'trajectoryVerbosity': 'CLIENT_TRAJECTORY_VERBOSITY_PROD_UI',
+        },
         kLanguageServerService,
         const Duration(seconds: 15),
       );
@@ -162,15 +170,26 @@ class TrajectoryController {
       final rawSteps = rawStepsField is List<dynamic>
           ? rawStepsField
           : (rawStepsField == null ? const [] : null);
+      final effectiveOffset =
+          (requestedOffset > 0 &&
+              rawSteps != null &&
+              previous.isNotEmpty &&
+              rawSteps.length > previous.length + 16 &&
+              rawSteps.length >= (_state.activeTotalStepCount > 0
+                  ? _state.activeTotalStepCount
+                  : requestedOffset + previous.length))
+          ? 0
+          : requestedOffset;
       var stepsChanged = false;
       var cloudSnapshotLagsStream = false;
       final isCloud = _readActiveIsCloud();
       if (rawSteps != null) {
-        for (var i = 0; i < rawSteps.length; i++) {
-          final item = rawSteps[i];
+        for (var j = 0; j < rawSteps.length; j++) {
+          final i = effectiveOffset + j;
+          final item = rawSteps[j];
           if (item is Map<String, dynamic> &&
               identical(_state.activeStepsByIndex[i], previous[i]) &&
-              !jsonEquals(previous[i]?.raw, item)) {
+              !(previous[i]?.matchesRawJson(item) ?? false)) {
             final resolved = _state.resolveIncomingStep(
               cascadeId,
               i,
@@ -204,9 +223,10 @@ class TrajectoryController {
             !_state.stateFor(cascadeId).idle ||
             _readActiveIsRunning() ||
             _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
+        final endExclusive = effectiveOffset + rawSteps.length;
         final trailingIndices = [
           for (final idx in _state.activeStepsByIndex.keys)
-            if (idx >= rawSteps.length &&
+            if (idx >= endExclusive &&
                 previous.containsKey(idx) &&
                 identical(_state.activeStepsByIndex[idx], previous[idx]))
               idx,
@@ -266,9 +286,7 @@ class TrajectoryController {
               .where((c) => c.cascadeId == cascadeId)
               .firstOrNull;
       final lastStep = _state.activeStepsByIndex.isNotEmpty
-          ? _state.activeStepsByIndex[_state.activeStepsByIndex.keys.reduce(
-              (a, b) => a > b ? a : b,
-            )]
+          ? _state.activeStepsByIndex[_state.activeStepsByIndex.lastKey()!]
           : null;
       final summaryCoversLastStep =
           lastStep?.kind != ChatStepKind.userInput ||
@@ -362,7 +380,7 @@ class TrajectoryController {
           final item = rawSteps[i];
           if (item is Map<String, dynamic> &&
               identical(_state.splitStepsByIndex[i], previous[i]) &&
-              !jsonEquals(previous[i]?.raw, item)) {
+              !(previous[i]?.matchesRawJson(item) ?? false)) {
             final resolved = _state.resolveIncomingStep(
               cascadeId,
               i,
@@ -421,9 +439,7 @@ class TrajectoryController {
       if (_state.activeCascadeId != cascadeId) {
         final summary = _state.summaryFor(cascadeId);
         final lastStep = _state.splitStepsByIndex.isNotEmpty
-            ? _state.splitStepsByIndex[_state.splitStepsByIndex.keys.reduce(
-                (a, b) => a > b ? a : b,
-              )]
+            ? _state.splitStepsByIndex[_state.splitStepsByIndex.lastKey()!]
             : null;
         final summaryCoversLastStep =
             lastStep?.kind != ChatStepKind.userInput ||
@@ -573,7 +589,7 @@ class TrajectoryController {
       _state.stepTokenUsage.clear();
     }
     final fallbackMaxStep = _state.activeStepsByIndex.isNotEmpty
-        ? _state.activeStepsByIndex.keys.reduce((a, b) => a > b ? a : b)
+        ? _state.activeStepsByIndex.lastKey()!
         : -1;
     for (var i = 0; i < list.length; i++) {
       final item = list[i];
@@ -719,6 +735,13 @@ class TrajectoryController {
         splitId,
         extractTrajectoryId(mainUpd) ?? extractTrajectoryId(update),
       );
+      if (_state.applyArtifactSnapshotsUpdate(
+        splitId,
+        update['artifactSnapshotsUpdate'] ??
+            update['artifact_snapshots_update'],
+      )) {
+        slices.add(ChangeSlice.splitConversation);
+      }
       final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
       final fullyIdle = mainUpd?['fullyIdle'] ?? update['fullyIdle'];
       if (update.containsKey('activeHook') ||
@@ -747,11 +770,12 @@ class TrajectoryController {
       var newUserStep = false;
       var userStepUpdated = false;
       var waitingStep = false;
+      var splitStepsMutated = false;
       for (final (index: stepIdx, raw: stepMap) in _indexedSteps(
         mainUpd?['stepsUpdate'],
       )) {
         final previousStep = _state.splitStepsByIndex[stepIdx];
-        if (previousStep != null && jsonEquals(previousStep.raw, stepMap)) {
+        if (previousStep != null && previousStep.matchesRawJson(stepMap)) {
           if (previousStep.waitingForInteraction &&
               !_state.isInteractionAnswered(splitId, stepIdx) &&
               _state.canRespondToInteraction(splitId, stepIdx)) {
@@ -780,6 +804,7 @@ class TrajectoryController {
           }
         }
         _state.splitStepsByIndex[stepIdx] = step;
+        splitStepsMutated = true;
         _state.invalidateSteps(split: true);
         _queue.recordKnownStepUpdate(splitId, stepIdx, step);
         if (ChatStep.isTerminalStepStatus(step.status)) {
@@ -817,7 +842,9 @@ class TrajectoryController {
           }
         }
       }
-      _state.observeStepsModel(splitId, _state.splitStepsByIndex.values);
+      if (splitStepsMutated) {
+        _state.observeStepsModel(splitId, _state.splitSteps);
+      }
       final splitGenUpd = switch (mainUpd?['generatorMetadatasUpdate']) {
         final Map<String, dynamic> m => m,
         _ => null,
@@ -905,6 +932,13 @@ class TrajectoryController {
         activeId,
         extractTrajectoryId(mainUpd) ?? extractTrajectoryId(update),
       );
+      if (_state.applyArtifactSnapshotsUpdate(
+        activeId,
+        update['artifactSnapshotsUpdate'] ??
+            update['artifact_snapshots_update'],
+      )) {
+        slices.add(ChangeSlice.mainConversation);
+      }
       final fullyIdle = mainUpd?['fullyIdle'] ?? update['fullyIdle'];
       final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
       final nextOpenElsewhere = ConversationState.parseOpenElsewhereUpdate(
@@ -949,13 +983,22 @@ class TrajectoryController {
       var newUserStep = false;
       var userStepUpdated = false;
       var waitingStep = false;
+      var activeStepsMutated = false;
       final wasLoading = _state.loadingConversation;
       if (mainUpd != null) {
+        final stepsUpd = mainUpd['stepsUpdate'];
+        if (stepsUpd is Map) {
+          final totalLen =
+              (stepsUpd['totalLength'] ?? stepsUpd['total_length']) as num?;
+          if (totalLen != null && totalLen.toInt() > _state.activeTotalStepCount) {
+            _state.activeTotalStepCount = totalLen.toInt();
+          }
+        }
         for (final (index: stepIdx, raw: stepMap) in _indexedSteps(
-          mainUpd['stepsUpdate'],
+          stepsUpd,
         )) {
           final previousStep = _state.activeStepsByIndex[stepIdx];
-          if (previousStep != null && jsonEquals(previousStep.raw, stepMap)) {
+          if (previousStep != null && previousStep.matchesRawJson(stepMap)) {
             if (previousStep.waitingForInteraction &&
                 !_state.isInteractionAnswered(activeId, stepIdx) &&
                 _state.canRespondToInteraction(activeId, stepIdx)) {
@@ -991,6 +1034,7 @@ class TrajectoryController {
             }
           }
           _state.activeStepsByIndex[stepIdx] = parsedStep;
+          activeStepsMutated = true;
           _state.invalidateSteps(split: false);
           _queue.recordKnownStepUpdate(activeId, stepIdx, parsedStep);
           if (ChatStep.isTerminalStepStatus(parsedStep.status)) {
@@ -1035,7 +1079,9 @@ class TrajectoryController {
             }
           }
         }
-        _state.observeStepsModel(activeId, _state.activeStepsByIndex.values);
+        if (activeStepsMutated) {
+          _state.observeStepsModel(activeId, _state.activeSteps);
+        }
         final genUpd = switch (mainUpd['generatorMetadatasUpdate']) {
           final Map<String, dynamic> m => m,
           _ => null,

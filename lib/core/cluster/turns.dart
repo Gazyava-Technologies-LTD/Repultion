@@ -3,7 +3,6 @@ import 'dart:async';
 import '../agy_ffi.dart';
 import '../diag_reporter.dart';
 import '../models.dart';
-import '../session.dart' show jsonEquals;
 
 import 'host.dart';
 import 'models.dart';
@@ -368,7 +367,7 @@ class ClusterTurns {
           final raw = rawSteps[i];
           if (idx != null && raw is Map<String, dynamic>) {
             final prev = steps[idx];
-            if (prev != null && jsonEquals(prev.raw, raw)) {
+            if (prev != null && prev.matchesRawJson(raw)) {
               continue;
             }
             anyRawChanged = true;
@@ -512,9 +511,6 @@ class ClusterTurns {
         },
       );
 
-      final plannerModeEnum = isCoordinator || _controller.plannerMode == 'fast'
-          ? 'CONVERSATIONAL_PLANNER_MODE_NO_PLANNING'
-          : 'CONVERSATIONAL_PLANNER_MODE_DEFAULT';
       final effectivePreset = isCoordinator
           ? 'AGENT_PERMISSION_PRESET_AUTO'
           : workspaceMode == HarnessWorkspaceMode.readOnly
@@ -538,10 +534,7 @@ class ClusterTurns {
           'plannerConfig': {
             'planModel': ?startModelEnum,
             'requestedModel': ?plannerRequestedModel,
-            'conversational': {
-              'plannerMode': plannerModeEnum,
-              'agenticMode': !isCoordinator,
-            },
+            'supportsLatexRendering': true,
             'toolConfig': {
               'permissionConfig': {
                 'effectivePermissionPreset': effectivePreset,
@@ -551,6 +544,16 @@ class ClusterTurns {
                   'autoExecutionPolicy': autoExecPolicy,
                 },
               },
+            },
+          },
+          'conversationHistoryConfig': const <String, dynamic>{},
+        },
+        'customAgentSpec': {
+          'builtinAgent': {
+            'defaultAgent': {
+              'isGoogle': false,
+              'isInteractive': !isCoordinator,
+              'surface': 'AGENT_SURFACE_HUB',
             },
           },
         },
@@ -608,7 +611,7 @@ class ClusterTurns {
               final item = raw[i];
               if (item is Map<String, dynamic>) {
                 final prev = steps[i];
-                if (prev != null && jsonEquals(prev.raw, item)) {
+                if (prev != null && prev.matchesRawJson(item)) {
                   continue;
                 }
                 anyRawChanged = true;

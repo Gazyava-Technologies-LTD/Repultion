@@ -41,7 +41,7 @@ class PluginController {
     required this._updateClientSettings,
     required this._callFindPluginForMcpServer,
     required this._readSelectedModelOption,
-    required this._buildSlashCommandCascadeConfig,
+    required this._buildSlashCommandRequest,
   });
 
   final ServerSession _session;
@@ -72,7 +72,7 @@ class PluginController {
   final PluginItem? Function(McpServerItem) _callFindPluginForMcpServer;
   final ModelOption? Function() _readSelectedModelOption;
   final Map<String, dynamic> Function(ModelOption model)
-  _buildSlashCommandCascadeConfig;
+  _buildSlashCommandRequest;
 
   late final access = PluginAccess(
     session: _session,
@@ -128,6 +128,8 @@ class PluginController {
   List<CustomizationItem> _skills = const [];
   List<CustomizationItem> _rules = const [];
   List<CustomizationItem> _workflows = const [];
+  List<CustomizationStateItem> _customizationStates = const [];
+  List<ContextProviderInfo> _contextProviders = const [];
 
   CustomizationTokenBase _customizationTokenBase =
       const CustomizationTokenBase();
@@ -146,6 +148,206 @@ class PluginController {
   List<CustomizationItem> get skills => _skills;
   List<CustomizationItem> get rules => _rules;
   List<CustomizationItem> get workflows => _workflows;
+  List<CustomizationStateItem> get customizationStates => _customizationStates;
+  List<ContextProviderInfo> get contextProviders => _contextProviders;
+
+  Future<ExternalAgentMigrationsResult?> detectExternalAgentMigrations() async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return null;
+    try {
+      final resp = await _rpc('DetectExternalAgentMigrations', const {});
+      return ExternalAgentMigrationsResult.fromJson(resp);
+    } catch (e) {
+      _reportCaught('AGENT_MIGRATIONS', e, null, 'DEBUG');
+      return null;
+    }
+  }
+
+  Future<bool> importExternalAgentMigrations({
+    List<String> selectedItemIds = const [],
+    List<String> selectedSessionIds = const [],
+  }) async {
+    if (_session.disposed ||
+        !_session.serverStatus.isRunning ||
+        (selectedItemIds.isEmpty && selectedSessionIds.isEmpty)) {
+      return false;
+    }
+    final context = _session.serverContext;
+    try {
+      await _rpc('ImportExternalAgentMigrations', {
+        'selectedItemIds': selectedItemIds,
+        'selectedSessionIds': selectedSessionIds,
+      });
+      if (_session.disposed || context != _session.serverContext) return true;
+      unawaited(_callRefreshCustomizations());
+      unawaited(_callRefreshPlugins());
+      return true;
+    } catch (e) {
+      if (!_session.disposed && context == _session.serverContext) {
+        _session.lastError = 'ImportExternalAgentMigrations failed: $e';
+        _notify({ChangeSlice.extensions}, shellVisible: true);
+      }
+      return false;
+    }
+  }
+
+  Future<List<ContextProviderInfo>> refreshContextProviders() async {
+    if (_session.disposed || !_session.serverStatus.isRunning) {
+      return const [];
+    }
+    final context = _session.serverContext;
+    try {
+      final resp = await _rpc('ListContextProviders', const {});
+      if (_session.disposed || context != _session.serverContext) {
+        return const [];
+      }
+      _contextProviders = rpcItems(
+        resp['providers'],
+        ContextProviderInfo.fromJson,
+      );
+      _notify({ChangeSlice.extensions});
+      return _contextProviders;
+    } catch (e) {
+      _reportCaught('CONTEXT_PROVIDERS', e, null, 'DEBUG');
+      return _contextProviders;
+    }
+  }
+
+  Future<ContextSearchResult?> searchContext({
+    required String providerId,
+    String query = '',
+    String pageToken = '',
+  }) async {
+    final pid = providerId.trim();
+    if (_session.disposed || pid.isEmpty || !_session.serverStatus.isRunning) {
+      return null;
+    }
+    try {
+      final resp = await _rpc('SearchContext', {
+        'providerId': pid,
+        'query': query,
+        if (pageToken.isNotEmpty) 'pageToken': pageToken,
+      });
+      return ContextSearchResult.fromJson(resp);
+    } catch (e) {
+      _reportCaught('SEARCH_CONTEXT', e, null, 'DEBUG');
+      return null;
+    }
+  }
+
+  Future<ContextProviderItem?> resolveContextUri({
+    required String providerId,
+    required String uri,
+  }) async {
+    final pid = providerId.trim();
+    final trimmedUri = uri.trim();
+    if (_session.disposed ||
+        pid.isEmpty ||
+        trimmedUri.isEmpty ||
+        !_session.serverStatus.isRunning) {
+      return null;
+    }
+    try {
+      final resp = await _rpc('ResolveContextUri', {
+        'providerId': pid,
+        'uri': trimmedUri,
+      });
+      final raw = resp['item'];
+      if (raw is Map<String, dynamic>) {
+        return ContextProviderItem.fromJson(raw);
+      }
+      return null;
+    } catch (e) {
+      _reportCaught('RESOLVE_CONTEXT', e, null, 'DEBUG');
+      return null;
+    }
+  }
+
+  Future<List<CustomizationStateItem>> refreshCustomizationStates({
+    List<String>? workspaceUris,
+  }) async {
+    if (_session.disposed || !_session.serverStatus.isRunning) {
+      return const [];
+    }
+    final context = _session.serverContext;
+    try {
+      final resp = await _rpc(
+        'GetCustomizationStates',
+        {'workspaceUris': workspaceUris ?? _activePluginWorkspaceUris},
+        kLanguageServerService,
+        const Duration(seconds: 15),
+      );
+      if (_session.disposed || context != _session.serverContext) {
+        return const [];
+      }
+      _customizationStates = rpcItems(
+        resp['states'],
+        CustomizationStateItem.fromJson,
+      );
+      _notify({ChangeSlice.extensions});
+      return _customizationStates;
+    } catch (e) {
+      _reportCaught('CUSTOMIZATION_STATES', e, null, 'DEBUG');
+      return _customizationStates;
+    }
+  }
+
+  Future<bool> updateCustomization({
+    required String path,
+    required String operation,
+    Map<String, dynamic>? agent,
+    Map<String, dynamic>? plugin,
+  }) async {
+    if (_session.disposed ||
+        path.trim().isEmpty ||
+        !_session.serverStatus.isRunning) {
+      return false;
+    }
+    final context = _session.serverContext;
+    try {
+      await _rpc('UpdateCustomization', {
+        'path': path.trim(),
+        'operation': operation,
+        'agent': ?agent,
+        'plugin': ?plugin,
+      });
+      if (_session.disposed || context != _session.serverContext) return true;
+      unawaited(_callRefreshCustomizations());
+      unawaited(refreshCustomizationStates());
+      return true;
+    } catch (e) {
+      if (!_session.disposed && context == _session.serverContext) {
+        _session.lastError = 'UpdateCustomization failed: $e';
+        _notify({ChangeSlice.extensions}, shellVisible: true);
+      }
+      return false;
+    }
+  }
+
+  Future<bool> deleteSkill(String skillId) async {
+    final trimmed = skillId.trim();
+    if (_session.disposed ||
+        trimmed.isEmpty ||
+        !_session.serverStatus.isRunning) {
+      return false;
+    }
+    final context = _session.serverContext;
+    try {
+      await _rpc('DeleteSkill', {'skillId': trimmed});
+      if (_session.disposed || context != _session.serverContext) return true;
+      _skills = List.unmodifiable(
+        _skills.where((s) => s.name != trimmed && s.path != trimmed),
+      );
+      _notify({ChangeSlice.extensions});
+      unawaited(_callRefreshCustomizations());
+      return true;
+    } catch (e) {
+      if (!_session.disposed && context == _session.serverContext) {
+        _session.lastError = 'DeleteSkill failed: $e';
+        _notify({ChangeSlice.extensions}, shellVisible: true);
+      }
+      return false;
+    }
+  }
 
   CustomizationTokenBase get customizationTokenBase => _customizationTokenBase;
 
@@ -1030,6 +1232,8 @@ class PluginController {
     _workflows = const [];
     _customizationTokenBase = const CustomizationTokenBase();
     _triggers = const [];
+    _nativeMemories = null;
+    _onboardingPersonas = null;
     _plugins = const [];
     _pluginsLoading = true;
     _sidecars = const [];
@@ -1069,8 +1273,8 @@ class PluginController {
       }
       return;
     }
-    final cascadeConfig = _buildSlashCommandCascadeConfig(model);
-    final configKey = jsonEncode(cascadeConfig);
+    final slashRequest = _buildSlashCommandRequest(model);
+    final configKey = jsonEncode(slashRequest);
     if (!force &&
         (configKey == _lastSlashConfigKey ||
             configKey == _inFlightSlashConfigKey)) {
@@ -1086,9 +1290,7 @@ class PluginController {
     final request = ++_slashCommandsRequest;
     _inFlightSlashConfigKey = configKey;
     try {
-      final cmds = await _rpc('GetSlashCommands', {
-        'cascadeConfig': cascadeConfig,
-      });
+      final cmds = await _rpc('GetSlashCommands', slashRequest);
       if (_session.disposed ||
           context != _session.serverContext ||
           request != _slashCommandsRequest) {
@@ -1139,5 +1341,138 @@ class PluginController {
     _togglingPluginKeys.clear();
     _uninstallingPluginKeys.clear();
     _managingSidecarIds.clear();
+    _nativeMemories = null;
+    _onboardingPersonas = null;
+  }
+
+  OnboardingPersonasResult? _onboardingPersonas;
+  OnboardingPersonasResult? get onboardingPersonas => _onboardingPersonas;
+
+  Future<OnboardingPersonasResult?> refreshOnboardingPersonas() async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return null;
+    final context = _session.serverContext;
+    try {
+      final resp = await _rpc('GetOnboardingPersonas');
+      if (_session.disposed || context != _session.serverContext) return null;
+      final parsed = OnboardingPersonasResult.fromJson(resp);
+      _onboardingPersonas = parsed;
+      _notify({ChangeSlice.extensions, ChangeSlice.settings});
+      return parsed;
+    } catch (e) {
+      _reportCaught('ONBOARDING_PERSONAS', e, null, 'DEBUG');
+      return null;
+    }
+  }
+
+  NativeMemoriesResult? _nativeMemories;
+  NativeMemoriesResult? get nativeMemories => _nativeMemories;
+
+  Future<NativeMemoriesResult?> refreshNativeMemories({
+    String scope = '',
+    bool includeContent = true,
+  }) async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return null;
+    final context = _session.serverContext;
+    try {
+      final resp = await _rpc('ListNativeMemories', {
+        'scope': scope.trim(),
+        'includeContent': includeContent,
+      });
+      if (_session.disposed || context != _session.serverContext) return null;
+      final parsed = NativeMemoriesResult.fromJson(resp);
+      _nativeMemories = parsed;
+      _notify({ChangeSlice.extensions});
+      return parsed;
+    } catch (e) {
+      _reportCaught('NATIVE_MEMORIES', e, null, 'DEBUG');
+      return null;
+    }
+  }
+
+  Future<List<CustomizationPathsFile>> listCustomizationPathsByFile({
+    String type = 'CUSTOMIZATION_TYPE_RULE',
+    bool isGlobal = true,
+  }) async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return const [];
+    try {
+      final resp = await _rpc('ListCustomizationPathsByFile', {
+        'type': type,
+        'isGlobal': isGlobal,
+      });
+      final raw =
+          (resp['pathsFiles'] ?? resp['paths_files'] ?? resp['files'])
+              as List<dynamic>? ??
+          const [];
+      return List<CustomizationPathsFile>.unmodifiable(
+        raw
+            .whereType<Map<String, dynamic>>()
+            .map(CustomizationPathsFile.fromJson)
+            .where((f) => f.filePath.isNotEmpty),
+      );
+    } catch (e) {
+      _reportCaught('CUSTOMIZATION_PATHS_LIST', e, null, 'DEBUG');
+      return const [];
+    }
+  }
+
+  Future<bool> updateCustomizationPathsFile({
+    required String filePath,
+    required List<String> paths,
+    String operation = 'UPDATE',
+  }) async {
+    final target = filePath.trim();
+    if (target.isEmpty || !_session.serverStatus.isRunning) return false;
+    try {
+      await _rpc('UpdateCustomizationPathsFile', {
+        'filePath': target,
+        'paths': paths,
+        'operation': operation,
+      });
+      unawaited(_callRefreshCustomizations());
+      return true;
+    } catch (e) {
+      _reportCaught('CUSTOMIZATION_PATHS_UPDATE', e);
+      return false;
+    }
+  }
+
+  Future<List<PluginItem>> getAvailableCascadePlugins({
+    String? cascadeId,
+  }) async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return const [];
+    try {
+      final resp = await _rpc('GetAvailableCascadePlugins', {
+        if (cascadeId != null && cascadeId.trim().isNotEmpty)
+          'cascadeId': cascadeId.trim(),
+      });
+      return List<PluginItem>.unmodifiable(
+        rpcItems(resp['plugins'], PluginItem.fromJson),
+      );
+    } catch (e) {
+      _reportCaught('CASCADE_PLUGINS', e, null, 'DEBUG');
+      return const [];
+    }
+  }
+
+  Future<CommandPluginResolution?> resolveCommandPlugin({
+    required String commandLine,
+    String? cascadeId,
+    String shellName = '',
+  }) async {
+    final cmd = commandLine.trim();
+    if (cmd.isEmpty || !_session.serverStatus.isRunning) return null;
+    try {
+      final resp = await _rpc('ResolveCommandPlugin', {
+        'commandLine': cmd,
+        if (cascadeId != null && cascadeId.trim().isNotEmpty)
+          'cascadeId': cascadeId.trim(),
+        if (shellName.trim().isNotEmpty) 'shellName': shellName.trim(),
+      });
+      final resolved = CommandPluginResolution.fromJson(resp);
+      return resolved.hasMatch ? resolved : null;
+    } catch (e) {
+      _reportCaught('RESOLVE_COMMAND_PLUGIN', e, null, 'DEBUG');
+      return null;
+    }
   }
 }

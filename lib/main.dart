@@ -3,8 +3,9 @@ import 'dart:io';
 import 'dart:ui';
 
 import 'package:dynamic_color/dynamic_color.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart'
-    show MissingPluginException, PlatformException, SystemChannels;
+    show MethodChannel, MissingPluginException, PlatformException, SystemChannels;
 import 'package:material_ui/material_ui.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -39,9 +40,9 @@ String? parseWorkspaceArg(List<String> args) {
   return null;
 }
 
-const int kDesktopImageCacheMaxBytes = 40 << 20;
-const int kDesktopImageCacheMaxCount = 250;
-const int kDesktopSkiaResourceCacheMaxBytes = 48 * 1024 * 1024;
+const int kDesktopImageCacheMaxBytes = 24 << 20;
+const int kDesktopImageCacheMaxCount = 150;
+const int kDesktopSkiaResourceCacheMaxBytes = 32 * 1024 * 1024;
 
 Future<void> main(List<String> args) async {
   await runZonedGuarded<Future<void>>(() async {
@@ -62,25 +63,6 @@ Future<void> main(List<String> args) async {
 
     final initialWorkspace = parseWorkspaceArg(args);
 
-    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
-      try {
-        final window = WindowManager.instance.getCurrent();
-        if (window != null) {
-          window.title = 'Repultion';
-          if (Platform.isWindows) {
-            window.titleBarStyle = TitleBarStyle.hidden;
-          }
-          window.setSize(const Size(1340, 860).toNative(), false);
-          window.minimumSize = const Size(920, 620).toNative();
-          window.center();
-          window.show();
-          window.focus();
-        }
-      } catch (e, st) {
-        reportCaughtError('WINDOW_INIT', e, st);
-      }
-    }
-
     final controller = AgyController(backend: AgyCoreFfi.loadOrMock());
     unawaited(controller.initialize().then((_) {
       controller.logDiag(
@@ -92,7 +74,66 @@ Future<void> main(List<String> args) async {
         unawaited(controller.openWorkspace(initialWorkspace));
       }
     }));
+
+    final isDesktop = Platform.isWindows || Platform.isLinux || Platform.isMacOS;
+    if (isDesktop) {
+      try {
+        final window = WindowManager.instance.getCurrent();
+        if (window != null) {
+          window.title = 'Repultion';
+          if (Platform.isWindows) {
+            final useFlutterBar = controller.settings.useFlutterTitleBarFor(
+              defaultTargetPlatform,
+            );
+            window.titleBarStyle =
+                useFlutterBar ? TitleBarStyle.hidden : TitleBarStyle.normal;
+          }
+          window.setSize(const Size(1340, 860).toNative(), false);
+          window.minimumSize = const Size(920, 620).toNative();
+          window.center();
+          if (Platform.isWindows) {
+            // On Windows the Win32 frame is DWM-cloaked at creation; marking it
+            // WS_VISIBLE lets Impeller present the initial themed frame off-screen
+            // before `revealAfterFirstFrame` uncloaks it with zero white flash.
+            window.show();
+            window.focus();
+          }
+        }
+      } catch (e, st) {
+        reportCaughtError('WINDOW_INIT', e, st);
+      }
+    }
+
     runApp(AgyClientApp(controller: controller));
+
+    // Reveal the native window only after Flutter + Impeller have rendered and
+    // presented the initial themed frame, eliminating the blank white flash.
+    if (isDesktop) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        WidgetsBinding.instance.scheduleFrame();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (Platform.isWindows) {
+            unawaited(
+              const MethodChannel('agy_client/tray')
+                  .invokeMethod<void>('revealAfterFirstFrame')
+                  .catchError((Object e, StackTrace st) {
+                    reportCaughtError('WINDOW_REVEAL', e, st, 'DEBUG');
+                  }),
+            );
+          } else {
+            try {
+              final window = WindowManager.instance.getCurrent();
+              if (window != null) {
+                window.show();
+                window.focus();
+              }
+            } catch (e, st) {
+              reportCaughtError('WINDOW_SHOW', e, st);
+            }
+          }
+        });
+      });
+    }
   }, (Object error, StackTrace stack) {
     reportCaughtError('ZONE', error, stack, 'ERROR');
   });
@@ -112,6 +153,7 @@ class _AgyClientAppState extends State<AgyClientApp>
   late final AppLifecycleListener _lifecycleListener;
   late String _uiLanguage;
   late String _themeMode;
+  late String _windowTitleBarStyle;
   late int _seedColorArgb;
   late bool _useDynamicColor;
   String? _activePluginThemeId;
@@ -141,6 +183,37 @@ class _AgyClientAppState extends State<AgyClientApp>
 
   void _syncNativeTrayTheme() {
     unawaited(widget.controller.setTrayThemeMode(_resolveEffectiveThemeMode()));
+  }
+
+  static const MethodChannel _windowChromeChannel = MethodChannel(
+    'agy_client/window_chrome',
+  );
+
+  void _syncWindowTitleBarStyle() {
+    if (!_isDesktop) return;
+    final settings = widget.controller.settings;
+    final useFlutter = settings.useFlutterTitleBarFor(defaultTargetPlatform);
+    try {
+      final window = WindowManager.instance.getCurrent();
+      if (window != null) {
+        window.titleBarStyle =
+            useFlutter ? TitleBarStyle.hidden : TitleBarStyle.normal;
+      }
+    } catch (e) {
+      reportCaughtError('WINDOW_TITLEBAR', e, null, 'DEBUG');
+    }
+    if (Platform.isLinux) {
+      unawaited(
+        _windowChromeChannel
+            .invokeMethod<void>(
+              'setTitleBarStyle',
+              useFlutter ? 'flutter' : 'native',
+            )
+            .catchError((Object e) {
+              reportCaughtError('WINDOW_TITLEBAR', e, null, 'DEBUG');
+            }),
+      );
+    }
   }
 
   static final bool _isDesktop =
@@ -215,6 +288,7 @@ class _AgyClientAppState extends State<AgyClientApp>
     _uiLanguage = s.uiLanguage;
     unawaited(widget.controller.setTrayMenuLanguage(_uiLanguage));
     _themeMode = s.themeMode;
+    _windowTitleBarStyle = s.windowTitleBarStyle;
     _seedColorArgb = s.seedColorArgb;
     _useDynamicColor = s.useDynamicColor;
     _activePluginThemeId = s.activePluginThemeId;
@@ -225,6 +299,7 @@ class _AgyClientAppState extends State<AgyClientApp>
     widget.controller.trayMode.addListener(_syncSkiaResourceCache);
     widget.controller.cacheEvictionSignal.addListener(_clearRenderCaches);
     _syncNativeTrayTheme();
+    _syncWindowTitleBarStyle();
     if (_isDesktop) {
       final hidden = _lifecycleHidden || widget.controller.trayMode.value;
       _skiaCachePurged = hidden;
@@ -249,6 +324,7 @@ class _AgyClientAppState extends State<AgyClientApp>
     _onControllerChanged();
     _syncSkiaResourceCache();
     _syncNativeTrayTheme();
+    _syncWindowTitleBarStyle();
   }
 
   void _clearRenderCaches() {
@@ -269,6 +345,10 @@ class _AgyClientAppState extends State<AgyClientApp>
       setState(() => _uiLanguage = s.uiLanguage);
       unawaited(widget.controller.setTrayMenuLanguage(_uiLanguage));
     }
+    if (s.windowTitleBarStyle != _windowTitleBarStyle) {
+      _windowTitleBarStyle = s.windowTitleBarStyle;
+      _syncWindowTitleBarStyle();
+    }
     if (s.themeMode != _themeMode ||
         s.seedColorArgb != _seedColorArgb ||
         s.useDynamicColor != _useDynamicColor ||
@@ -283,6 +363,7 @@ class _AgyClientAppState extends State<AgyClientApp>
         _pluginThemeSig = nextSig;
       });
       _syncNativeTrayTheme();
+    _syncWindowTitleBarStyle();
     }
   }
 

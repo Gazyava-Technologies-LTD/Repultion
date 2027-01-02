@@ -145,6 +145,7 @@ Future<void> confirmRevert(
   bool Function() isMounted,
 ) async {
   final conversation = ctrl.activeCascadeId;
+  final previewFuture = ctrl.getRevertPreview(stepIndex);
   final choice = await showDialog<_RevertChoice>(
     context: context,
     animationStyle: MediaQuery.disableAnimationsOf(context)
@@ -152,8 +153,71 @@ Future<void> confirmRevert(
         : null,
     builder: (ctx) => AlertDialog(
       title: Text(ctx.tr('Revert conversation?')),
-      content: Text(
-        ctx.tr('This reverts the conversation back to this message and also reverts file changes made after this step. Choose "Conversation only" to keep file changes.'),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              ctx.tr(
+                'This reverts the conversation back to this message and also reverts file changes made after this step. Choose "Conversation only" to keep file changes.',
+              ),
+            ),
+            FutureBuilder<List<RevertFilePreview>>(
+              future: previewFuture,
+              builder: (context, snapshot) {
+                final files = snapshot.data;
+                if (files == null || files.isEmpty) {
+                  return const SizedBox.shrink();
+                }
+                final scheme = Theme.of(context).colorScheme;
+                final textTheme = Theme.of(context).textTheme;
+                return Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        context.tr('Files affected ({0})', [files.length]),
+                        style: textTheme.labelMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 140),
+                        child: SingleChildScrollView(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              for (final f in files)
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 2,
+                                  ),
+                                  child: Text(
+                                    f.displayName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: textTheme.bodySmall?.copyWith(
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
       ),
       actions: [
         TextButton(

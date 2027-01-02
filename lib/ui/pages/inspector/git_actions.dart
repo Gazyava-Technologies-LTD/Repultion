@@ -396,7 +396,9 @@ class InspectorGitActions {
       (repo: vcs.repoPath, ref: vcs.currentRef, ahead: vcs.commitsAhead);
 
   bool needsGitMeta(VcsState vcs) =>
-      vcs.repoPath.isNotEmpty && _gitMetaSnapshot != _gitMetaKey(vcs);
+      !readController().activeIsCloud &&
+      vcs.repoPath.isNotEmpty &&
+      _gitMetaSnapshot != _gitMetaKey(vcs);
 
   Future<void> refreshGitMeta(
     GitScope scope, {

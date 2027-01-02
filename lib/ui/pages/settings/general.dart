@@ -137,6 +137,47 @@ class GeneralSettings extends StatelessWidget {
           ),
         ),
       ),
+      if (ctrl.settings.activeWorkspaceUri != null &&
+          ctrl.settings.activeWorkspaceUri!.isNotEmpty) ...[
+        () {
+          final wsUri = ctrl.settings.activeWorkspaceUri!;
+          final wsName =
+              fileUriToPath(wsUri)
+                  .split(RegExp(r'[/\\]'))
+                  .where((s) => s.isNotEmpty)
+                  .lastOrNull ??
+              wsUri;
+          final trust = ctrl.workspaceTrustFor(wsUri);
+          final selected = trust == null
+              ? 'unknown'
+              : (trust.trusted ? 'trusted' : 'untrusted');
+          final subtitle = trust == null
+              ? '${context.tr('Mark the active workspace ({0}) as trusted for agent tools and MCP servers.', [wsName])} (${context.tr('Not set')})'
+              : context.tr(
+                  'Mark the active workspace ({0}) as trusted for agent tools and MCP servers.',
+                  [wsName],
+                );
+          return settingTile(
+            context,
+            title: context.tr('Workspace trust'),
+            subtitle: subtitle,
+            action: choiceGroup(
+              context,
+              options: [
+                ('trusted', context.tr('Trusted')),
+                ('untrusted', context.tr('Untrusted')),
+              ],
+              selected: selected,
+              onSelected: ctrl.serverStatus.isRunning
+                  ? (v) => ctrl.setWorkspaceTrust(
+                      paths: [fileUriToPath(wsUri)],
+                      trusted: v == 'trusted',
+                    )
+                  : (_) {},
+            ),
+          );
+        }(),
+      ],
     ];
   }
 
@@ -448,6 +489,7 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
                 _buildLanguageTile(context, ctrl, settings),
                 _buildVoiceModeVoiceTile(context, ctrl, settings),
                 _buildVoiceModeSpeedTile(context, ctrl, settings),
+                _buildVoiceCallDebugTile(context, ctrl),
               ],
             ),
           ],
@@ -711,6 +753,107 @@ class _VoiceSettingsSectionState extends State<_VoiceSettingsSection> {
             PopupMenuItem<double>(value: speed, child: Text(formatSpeed(speed))),
         ],
       ),
+    );
+  }
+
+  Widget _buildVoiceCallDebugTile(BuildContext context, AgyController ctrl) {
+    final canInspect =
+        ctrl.serverStatus.isRunning &&
+        ctrl.activeCascadeId != null &&
+        ctrl.activeCascadeId!.isNotEmpty;
+    return settingTile(
+      context,
+      title: context.tr('Voice call debug'),
+      subtitle: context.tr(
+        'Inspect recent voice call diagnostics for the active conversation.',
+      ),
+      action: FilledButton.tonal(
+        onPressed: canInspect
+            ? () => unawaited(_showVoiceCallDebugDialog(context, ctrl))
+            : null,
+        child: Text(context.tr('View debug')),
+      ),
+    );
+  }
+
+  Future<void> _showVoiceCallDebugDialog(
+    BuildContext context,
+    AgyController ctrl,
+  ) async {
+    final future = ctrl.getVoiceCallDebug();
+    await showManagedDialog<void>(
+      context: context,
+      builder: (dCtx) {
+        final scheme = Theme.of(dCtx).colorScheme;
+        final textTheme = Theme.of(dCtx).textTheme;
+        return AlertDialog(
+          title: Text(dCtx.tr('Voice call debug')),
+          content: SizedBox(
+            width: 480,
+            child: FutureBuilder<List<VoiceCallDebugSession>>(
+              future: future,
+              builder: (dCtx, snap) {
+                if (snap.connectionState == ConnectionState.waiting) {
+                  return const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 20),
+                    child: Center(child: CircularProgressIndicator()),
+                  );
+                }
+                final sessions = snap.data ?? const [];
+                if (sessions.isEmpty) {
+                  return Text(
+                    dCtx.tr(
+                      'No voice call sessions recorded for this conversation.',
+                    ),
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  );
+                }
+                return ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 320),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: sessions.length,
+                    separatorBuilder: (_, _) => const Divider(height: 1),
+                    itemBuilder: (_, i) {
+                      final s = sessions[i];
+                      return ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          s.sessionId.isNotEmpty ? s.sessionId : 'Session #${i + 1}',
+                        ),
+                        subtitle: s.summary.isNotEmpty
+                            ? Text(
+                                s.summary,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              )
+                            : null,
+                        trailing: s.status.isNotEmpty
+                            ? Text(
+                                s.status,
+                                style: textTheme.labelSmall?.copyWith(
+                                  color: scheme.primary,
+                                ),
+                              )
+                            : null,
+                      );
+                    },
+                  ),
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => popRouteOnce(dCtx),
+              child: Text(dCtx.tr('Close')),
+            ),
+          ],
+        );
+      },
     );
   }
 

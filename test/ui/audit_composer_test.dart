@@ -12,6 +12,8 @@ import 'package:agy_client/ui/pages/chat/input.dart';
 import 'package:agy_client/ui/pages/chat/message_actions.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/composer_popovers.dart';
+import 'package:agy_client/ui/widgets/model_picker_popover.dart';
+import 'package:agy_client/ui/widgets/permission_picker_popover.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -1022,6 +1024,27 @@ void main() {
       );
       expect(winPath, r'C:\My Project\notes.md');
       expect(formatMentionPath(winPath), r'@"C:\My Project\notes.md"');
+    },
+  );
+
+  testWidgets(
+    'ChatComposer omits legacy Fast/Planning planner toggle (Antigravity 2.0 parity)',
+    (tester) async {
+      final backend = _ComposerAuditBackend();
+      final ctrl = HermeticTestController(backend: backend);
+      addTearDown(ctrl.dispose);
+      await _pumpFuture(tester, ctrl.initialize());
+      await _pumpFuture(tester, ctrl.selectConversation('conv-a'));
+
+      await tester.pumpWidget(_wrapComposer(ctrl));
+      await tester.pump();
+
+      expect(find.byType(ModelPickerButton), findsOneWidget);
+      expect(find.byType(PermissionPickerButton), findsOneWidget);
+      expect(find.text('Fast'), findsNothing);
+      expect(find.text('Planning'), findsNothing);
+      expect(find.byIcon(Symbols.bolt_rounded), findsNothing);
+      expect(find.byIcon(Symbols.architecture_rounded), findsNothing);
     },
   );
 }

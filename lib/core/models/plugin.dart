@@ -18,6 +18,312 @@ class McpPromptItem {
   final String description;
 }
 
+class McpResourceItem {
+  const McpResourceItem({
+    required this.uri,
+    this.serverName = '',
+    this.name = '',
+    this.description = '',
+    this.mimeType = '',
+  });
+
+  final String uri;
+  final String serverName;
+  final String name;
+  final String description;
+  final String mimeType;
+
+  String get displayLabel => name.trim().isNotEmpty ? name.trim() : uri;
+
+  factory McpResourceItem.fromJson(Map<String, dynamic> json) =>
+      McpResourceItem(
+        uri: (json['uri'] ?? '').toString(),
+        serverName:
+            (json['serverName'] ?? json['server_name'] ?? '').toString(),
+        name: (json['name'] ?? '').toString(),
+        description: (json['description'] ?? '').toString(),
+        mimeType: (json['mimeType'] ?? json['mime_type'] ?? '').toString(),
+      );
+}
+
+class McpPromptResult {
+  const McpPromptResult({
+    this.description = '',
+    this.messages = const [],
+  });
+
+  final String description;
+  final List<Map<String, dynamic>> messages;
+
+  String get previewText {
+    final parts = <String>[];
+    if (description.trim().isNotEmpty) parts.add(description.trim());
+    for (final msg in messages) {
+      final content = msg['content'];
+      if (content is Map) {
+        final text = content['text']?.toString().trim() ?? '';
+        if (text.isNotEmpty) parts.add(text);
+      } else if (content is String && content.trim().isNotEmpty) {
+        parts.add(content.trim());
+      }
+    }
+    return parts.join('\n\n');
+  }
+
+  factory McpPromptResult.fromJson(Map<String, dynamic> json) {
+    final rawMsgs = json['messages'] as List<dynamic>? ?? const [];
+    return McpPromptResult(
+      description: (json['description'] ?? '').toString(),
+      messages: List<Map<String, dynamic>>.unmodifiable(
+        rawMsgs.whereType<Map<String, dynamic>>(),
+      ),
+    );
+  }
+}
+
+class CustomMarketplaceItem {
+  const CustomMarketplaceItem({
+    required this.name,
+    this.source = '',
+    this.gitRef = '',
+    this.sparsePaths = const [],
+    this.autoSync = false,
+    this.pluginCount = 0,
+    this.error = '',
+  });
+
+  final String name;
+  final String source;
+  final String gitRef;
+  final List<String> sparsePaths;
+  final bool autoSync;
+  final int pluginCount;
+  final String error;
+
+  factory CustomMarketplaceItem.fromJson(Map<String, dynamic> json) {
+    final rawPaths =
+        (json['sparsePaths'] ?? json['sparse_paths']) as List<dynamic>? ??
+        const [];
+    return CustomMarketplaceItem(
+      name: (json['name'] ?? json['id'] ?? '').toString(),
+      source: (json['source'] ?? json['url'] ?? '').toString(),
+      gitRef: (json['gitRef'] ?? json['git_ref'] ?? '').toString(),
+      sparsePaths: List<String>.unmodifiable(
+        rawPaths.map((e) => e.toString()).where((s) => s.isNotEmpty),
+      ),
+      autoSync: json['autoSync'] == true || json['auto_sync'] == true,
+      pluginCount:
+          (json['pluginCount'] ?? json['plugin_count'] as num?)?.toInt() ?? 0,
+      error: (json['error'] ?? '').toString(),
+    );
+  }
+}
+
+class CustomizationStateItem {
+  const CustomizationStateItem({
+    required this.path,
+    this.name = '',
+    this.kind = '',
+    this.scope = '',
+    this.enabled = true,
+    this.description = '',
+  });
+
+  final String path;
+  final String name;
+  final String kind;
+  final String scope;
+  final bool enabled;
+  final String description;
+
+  factory CustomizationStateItem.fromJson(Map<String, dynamic> json) =>
+      CustomizationStateItem(
+        path: (json['path'] ?? json['filePath'] ?? '').toString(),
+        name: (json['name'] ?? '').toString(),
+        kind: (json['kind'] ?? json['type'] ?? '').toString(),
+        scope: (json['scope'] ?? '').toString(),
+        enabled: json['disabled'] != true && json['enabled'] != false,
+        description: (json['description'] ?? '').toString(),
+      );
+}
+
+class ExternalAgentMigrationItem {
+  const ExternalAgentMigrationItem({
+    required this.id,
+    this.title = '',
+    this.source = '',
+    this.kind = '',
+    this.path = '',
+  });
+
+  final String id;
+  final String title;
+  final String source;
+  final String kind;
+  final String path;
+
+  String get displayLabel => title.trim().isNotEmpty ? title.trim() : id;
+
+  factory ExternalAgentMigrationItem.fromJson(Map<String, dynamic> json) =>
+      ExternalAgentMigrationItem(
+        id: (json['id'] ?? json['itemId'] ?? '').toString(),
+        title: (json['title'] ?? json['name'] ?? '').toString(),
+        source: (json['source'] ?? json['agent'] ?? '').toString(),
+        kind: (json['kind'] ?? json['type'] ?? '').toString(),
+        path: (json['path'] ?? json['filePath'] ?? '').toString(),
+      );
+}
+
+class ExternalAgentMigrationSession {
+  const ExternalAgentMigrationSession({
+    required this.id,
+    this.title = '',
+    this.source = '',
+  });
+
+  final String id;
+  final String title;
+  final String source;
+
+  String get displayLabel => title.trim().isNotEmpty ? title.trim() : id;
+
+  factory ExternalAgentMigrationSession.fromJson(Map<String, dynamic> json) =>
+      ExternalAgentMigrationSession(
+        id: (json['id'] ?? json['sessionId'] ?? '').toString(),
+        title: (json['title'] ?? json['name'] ?? '').toString(),
+        source: (json['source'] ?? json['agent'] ?? '').toString(),
+      );
+}
+
+class ExternalAgentMigrationsResult {
+  const ExternalAgentMigrationsResult({
+    this.items = const [],
+    this.sessions = const [],
+  });
+
+  final List<ExternalAgentMigrationItem> items;
+  final List<ExternalAgentMigrationSession> sessions;
+
+  bool get isEmpty => items.isEmpty && sessions.isEmpty;
+
+  factory ExternalAgentMigrationsResult.fromJson(Map<String, dynamic> json) {
+    final rawItems =
+        (json['items'] ?? json['migrationItems'] ?? const <dynamic>[])
+            as List<dynamic>;
+    final rawSessions =
+        (json['sessions'] ?? json['migrationSessions'] ?? const <dynamic>[])
+            as List<dynamic>;
+    return ExternalAgentMigrationsResult(
+      items: List<ExternalAgentMigrationItem>.unmodifiable(
+        rawItems
+            .whereType<Map<String, dynamic>>()
+            .map(ExternalAgentMigrationItem.fromJson)
+            .where((e) => e.id.isNotEmpty),
+      ),
+      sessions: List<ExternalAgentMigrationSession>.unmodifiable(
+        rawSessions
+            .whereType<Map<String, dynamic>>()
+            .map(ExternalAgentMigrationSession.fromJson)
+            .where((e) => e.id.isNotEmpty),
+      ),
+    );
+  }
+}
+
+class ContextProviderInfo {
+  const ContextProviderInfo({
+    required this.id,
+    this.label = '',
+    this.description = '',
+    this.pluginName = '',
+    this.iconUri = '',
+  });
+
+  final String id;
+  final String label;
+  final String description;
+  final String pluginName;
+  final String iconUri;
+
+  String get displayLabel => label.trim().isNotEmpty ? label.trim() : id;
+
+  factory ContextProviderInfo.fromJson(Map<String, dynamic> json) =>
+      ContextProviderInfo(
+        id: (json['id'] ?? json['providerId'] ?? json['provider_id'] ?? '')
+            .toString(),
+        label: (json['label'] ?? json['name'] ?? json['displayName'] ?? '')
+            .toString(),
+        description: (json['description'] ?? '').toString(),
+        pluginName:
+            (json['pluginName'] ?? json['plugin_name'] ?? '').toString(),
+        iconUri: (json['iconUri'] ?? json['icon_uri'] ?? '').toString(),
+      );
+}
+
+class ContextProviderItem {
+  const ContextProviderItem({
+    required this.uri,
+    this.label = '',
+    this.description = '',
+    this.iconUri = '',
+  });
+
+  final String uri;
+  final String label;
+  final String description;
+  final String iconUri;
+
+  String get displayLabel => label.trim().isNotEmpty ? label.trim() : uri;
+
+  factory ContextProviderItem.fromJson(Map<String, dynamic> json) =>
+      ContextProviderItem(
+        uri: (json['uri'] ?? '').toString(),
+        label: (json['label'] ?? json['name'] ?? '').toString(),
+        description: (json['description'] ?? '').toString(),
+        iconUri: (json['iconUri'] ?? json['icon_uri'] ?? '').toString(),
+      );
+}
+
+class ContextSearchResult {
+  const ContextSearchResult({
+    this.items = const [],
+    this.nextPageToken = '',
+    this.cacheTtlSeconds = 0,
+    this.reason = '',
+    this.failureKind = '',
+    this.userHelp = '',
+  });
+
+  final List<ContextProviderItem> items;
+  final String nextPageToken;
+  final int cacheTtlSeconds;
+  final String reason;
+  final String failureKind;
+  final String userHelp;
+
+  factory ContextSearchResult.fromJson(Map<String, dynamic> json) {
+    final rawItems = json['items'] as List<dynamic>? ?? const [];
+    return ContextSearchResult(
+      items: List<ContextProviderItem>.unmodifiable(
+        rawItems
+            .whereType<Map<String, dynamic>>()
+            .map(ContextProviderItem.fromJson)
+            .where((e) => e.uri.isNotEmpty),
+      ),
+      nextPageToken:
+          (json['nextPageToken'] ?? json['next_page_token'] ?? '').toString(),
+      cacheTtlSeconds:
+          (json['cacheTtlSeconds'] ?? json['cache_ttl_seconds'] as num?)
+              ?.toInt() ??
+          0,
+      reason: (json['reason'] ?? '').toString(),
+      failureKind:
+          (json['failureKind'] ?? json['failure_kind'] ?? '').toString(),
+      userHelp: (json['userHelp'] ?? json['user_help'] ?? '').toString(),
+    );
+  }
+}
+
 class McpServerItem {
   const McpServerItem({
     required this.name,
@@ -1821,4 +2127,196 @@ class McpAppViewInfo {
     callToolResultJson: jsonString(json.value('callToolResultJson')),
     entrypoints: json.objects('entrypoints', McpAppEntrypointInfo.fromJson),
   );
+}
+
+class NativeMemoryItem {
+  const NativeMemoryItem({
+    required this.id,
+    this.title = '',
+    this.scope = '',
+    this.path = '',
+    this.content = '',
+    this.summary = '',
+  });
+
+  final String id;
+  final String title;
+  final String scope;
+  final String path;
+  final String content;
+  final String summary;
+
+  String get displayTitle =>
+      title.isNotEmpty ? title : (path.isNotEmpty ? path : id);
+
+  factory NativeMemoryItem.fromJson(Map<String, dynamic> json) =>
+      NativeMemoryItem(
+        id: json.string('id', json.string('memoryId', json.string('name'))),
+        title: json.string('title', json.string('name')),
+        scope: json.string('scope'),
+        path: json.string('path', json.string('uri')),
+        content: json.string('content'),
+        summary: json.string('summary', json.string('description')),
+      );
+}
+
+class NativeMemoriesResult {
+  const NativeMemoriesResult({
+    this.available = false,
+    this.yieldedToPlugin = false,
+    this.memories = const [],
+  });
+
+  final bool available;
+  final bool yieldedToPlugin;
+  final List<NativeMemoryItem> memories;
+
+  factory NativeMemoriesResult.fromJson(Map<String, dynamic> json) {
+    final raw =
+        (json['memories'] ?? json['items'] ?? json['entries']) as List<dynamic>? ??
+        const [];
+    return NativeMemoriesResult(
+      available: json['available'] == true || raw.isNotEmpty,
+      yieldedToPlugin: json.flag('yieldedToPlugin'),
+      memories: List<NativeMemoryItem>.unmodifiable(
+        raw.whereType<Map<String, dynamic>>().map(NativeMemoryItem.fromJson),
+      ),
+    );
+  }
+}
+
+class CustomizationPathsFile {
+  const CustomizationPathsFile({
+    required this.filePath,
+    this.paths = const [],
+  });
+
+  final String filePath;
+  final List<String> paths;
+
+  factory CustomizationPathsFile.fromJson(Map<String, dynamic> json) {
+    final value = json['value'];
+    final rawPaths = (json['paths'] ??
+            (value is Map ? value['paths'] : null) ??
+            (value is List ? value : null))
+        as List<dynamic>? ??
+        const [];
+    return CustomizationPathsFile(
+      filePath: json.string('filePath', json.string('key', json.string('path'))),
+      paths: List<String>.unmodifiable(
+        rawPaths.map((e) => e.toString().trim()).where((s) => s.isNotEmpty),
+      ),
+    );
+  }
+}
+
+class BuildWithGooglePluginInfo {
+  const BuildWithGooglePluginInfo({
+    required this.id,
+    this.name = '',
+    this.description = '',
+    this.installed = false,
+  });
+
+  final String id;
+  final String name;
+  final String description;
+  final bool installed;
+
+  String get displayName => name.isNotEmpty ? name : id;
+
+  factory BuildWithGooglePluginInfo.fromJson(Map<String, dynamic> json) =>
+      BuildWithGooglePluginInfo(
+        id: json.string('pluginId', json.string('uid', json.string('id'))),
+        name: json.string('displayName', json.string('name')),
+        description: json.string('description'),
+        installed: json.flag('installed'),
+      );
+}
+
+class CommandPluginResolution {
+  const CommandPluginResolution({
+    this.pluginId = '',
+    this.pluginName = '',
+    this.command = '',
+  });
+
+  final String pluginId;
+  final String pluginName;
+  final String command;
+
+  bool get hasMatch => pluginId.isNotEmpty || pluginName.isNotEmpty;
+
+  factory CommandPluginResolution.fromJson(Map<String, dynamic> json) {
+    final plugin = json.object('plugin');
+    return CommandPluginResolution(
+      pluginId: json.string('pluginId', plugin?.string('id') ?? ''),
+      pluginName: json.string('pluginName', plugin?.string('name') ?? ''),
+      command: json.string('command', json.string('commandLine')),
+    );
+  }
+}
+
+class OnboardingPersona {
+  const OnboardingPersona({
+    this.id = '',
+    required this.displayName,
+    this.description = '',
+    this.skin = '',
+    this.suggestions = const [],
+  });
+
+  final String id;
+  final String displayName;
+  final String description;
+  final String skin;
+  final List<String> suggestions;
+
+  factory OnboardingPersona.fromJson(Map<String, dynamic> json) {
+    final rawSuggestions = json['suggestions'] as List<dynamic>? ?? const [];
+    final suggestions = <String>[];
+    for (final s in rawSuggestions) {
+      if (s is String && s.trim().isNotEmpty) {
+        suggestions.add(s.trim());
+      } else if (s is Map) {
+        final text = (s['prompt'] ?? s['text'] ?? s['title'] ?? '')
+            .toString()
+            .trim();
+        if (text.isNotEmpty) suggestions.add(text);
+      }
+    }
+    return OnboardingPersona(
+      id: json.string('id', json.string('personaId')),
+      displayName: json.string('displayName', json.string('name')),
+      description: json.string('description'),
+      skin: json.string('skin'),
+      suggestions: List<String>.unmodifiable(suggestions),
+    );
+  }
+}
+
+class OnboardingPersonasResult {
+  const OnboardingPersonasResult({
+    this.personas = const [],
+    this.customPersona,
+  });
+
+  final List<OnboardingPersona> personas;
+  final OnboardingPersona? customPersona;
+
+  factory OnboardingPersonasResult.fromJson(Map<String, dynamic> json) {
+    final raw = json['personas'] as List<dynamic>? ?? const [];
+    final customRaw = json.object('customPersona');
+    return OnboardingPersonasResult(
+      personas: List<OnboardingPersona>.unmodifiable(
+        raw
+            .whereType<Map<String, dynamic>>()
+            .map(OnboardingPersona.fromJson)
+            .where((p) => p.displayName.isNotEmpty),
+      ),
+      customPersona: customRaw != null
+          ? OnboardingPersona.fromJson(customRaw)
+          : null,
+    );
+  }
 }

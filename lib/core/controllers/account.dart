@@ -122,6 +122,9 @@ class AccountController {
   List<ModelModeOption> modelModes = const [];
   Map<String, String> deprecatedModelReplacements = const {};
   String? _remoteSelectedModelId;
+  GeminiApiKeyStatus? geminiApiKeyStatus;
+  bool geminiApiKeyBusy = false;
+  List<AvailableModelInfo> availableModels = const [];
 
   List<ModelOption> modelsForScope({required bool isRemote}) =>
       (isRemote && remoteModels.isNotEmpty) ? remoteModels : models;
@@ -412,8 +415,12 @@ class AccountController {
         }
       }
       final wasAuthValid = authStatus.hasValidAuth;
-      if (!authValid ||
-          (email.isNotEmpty && email != _readActiveAccount().email)) {
+      final isSshRemote =
+          _session.activeRemoteId != null &&
+          _session.activeRemoteId!.isNotEmpty;
+      if (!isSshRemote &&
+          (!authValid ||
+              (email.isNotEmpty && email != _readActiveAccount().email))) {
         _quota.forgetActiveQuota();
       }
       authChecked = true;
@@ -444,10 +451,12 @@ class AccountController {
           unawaited(_refreshSlashCommands());
         }
       }
-      _syncActiveAccountProfile(clearStalePlan: gotUserStatus);
+      if (!isSshRemote) {
+        _syncActiveAccountProfile(clearStalePlan: gotUserStatus);
+      }
       _notify({ChangeSlice.server});
 
-      if (_autoLoginProfileId == _readActiveAccount().id) {
+      if (!isSshRemote && _autoLoginProfileId == _readActiveAccount().id) {
         _autoLoginProfileId = null;
         if (!authStatus.hasValidAuth && !loginInProgress) {
           unawaited(_callStartLogin());
@@ -456,7 +465,7 @@ class AccountController {
 
       // Fetch quota summary asynchronously so network latency never stalls
       // the account pill, plan badge, or bootstrap completion.
-      if (authValid) {
+      if (authValid && !isSshRemote) {
         unawaited(_refreshQuota(forceRefresh: false));
         if (!wasAuthValid || (_hasCloudUnavailableReason?.call() ?? false)) {
           final refreshCloud = _refreshCloudEnvironments;
@@ -878,6 +887,13 @@ class AccountController {
             }
             loginUrl = finalUrl;
             _notify({ChangeSlice.server});
+            // A headless remote SSH language_server cannot open a browser on
+            // the local desktop; launch the OAuth URL locally so the user can
+            // finish sign-in or copy the authorization code.
+            if (_session.activeRemoteId != null &&
+                _session.activeRemoteId!.isNotEmpty) {
+              unawaited(_launchExternalUrl(finalUrl));
+            }
             break;
           }
         } catch (e) {
@@ -1146,6 +1162,29 @@ class AccountController {
     slices.add(ChangeSlice.server);
   }
 
+  void resetForRemoteSwitch() {
+    _modelsRequestSeq++;
+    _remoteModelsRequestSeq++;
+    _submittingAuthCodeContext = null;
+    _submitAuthCodeSeq++;
+    _loggingOutContext = null;
+    _logoutSeq++;
+    loginAttempt++;
+    loginInProgress = false;
+    loginUrl = null;
+    authChecked = false;
+    authStatus = const AuthStatus();
+    models = const [];
+    remoteModels = const [];
+    _remoteSelectedModelId = null;
+    modelModes = const [];
+    deprecatedModelReplacements = const {};
+    geminiApiKeyStatus = null;
+    geminiApiKeyBusy = false;
+    availableModels = const [];
+    cancelModelsRetry();
+  }
+
   void resetProfile() {
     _modelsRequestSeq++;
     _remoteModelsRequestSeq++;
@@ -1162,6 +1201,83 @@ class AccountController {
     modelModes = const [];
     deprecatedModelReplacements = const {};
     _remoteSelectedModelId = null;
+    geminiApiKeyStatus = null;
+    geminiApiKeyBusy = false;
+    availableModels = const [];
+  }
+
+  Future<GeminiApiKeyStatus?> refreshGeminiApiKeyStatus() async {
+    if (!_session.serverStatus.isRunning) return null;
+    final context = _session.serverContext;
+    try {
+      final resp = await _rpc('GetGeminiApiKeyStatus');
+      if (_session.disposed || context != _session.serverContext) return null;
+      final status = GeminiApiKeyStatus.fromJson(resp);
+      geminiApiKeyStatus = status;
+      _notify({ChangeSlice.settings, ChangeSlice.server});
+      return status;
+    } catch (e) {
+      _reportCaught('GEMINI_API_KEY_STATUS', e, null, 'DEBUG');
+      return null;
+    }
+  }
+
+  Future<({bool ok, String? error})> setGeminiApiKey(String apiKey) async {
+    if (!_session.serverStatus.isRunning || geminiApiKeyBusy) {
+      return (ok: false, error: 'Language server is not running.');
+    }
+    final context = _session.serverContext;
+    geminiApiKeyBusy = true;
+    _notify({ChangeSlice.settings, ChangeSlice.server});
+    try {
+      await _rpc('SetGeminiApiKey', {'apiKey': apiKey.trim()});
+      if (_session.disposed || context != _session.serverContext) {
+        return (ok: false, error: null);
+      }
+      await refreshGeminiApiKeyStatus();
+      unawaited(_callRefreshModels());
+      return (ok: true, error: null);
+    } catch (e) {
+      _reportCaught('SET_GEMINI_API_KEY', e);
+      return (ok: false, error: userMessage(e));
+    } finally {
+      geminiApiKeyBusy = false;
+      if (!_session.disposed && context == _session.serverContext) {
+        _notify({ChangeSlice.settings, ChangeSlice.server});
+      }
+    }
+  }
+
+  Future<List<AvailableModelInfo>> listAvailableModels({
+    String executionIdentity = '',
+  }) async {
+    if (!_session.serverStatus.isRunning) return const [];
+    final context = _session.serverContext;
+    try {
+      final resp = await _rpc('ListAvailableModels', {
+        'backend': 2,
+        'executionIdentity': executionIdentity.trim(),
+      });
+      if (_session.disposed || context != _session.serverContext) {
+        return const [];
+      }
+      final rawList = (resp['models'] ??
+              resp['availableModels'] ??
+              resp['clientModelConfigs'])
+          as List<dynamic>? ??
+          const [];
+      final parsed = rawList
+          .whereType<Map<String, dynamic>>()
+          .map(AvailableModelInfo.fromJson)
+          .where((m) => m.id.isNotEmpty || m.displayName.isNotEmpty)
+          .toList();
+      availableModels = List<AvailableModelInfo>.unmodifiable(parsed);
+      _notify({ChangeSlice.settings});
+      return availableModels;
+    } catch (e) {
+      _reportCaught('LIST_AVAILABLE_MODELS', e, null, 'DEBUG');
+      return const [];
+    }
   }
 
   void invalidateLogin() {

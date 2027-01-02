@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/agy_controller.dart';
 import '../../../core/models.dart';
 import '../../theme.dart';
+import '../../widgets/dialog_lifecycle.dart';
 import '../../widgets/plugin_chat_widgets.dart';
 
 import 'controls.dart';
@@ -158,7 +159,16 @@ Widget _buildMcpRow(
                     : () => unawaited(ctrl.startMcpOAuthSignIn(srv)),
                 child: Text(context.tr('Sign in')),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 4),
+              IconButton(
+                tooltip: context.tr('Enter OAuth code'),
+                visualDensity: VisualDensity.compact,
+                onPressed: !ctrl.serverStatus.isRunning
+                    ? null
+                    : () => unawaited(_showMcpOAuthCodeDialog(context, ctrl, srv.name)),
+                icon: const Icon(Symbols.key_rounded, size: 16),
+              ),
+              const SizedBox(width: 4),
             ],
             if (managedByPlugin) ...[
               Tooltip(
@@ -233,6 +243,48 @@ Widget _buildMcpRow(
                 ),
             ],
           ),
+          if (srv.prompts.isNotEmpty || srv.isReady) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                if (srv.isReady)
+                  ActionChip(
+                    avatar: const Icon(Symbols.folder_open_rounded, size: 14),
+                    label: Text(context.tr('Resources')),
+                    onPressed: () => unawaited(
+                      _showMcpResourcesDialog(context, ctrl, srv.name),
+                    ),
+                  ),
+                if (srv.isReady && !managedByPlugin)
+                  ActionChip(
+                    avatar: const Icon(Symbols.link_off_rounded, size: 14),
+                    label: Text(context.tr('Disconnect OAuth')),
+                    onPressed: () async {
+                      final ok = await ctrl.disconnectMcpOAuth(srv.name);
+                      if (ok && context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              context.tr('MCP OAuth disconnected.'),
+                            ),
+                          ),
+                        );
+                      }
+                    },
+                  ),
+                for (final prompt in srv.prompts)
+                  ActionChip(
+                    avatar: const Icon(Symbols.chat_bubble_outline_rounded, size: 14),
+                    label: Text(prompt.name),
+                    onPressed: () => unawaited(
+                      _showMcpPromptDialog(context, ctrl, srv.name, prompt),
+                    ),
+                  ),
+              ],
+            ),
+          ],
         ],
       ],
     ),
@@ -349,4 +401,161 @@ Widget buildMcpList(
       ],
     ],
   );
+}
+
+Future<void> _showMcpResourcesDialog(
+  BuildContext context,
+  AgyController ctrl,
+  String serverName,
+) async {
+  final future = ctrl.listMcpResources(serverName: serverName);
+  await showManagedDialog<void>(
+    context: context,
+    builder: (dCtx) => AlertDialog(
+      title: Text(dCtx.tr('MCP resources: {0}', [serverName])),
+      content: SizedBox(
+        width: 480,
+        child: FutureBuilder<List<McpResourceItem>>(
+          future: future,
+          builder: (dCtx, snap) {
+            if (snap.connectionState == ConnectionState.waiting) {
+              return const Padding(
+                padding: EdgeInsets.symmetric(vertical: 20),
+                child: Center(child: CircularProgressIndicator()),
+              );
+            }
+            final items = snap.data ?? const [];
+            if (items.isEmpty) {
+              return Text(
+                dCtx.tr('No resources reported by this MCP server.'),
+                style: Theme.of(dCtx).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(dCtx).colorScheme.onSurfaceVariant,
+                ),
+              );
+            }
+            return ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 300),
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: items.length,
+                separatorBuilder: (_, _) => const Divider(height: 1),
+                itemBuilder: (_, i) {
+                  final r = items[i];
+                  return ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      r.displayLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      r.description.isNotEmpty ? r.description : r.uri,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(dCtx).textTheme.labelSmall?.copyWith(
+                        fontFamily: r.description.isEmpty
+                            ? kCodeFontFamily
+                            : null,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            );
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => popRouteOnce(dCtx),
+          child: Text(dCtx.tr('Close')),
+        ),
+      ],
+    ),
+  );
+}
+
+Future<void> _showMcpPromptDialog(
+  BuildContext context,
+  AgyController ctrl,
+  String serverName,
+  McpPromptItem prompt,
+) async {
+  final future = ctrl.getMcpPrompt(serverName: serverName, name: prompt.name);
+  await showManagedDialog<void>(
+    context: context,
+    builder: (dCtx) => AlertDialog(
+      title: Text(dCtx.tr('MCP prompt: {0}', [prompt.name])),
+      content: SizedBox(
+        width: 480,
+        child: FutureBuilder<McpPromptResult?>(
+          future: future,
+          builder: (dCtx, snap) {
+            if (snap.connectionState == ConnectionState.waiting) {
+              return const Padding(
+                padding: EdgeInsets.symmetric(vertical: 20),
+                child: Center(child: CircularProgressIndicator()),
+              );
+            }
+            final text = snap.data?.previewText ?? '';
+            return ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 300),
+              child: SingleChildScrollView(
+                child: SelectableText(
+                  text.isNotEmpty ? text : dCtx.tr('Empty prompt response.'),
+                  style: Theme.of(dCtx).textTheme.bodySmall,
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => popRouteOnce(dCtx),
+          child: Text(dCtx.tr('Close')),
+        ),
+      ],
+    ),
+  );
+}
+
+Future<void> _showMcpOAuthCodeDialog(
+  BuildContext context,
+  AgyController ctrl,
+  String serverName,
+) async {
+  final codeCtrl = TextEditingController();
+  try {
+    final code = await showManagedDialog<String>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: Text(dCtx.tr('Complete MCP OAuth: {0}', [serverName])),
+        content: TextField(
+          controller: codeCtrl,
+          autofocus: true,
+          decoration: InputDecoration(
+            hintText: dCtx.tr('Paste authorization code…'),
+          ),
+          onSubmitted: (v) => popRouteOnce(dCtx, v.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => popRouteOnce(dCtx),
+            child: Text(dCtx.tr('Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => popRouteOnce(dCtx, codeCtrl.text.trim()),
+            child: Text(dCtx.tr('Submit')),
+          ),
+        ],
+      ),
+    );
+    if (code != null && code.isNotEmpty) {
+      await ctrl.completeMcpOAuth(serverName, code);
+    }
+  } finally {
+    codeCtrl.dispose();
+  }
 }

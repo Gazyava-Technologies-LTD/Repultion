@@ -213,6 +213,99 @@ class _ApplicationSettingsState extends State<ApplicationSettings> {
                     ),
                   ),
                 ],
+                const SizedBox(height: 10),
+                settingsActionRow(
+                  label: Text(
+                    ctrl.remoteControlPairing?.pairingCode.isNotEmpty == true
+                        ? context.tr('Pairing code: {0}', [
+                            ctrl.remoteControlPairing!.pairingCode,
+                          ])
+                        : context.tr('Pair a companion device'),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      fontFamily:
+                          ctrl.remoteControlPairing?.pairingCode.isNotEmpty ==
+                              true
+                          ? kCodeFontFamily
+                          : null,
+                      color: scheme.onSurface,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  action: Wrap(
+                    spacing: 6,
+                    children: [
+                      if (ctrl.remoteControlPairing?.pairingCode.isNotEmpty ==
+                          true)
+                        TextButton(
+                          onPressed: () {
+                            final text = ctrl
+                                .remoteControlPairing!
+                                .pairingLink
+                                .isNotEmpty
+                                ? ctrl.remoteControlPairing!.pairingLink
+                                : ctrl.remoteControlPairing!.pairingCode;
+                            Clipboard.setData(ClipboardData(text: text));
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  context.tr('Pairing code copied'),
+                                ),
+                                duration: const Duration(seconds: 2),
+                              ),
+                            );
+                          },
+                          child: Text(context.tr('Copy')),
+                        ),
+                      FilledButton.tonal(
+                        onPressed: ctrl.mintingRemoteControlPairing
+                            ? null
+                            : () => unawaited(
+                                ctrl.mintRemoteControlPairingSecret(),
+                              ),
+                        child: Text(
+                          ctrl.remoteControlPairing == null
+                              ? context.tr('Generate pairing code')
+                              : context.tr('Refresh'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (ctrl.remoteControlSessions.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    context.tr('Connected devices ({0})', [
+                      ctrl.remoteControlSessions.length,
+                    ]),
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  for (final session in ctrl.remoteControlSessions)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: settingsActionRow(
+                        label: Text(
+                          session.displayLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        action: session.clientInstanceId.isNotEmpty
+                            ? TextButton(
+                                onPressed: () => unawaited(
+                                  ctrl.unpairRemoteControlDevice(
+                                    session.clientInstanceId,
+                                  ),
+                                ),
+                                child: Text(context.tr('Unpair')),
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                    ),
+                ],
               ],
             ),
           ),

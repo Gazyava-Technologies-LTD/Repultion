@@ -16,6 +16,10 @@ import '../models.dart';
 import '../session.dart';
 import 'workspace.dart';
 
+part 'chat/actions.dart';
+part 'chat/interactions.dart';
+part 'chat/extended_rpcs.dart';
+
 class ChatController {
   ChatController({
     required this._state,
@@ -32,7 +36,7 @@ class ChatController {
     required this._reportCaught,
     required this._setExecutionMode,
     required this._callStartNewDraft,
-    required this._readPlannerMode,
+    required this._readUseAiCredits,
     required this._readEffectivePermissionPreset,
     required this._recordBreadcrumb,
     required this._trajectory,
@@ -54,6 +58,8 @@ class ChatController {
     required this._callExportConversationMarkdown,
     required this._refreshSlashCommands,
     this._onActiveConversationChanged,
+    this._readDraftLocalPermissionPreset,
+    this._promoteDraftPermissionPreset,
     DateTime Function()? interactionNow,
     Duration? interactionAnswerTimeout,
   }) : _interactionNow = interactionNow ?? DateTime.now,
@@ -80,7 +86,7 @@ class ChatController {
   final void Function(String) _setExecutionMode;
   final void Function({bool preserveDraft, ProjectItem? project})
   _callStartNewDraft;
-  final String Function() _readPlannerMode;
+  final bool Function() _readUseAiCredits;
   final String Function() _readEffectivePermissionPreset;
   final void Function(String) _recordBreadcrumb;
   final TrajectoryController _trajectory;
@@ -108,9 +114,57 @@ class ChatController {
   final Future<String?> Function(String) _callExportConversationMarkdown;
   final Future<void> Function() _refreshSlashCommands;
   final void Function(String? nextCascadeId)? _onActiveConversationChanged;
+  final String? Function()? _readDraftLocalPermissionPreset;
+  final void Function(String cascadeId, String? draftPreset)?
+  _promoteDraftPermissionPreset;
   final DateTime Function() _interactionNow;
   final Duration _interactionAnswerTimeout;
   String? _pendingDraftPromotionCascadeId;
+  final Set<String> _freshlyCreatedCascadeIds = {};
+  final Map<String, DateTime> _lastWarmUpAt = {};
+
+  static const Duration _spareWarmUpThrottle = Duration(minutes: 1);
+  static const Duration _cascadeWarmUpThrottle = Duration(minutes: 5);
+
+  /// Warms up a Cloud sandbox environment (`WarmUpEnvironment`), throttled 1:1
+  /// with `ref_ui/main.js` (1 minute for spare `cascadeId == ''`, 5 minutes per
+  /// conversation `cascadeId`).
+  Future<void> warmUpCloudEnvironment(
+    String cascadeId, {
+    String? projectId,
+    bool force = false,
+  }) async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return;
+    final key = cascadeId.trim();
+    final now = _interactionNow();
+    final throttle = key.isEmpty
+        ? _spareWarmUpThrottle
+        : _cascadeWarmUpThrottle;
+    final last = _lastWarmUpAt[key];
+    if (!force && last != null && now.difference(last) < throttle) {
+      return;
+    }
+    _lastWarmUpAt[key] = now;
+    try {
+      await _rpc('WarmUpEnvironment', {
+        'cascadeId': key,
+        if (projectId != null && projectId.isNotEmpty) 'projectId': projectId,
+      });
+    } catch (e) {
+      _reportCaught('WARMUP_ENV', e, null, 'DEBUG');
+    }
+  }
+
+  Future<void> prepareSpareEnvironment({bool force = false}) =>
+      warmUpCloudEnvironment('', force: force);
+
+  static bool _isMissingTrajectoryError(Object error) {
+    final msg = error.toString().toLowerCase();
+    return msg.contains('not found in any store') ||
+        msg.contains('file does not exist') ||
+        msg.contains('trajectory not found') ||
+        msg.contains('not_found');
+  }
 
   void setDraftProject(ProjectItem? proj) {
     if (proj != null) {
@@ -413,6 +467,7 @@ class ChatController {
     final execEnum = execModel?.validPlanModelEnum;
     final customOverride = model?.customModelInfoOverride;
     final customModelName = customOverride?['modelName']?.toString().trim();
+    final useAiCredits = _readUseAiCredits();
     final plannerConfig = <String, dynamic>{
       'planModel': ?planModel,
       'requestedModel': ?requestedModel,
@@ -423,10 +478,7 @@ class ChatController {
       if (execEnum != null)
         'planExecuteConfig': {'executionModel': execEnum},
       'supportsLatexRendering': true,
-      'conversational': {
-        'plannerMode': 'CONVERSATIONAL_PLANNER_MODE_DEFAULT',
-        'agenticMode': _readPlannerMode() != 'fast',
-      },
+      if (useAiCredits) 'useAiCredits': true,
       if (!isCloud)
         'toolConfig': {
           'permissionConfig': {
@@ -441,7 +493,20 @@ class ChatController {
     };
     return {
       'deliveryStrategy': 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION',
-      'cascadeConfig': {'plannerConfig': plannerConfig},
+      'cascadeConfig': {
+        'plannerConfig': plannerConfig,
+        'conversationHistoryConfig': const <String, dynamic>{},
+      },
+      'customAgentSpec': {
+        'builtinAgent': {
+          'defaultAgent': {
+            'isGoogle': false,
+            'isInteractive': true,
+            'surface': 'AGENT_SURFACE_HUB',
+            if (execEnum != null) 'planExecute': true,
+          },
+        },
+      },
     };
   }
 
@@ -486,6 +551,8 @@ class ChatController {
     final promotingDraft =
         prevId == null && _pendingDraftPromotionCascadeId == cascadeId;
     _pendingDraftPromotionCascadeId = null;
+    final isFreshConversation =
+        _freshlyCreatedCascadeIds.remove(cascadeId) || promotingDraft;
     if (switching && prevId != null && _state.activeStepsByIndex.isNotEmpty) {
       _snapshotActiveConversation(prevId);
     }
@@ -500,6 +567,8 @@ class ChatController {
     }
     _state.loadingConversation = !restoredFromCache && !preserveSameChatState;
     if (switching || forceReload) {
+      _state.activeTotalStepCount = 0;
+      _state.loadingOlderSteps = false;
       _state.activeStepsByIndex.clear();
       if (restoredFromCache) {
         _state.activeStepsByIndex.addAll(cached.steps);
@@ -542,6 +611,24 @@ class ChatController {
     if (switching) {
       _onActiveConversationChanged?.call(cascadeId);
       _releaseInactiveCaches();
+      if (!_readActiveIsCloud()) {
+        final summary = _state.summaryFor(cascadeId);
+        var targetWs = summary?.workspaceUris.firstOrNull?.trim();
+        if ((targetWs == null || targetWs.isEmpty) &&
+            summary != null &&
+            summary.projectId.isNotEmpty) {
+          final proj = _state.projects
+              .where((p) => !p.isCloud && p.id == summary.projectId)
+              .firstOrNull;
+          targetWs = proj?.workspaceUris.firstOrNull?.trim();
+        }
+        final currentWs = _session.settings.activeWorkspaceUri;
+        if (targetWs != null &&
+            targetWs.isNotEmpty &&
+            (currentWs == null || !_state.sameWorkspace(currentWs, targetWs))) {
+          unawaited(_openWorkspace(targetWs));
+        }
+      }
     }
     if (switching || _state.activeIsCloud != prevIsCloud) {
       unawaited(_refreshSlashCommands());
@@ -556,6 +643,17 @@ class ChatController {
     // Subscribe to live agent state stream.
     final startEpoch = _queue.agentStateEpochFor(cascadeId);
     _watchConversation(cascadeId, force: forceReload);
+    if (_readActiveIsCloud()) {
+      final projectId = _state.summaryFor(cascadeId)?.projectId;
+      unawaited(
+        warmUpCloudEnvironment(
+          cascadeId,
+          projectId: (projectId != null && projectId.isNotEmpty)
+              ? projectId
+              : null,
+        ),
+      );
+    }
     if (restoredFromCache) {
       unawaited(_callRefreshActiveDiffs());
       unawaited(_trajectory.loadGeneratorMetadata(cascadeId));
@@ -565,18 +663,33 @@ class ChatController {
         !_session.disposed &&
         context == _session.serverContext &&
         _state.activeSelectionRevision == revision;
+    final pendingStart = _state.pendingStartCascade(cascadeId);
+    if (pendingStart != null) {
+      try {
+        await pendingStart;
+      } catch (e) {
+        _reportCaught('START_CASCADE_BARRIER', e, null, 'DEBUG');
+      }
+      if (!isCurrent()) return;
+    }
     final preLoad = restoredFromCache
         ? Map<int, ChatStep>.of(_state.activeStepsByIndex)
         : null;
     var observedTurn = false;
     var reconciledChanged = false;
     try {
-      final rawSteps = await _history.readTrajectoryHistory(
+      final page = await _history.readTrajectoryHistoryPage(
         cascadeId,
         isCurrent: isCurrent,
         joinPrefetch: switching,
       );
       if (!isCurrent()) return;
+      final rawSteps = page.steps;
+      final stepOffset = page.stepOffset;
+      final loadedEnd = stepOffset + rawSteps.length;
+      if (loadedEnd > _state.activeTotalStepCount) {
+        _state.activeTotalStepCount = loadedEnd;
+      }
       if (preLoad != null) {
         final allowPrune =
             _state.stateFor(cascadeId).idle &&
@@ -588,14 +701,25 @@ class ChatController {
           preLoad: preLoad,
           isCloud: _readActiveIsCloud(),
           allowPruneTrailing: allowPrune,
+          stepOffset: stepOffset,
         );
         reconciledChanged = result.changed;
         observedTurn = result.observedTurn;
       } else {
+        final preParsed =
+            rawSteps.length >= ConversationHistory.isolateStepParseThreshold
+            ? await ConversationHistory.parseTrajectoryStepsAsync(
+                rawSteps,
+                stepOffset: stepOffset,
+              )
+            : null;
+        if (preParsed != null && !isCurrent()) return;
         observedTurn = _history.mergeTrajectoryHistory(
           _state.activeStepsByIndex,
           rawSteps,
           cascadeId: cascadeId,
+          preParsed: preParsed,
+          stepOffset: stepOffset,
         );
       }
       var maxWaiting = -1;
@@ -610,14 +734,24 @@ class ChatController {
       }
       _state.failedHistoryLoads.remove(cascadeId);
     } catch (e) {
-      _reportCaught('SELECT_CONVERSATION', e);
-      if (isCurrent()) {
-        _state.failedHistoryLoads.add(cascadeId);
-        _state.loadingConversation = false;
-        _session.lastError = 'Failed to load conversation history: $e';
-        _notify({ChangeSlice.mainConversation}, shellVisible: true);
+      final isFreshOrPending =
+          isFreshConversation ||
+          _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
+      if (isFreshOrPending && _isMissingTrajectoryError(e)) {
+        // Freshly started Cloud/local conversations may not have materialized
+        // a persisted trajectory file yet while the first turn is streaming.
+        _reportCaught('SELECT_CONVERSATION', e, null, 'DEBUG');
+        _state.failedHistoryLoads.remove(cascadeId);
+      } else {
+        _reportCaught('SELECT_CONVERSATION', e);
+        if (isCurrent()) {
+          _state.failedHistoryLoads.add(cascadeId);
+          _state.loadingConversation = false;
+          _session.lastError = 'Failed to load conversation history: $e';
+          _notify({ChangeSlice.mainConversation}, shellVisible: true);
+        }
+        return;
       }
-      return;
     } finally {
       if (isCurrent()) _state.loadingConversation = false;
     }
@@ -674,6 +808,93 @@ class ChatController {
     _notify({ChangeSlice.mainConversation});
   }
 
+  /// Requests an older page of trajectory steps via
+  /// `RequestAgentStatePageUpdate` (`ref_ui/main.js` `Yda`).
+  Future<bool> loadOlderTrajectorySteps({
+    int pageSize = 50,
+    bool split = false,
+  }) async {
+    final cascadeId = split ? _state.splitCascadeId : _state.activeCascadeId;
+    if (cascadeId == null ||
+        cascadeId.isEmpty ||
+        !_session.serverStatus.isRunning) {
+      return false;
+    }
+    if (!split && _state.loadingOlderSteps) return false;
+    final steps = split ? _state.splitStepsByIndex : _state.activeStepsByIndex;
+    if (steps.isEmpty) return false;
+    final earliest = steps.keys.first;
+    if (earliest <= 0) return false;
+    final startIndex = (earliest - pageSize).clamp(0, earliest);
+    final context = _session.serverContext;
+    if (!split) {
+      _state.loadingOlderSteps = true;
+      _notify({ChangeSlice.mainConversation});
+    }
+    try {
+      await _rpc('RequestAgentStatePageUpdate', {
+        'conversationId': cascadeId,
+        'subscriberId': split
+            ? 'agy_client_flutter_split'
+            : 'agy_client_flutter',
+        'stepPageBounds': {
+          'startIndex': startIndex,
+          'endIndexExclusive': earliest,
+        },
+      });
+      return !_session.disposed && context == _session.serverContext;
+    } catch (e) {
+      _reportCaught('TRAJECTORY_PAGE', e, null, 'DEBUG');
+      // Fallback for backends that do not implement RequestAgentStatePageUpdate:
+      // fetch the older slice directly via GetCascadeTrajectorySteps(stepOffset).
+      try {
+        bool isCurrent() =>
+            !_session.disposed &&
+            context == _session.serverContext &&
+            (split
+                ? _state.splitCascadeId == cascadeId
+                : _state.activeCascadeId == cascadeId);
+        final page = await _history.fetchTrajectoryStepSlice(
+          cascadeId,
+          startIndex: startIndex,
+          endIndexExclusive: earliest,
+          isCurrent: isCurrent,
+        );
+        if (!isCurrent() || page.steps.isEmpty) return false;
+        final preParsed =
+            page.steps.length >= ConversationHistory.isolateStepParseThreshold
+            ? await ConversationHistory.parseTrajectoryStepsAsync(
+                page.steps,
+                stepOffset: page.stepOffset,
+              )
+            : null;
+        if (!isCurrent()) return false;
+        _history.mergeTrajectoryHistory(
+          steps,
+          page.steps,
+          cascadeId: cascadeId,
+          preParsed: preParsed,
+          stepOffset: page.stepOffset,
+        );
+        _notify({
+          if (split)
+            ChangeSlice.splitConversation
+          else
+            ChangeSlice.mainConversation,
+        });
+        return true;
+      } catch (fallbackErr) {
+        _reportCaught('TRAJECTORY_PAGE_FALLBACK', fallbackErr, null, 'DEBUG');
+        return false;
+      }
+    } finally {
+      if (!split && !_session.disposed && context == _session.serverContext) {
+        _state.loadingOlderSteps = false;
+        _notify({ChangeSlice.mainConversation});
+      }
+    }
+  }
+
   Future<void> reloadActiveConversation() async {
     final cid = _state.activeCascadeId;
     if (cid == null || !_session.serverStatus.isRunning) return;
@@ -699,6 +920,8 @@ class ChatController {
     final switching = _state.activeCascadeId != null;
     _state.activeCascadeId = null;
     _state.loadingConversation = false;
+    _state.loadingOlderSteps = false;
+    _state.activeTotalStepCount = 0;
     _state.draftProject =
         project ??
         (preserveDraft && hasUnsentDraft ? _state.draftProject : null);
@@ -754,6 +977,9 @@ class ChatController {
     final sourceDraft = _state.activeCascadeId == null
         ? _drafts.captureChatDraft()
         : null;
+    final capturedDraftPermissionPreset = _state.activeCascadeId == null
+        ? _readDraftLocalPermissionPreset?.call()
+        : null;
     try {
       final isCloud = _session.settings.executionMode == 'cloud';
       final CloudEnvironmentInfo? selectedCloudEnv =
@@ -803,6 +1029,7 @@ class ChatController {
         _state.recordTrajectoryId(id, trajId);
         _state.seedConversationModel(id, selModel);
         _state.promoteDraftOrchestratorExecutor(id);
+        _promoteDraftPermissionPreset?.call(id, capturedDraftPermissionPreset);
         final now = DateTime.now();
         final projectId =
             (proj != null &&
@@ -833,13 +1060,10 @@ class ChatController {
         if (isCloud) {
           _state.sessionCloudConversations[id] = tempSummary;
           unawaited(
-            _rpc('WarmUpEnvironment', {
-              'cascadeId': id,
-              if (projectId.isNotEmpty) 'projectId': projectId,
-            }).catchError((Object e) {
-              _reportCaught('WARMUP_ENV', e, null, 'DEBUG');
-              return const <String, dynamic>{};
-            }),
+            warmUpCloudEnvironment(
+              id,
+              projectId: projectId.isNotEmpty ? projectId : null,
+            ),
           );
         }
         if (!_state.conversations.any((c) => c.cascadeId == id)) {
@@ -854,6 +1078,7 @@ class ChatController {
           _drafts.moveDraft(sourceDraft.key, _drafts.draftKey(id));
         }
         if (_state.activeSelectionRevision == selection) {
+          _freshlyCreatedCascadeIds.add(id);
           _pendingDraftPromotionCascadeId = sourceDraft != null ? id : null;
           try {
             unawaited(_callSelectConversation(id));
@@ -876,288 +1101,6 @@ class ChatController {
     }
   }
 
-  Future<bool> revertToStep(
-    int stepIndex, {
-    bool conversationOnly = false,
-  }) async {
-    final id = _state.activeCascadeId;
-    if (id == null || !_session.serverStatus.isRunning || stepIndex < 0) {
-      return false;
-    }
-    final context = _session.serverContext;
-    final selection = _state.activeSelectionRevision;
-    try {
-      await _rpc('RevertToCascadeStep', {
-        'cascadeId': id,
-        'stepIndex': stepIndex,
-        'conversationOnly': conversationOnly,
-      });
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          _state.activeSelectionRevision != selection) {
-        return false;
-      }
-      _state.clearInteractionsFor(id, fromStepIndex: stepIndex);
-      _state.conversationCache.remove(id);
-      _state.resetSummaryStepCount(id, 0);
-      _queue.knownSteps.remove(id);
-      final reloads = <Future<void>>[
-        selectConversation(id, forceReload: true),
-      ];
-      if (_state.splitCascadeId == id) {
-        reloads.add(
-          _openSplitConversation(
-            id,
-            isSideQuestion: _state.splitIsSideQuestion,
-          ),
-        );
-      }
-      await Future.wait(reloads);
-      final ok =
-          !_session.disposed &&
-          context == _session.serverContext &&
-          _state.activeSelectionRevision == selection + 1;
-      if (ok) {
-        final reloadedCount = _state.activeStepsByIndex.isEmpty
-            ? 0
-            : _state.activeStepsByIndex.keys.last + 1;
-        _state.resetSummaryStepCount(id, reloadedCount);
-        if (reloadedCount == 0 && !_state.failedHistoryLoads.contains(id)) {
-          _queue.markAuthoritativeEmpty(id);
-        }
-      }
-      return ok;
-    } catch (e) {
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          _state.activeSelectionRevision != selection) {
-        return false;
-      }
-      _session.lastError = e.toString();
-      _notify({});
-      return false;
-    }
-  }
-
-  Future<bool> editAndResendMessage({
-    required String cascadeId,
-    required int stepIndex,
-    required String text,
-    List<PendingAttachment> attachments = const [],
-  }) async {
-    final trimmed = text.trim();
-    if (_session.disposed || cascadeId.isEmpty || stepIndex < 0) {
-      return false;
-    }
-    final validAttachments = <PendingAttachment>[];
-    var droppedAttachments = 0;
-    for (final attachment in attachments) {
-      if (attachment.hasSendableMedia) {
-        validAttachments.add(attachment);
-      } else {
-        droppedAttachments++;
-      }
-    }
-    if (droppedAttachments > 0) {
-      _logDiag(
-        'WARN',
-        'EDIT_RESEND',
-        'Dropped $droppedAttachments attachment(s) without inlineData or uri',
-      );
-    }
-    if (trimmed.isEmpty && validAttachments.isEmpty) {
-      return false;
-    }
-    final staged = List<PendingAttachment>.unmodifiable(validAttachments);
-    final sourceKey = _drafts.draftKey(cascadeId);
-    final sourceAccountId = sourceKey.$1;
-    final sourceAccountRevision = _state.conversationAccountRevision;
-    final sourceServerContext = _session.serverContext;
-
-    bool sourceAccountExists() =>
-        sourceAccountId == 'default' ||
-        _session.settings.accounts.any((a) => a.id == sourceAccountId);
-
-    void saveRecoveryDraft() {
-      if (_session.disposed || !sourceAccountExists()) return;
-      final existing = _drafts.draftTexts[sourceKey] ?? '';
-      if (trimmed.isNotEmpty && existing != trimmed) {
-        _drafts.writeDraftText(
-          sourceKey,
-          existing.isEmpty ? trimmed : '$trimmed\n$existing',
-        );
-      }
-      if (staged.isNotEmpty) {
-        final existingAtts = _drafts.draftAttachments[sourceKey] ?? const [];
-        final merged = mergeUniqueAttachments(existingAtts, staged);
-        if (merged.length != existingAtts.length) {
-          _drafts.writeDraftAttachments(sourceKey, merged);
-        }
-      }
-    }
-
-    if (!_session.serverStatus.isRunning || _state.activeCascadeId != cascadeId) {
-      saveRecoveryDraft();
-      return false;
-    }
-    final reverted = await revertToStep(stepIndex, conversationOnly: true);
-    if (!reverted ||
-        _session.disposed ||
-        !_session.serverStatus.isRunning ||
-        _session.switchingProfile ||
-        _state.conversationAccountRevision != sourceAccountRevision ||
-        _session.serverContext != sourceServerContext ||
-        _state.activeCascadeId != cascadeId) {
-      saveRecoveryDraft();
-      return false;
-    }
-    try {
-      await _queue.sendMessage(trimmed, attachments: staged);
-    } catch (e, st) {
-      _reportCaught('EDIT_RESEND', e, st);
-      saveRecoveryDraft();
-      return false;
-    }
-    if (_session.disposed ||
-        _state.conversationAccountRevision != sourceAccountRevision ||
-        _session.serverContext != sourceServerContext) {
-      return false;
-    }
-    final restoredText =
-        trimmed.isNotEmpty && _drafts.draftTexts[sourceKey] == trimmed;
-    final restoredAttachments =
-        trimmed.isEmpty &&
-        staged.isNotEmpty &&
-        (_drafts.draftAttachments[sourceKey]?.isNotEmpty == true);
-    if (restoredText || restoredAttachments) {
-      return false;
-    }
-    final failedInQueue =
-        _queue.messageQueues[cascadeId]?.messages.any(
-          (m) =>
-              m.error != null &&
-              m.text == trimmed &&
-              _attachmentsMatch(m.attachments, staged),
-        ) ==
-        true;
-    return !failedInQueue;
-  }
-
-  static bool _attachmentsMatch(
-    List<PendingAttachment> a,
-    List<PendingAttachment> b,
-  ) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      final dataA = a[i].base64Data.trim();
-      final dataB = b[i].base64Data.trim();
-      if (dataA != dataB) return false;
-      if (dataA.isEmpty && a[i].effectiveUri != b[i].effectiveUri) {
-        return false;
-      }
-      final pa = a[i].filePath;
-      final pb = b[i].filePath;
-      final normA = (pa != null && pa.isNotEmpty)
-          ? normalizeAttachmentPath(pa)
-          : null;
-      final normB = (pb != null && pb.isNotEmpty)
-          ? normalizeAttachmentPath(pb)
-          : null;
-      if (normA != normB) return false;
-    }
-    return true;
-  }
-
-  bool? feedbackForMessage(String messageId) =>
-      _state.messageFeedback[messageId];
-
-  Future<void> sendFeedback(String messageId, {required bool positive}) async {
-    if (_session.disposed ||
-        messageId.isEmpty ||
-        !_session.serverStatus.isRunning) {
-      return;
-    }
-    final context = _session.serverContext;
-    final previous = _state.messageFeedback[messageId];
-    if (previous == positive) return;
-    _state.setMessageFeedback(messageId, positive);
-    _notify({ChangeSlice.mainConversation});
-    try {
-      await _rpc('RecordChatFeedback', {
-        'messageId': messageId,
-        'feedback': positive
-            ? 'CHAT_FEEDBACK_TYPE_ACCEPT'
-            : 'CHAT_FEEDBACK_TYPE_REJECT',
-      });
-    } catch (e) {
-      if (!_session.disposed &&
-          context == _session.serverContext &&
-          _state.messageFeedback[messageId] == positive) {
-        _state.setMessageFeedback(messageId, previous);
-        _notify({ChangeSlice.mainConversation});
-      }
-      _reportCaught('CHAT_FEEDBACK', e);
-    }
-  }
-
-  Future<void> updateConversationAnnotations(
-    String cascadeId, {
-    String? title,
-    bool? pinned,
-    bool? starred,
-    bool? archived,
-  }) async {
-    if (!_session.serverStatus.isRunning) return;
-    final isCurrent = captureConversationContext();
-    if (!isCurrent()) return;
-    try {
-      await _rpc('UpdateConversationAnnotations', {
-        'cascadeId': cascadeId,
-        'mergeAnnotations': true,
-        'annotations': {
-          'title': ?title,
-          'pinned': ?pinned,
-          'starred': ?starred,
-          'archived': ?archived,
-        },
-      });
-      if (!isCurrent()) return;
-      await _refreshConversations();
-    } catch (e) {
-      if (!isCurrent()) return;
-      _session.lastError = e.toString();
-      _notify({});
-    }
-  }
-
-  Future<void> submitAskQuestion(
-    int stepIndex,
-    List<Map<String, dynamic>> responses, {
-    bool cancelled = false,
-    String? cascadeId,
-  }) async {
-    await _callRespondToInteraction(
-      cascadeId: cascadeId,
-      stepIndex: stepIndex,
-      interactionPayload: askQuestionDecision(responses, cancelled: cancelled),
-    );
-  }
-
-  Future<void> submitElicitation(
-    int stepIndex, {
-    required String action,
-    String? contentJson,
-    String? cascadeId,
-  }) async {
-    await _callRespondToInteraction(
-      cascadeId: cascadeId,
-      stepIndex: stepIndex,
-      interactionPayload: elicitationDecision(
-        action: action,
-        contentJson: contentJson,
-      ),
-    );
-  }
 
   final Map<
     String,
@@ -1165,609 +1108,7 @@ class ChatController {
   >
   _pendingProceedRequests = {};
 
-  int _stepCountForCascade(String cascadeId) {
-    if (cascadeId == _state.activeCascadeId) {
-      return _state.activeStepsByIndex.length;
-    }
-    if (cascadeId == _state.splitCascadeId) {
-      return _state.splitStepsByIndex.length;
-    }
-    return 0;
-  }
-
-  /// Approves a `RequestFeedback` artifact (e.g. an implementation plan) and
-  /// tells the agent to proceed, matching Antigravity's `Proceed` action.
-  /// Returns `true` when the approval succeeded (or the server already advanced
-  /// the turn after an ambiguous timeout), and preserves `clientMessageId`
-  /// across retries for the same artifact so retried clicks stay idempotent.
-  Future<bool> approveArtifactFeedback({
-    required String artifactUri,
-    String artifactName = '',
-    String? cascadeId,
-  }) async {
-    final id = cascadeId ?? _state.activeCascadeId;
-    if (id == null || !_session.serverStatus.isRunning) return false;
-    final trimmedUri = artifactUri.trim();
-    final context = _session.serverContext;
-    final pendingKey = '$id|$trimmedUri';
-    final currentStepCount = _stepCountForCascade(id);
-    final existingPending = _pendingProceedRequests[pendingKey];
-    if (existingPending != null && existingPending.serverContext == context) {
-      // If a previous click timed out after the server already accepted it,
-      // the cascade will either be running or have progressed to new steps.
-      if (!_state.stateFor(id).idle ||
-          currentStepCount > existingPending.stepCountAtSend) {
-        _pendingProceedRequests.remove(pendingKey);
-        return true;
-      }
-    }
-    final clientMessageId =
-        (existingPending != null && existingPending.serverContext == context)
-        ? existingPending.clientMessageId
-        : 'proceed_${DateTime.now().microsecondsSinceEpoch}';
-    _pendingProceedRequests[pendingKey] = (
-      serverContext: context,
-      clientMessageId: clientMessageId,
-      stepCountAtSend: currentStepCount,
-    );
-    try {
-      if (trimmedUri.isEmpty) {
-        final label = artifactName.trim().isNotEmpty
-            ? artifactName.trim()
-            : 'the plan';
-        await _rpc('SendUserCascadeMessage', {
-          'cascadeId': id,
-          'clientMessageId': clientMessageId,
-          'items': [
-            {'text': 'Looks good on $label — go ahead and proceed.'},
-          ],
-          'media': const <Map<String, dynamic>>[],
-        });
-      } else {
-        await _rpc('SendUserCascadeMessage', {
-          'cascadeId': id,
-          'clientMessageId': clientMessageId,
-          'items': const <Map<String, dynamic>>[],
-          'media': const <Map<String, dynamic>>[],
-          'artifactComments': [
-            {
-              'artifactUri': trimmedUri,
-              'scope': {'fullFile': <String, dynamic>{}},
-              'approvalStatus': 'ARTIFACT_APPROVAL_STATUS_APPROVED',
-              'comment': '',
-            },
-          ],
-        });
-      }
-      _pendingProceedRequests.remove(pendingKey);
-      if (_session.disposed || context != _session.serverContext) return false;
-      _notify({
-        ..._state.conversationSlicesFor(id),
-        ChangeSlice.sidebar,
-      });
-      _scheduleNextPoll();
-      return true;
-    } catch (e) {
-      if (_session.disposed || context != _session.serverContext) {
-        _pendingProceedRequests.remove(pendingKey);
-        return false;
-      }
-      if (e is TimeoutException) {
-        // Trigger an immediate sync so the UI observes whether the server
-        // accepted the message despite the lost RPC reply.
-        _scheduleNextPoll();
-      }
-      _session.lastError = e.toString();
-      _notify({});
-      return false;
-    }
-  }
-
-  Future<void> cancelActiveCascade() async {
-    final id = _state.activeCascadeId;
-    if (id == null || !_session.serverStatus.isRunning) return;
-    final addedCancel = _state.userCancelledCascadeIds.add(id);
-    final context = _session.serverContext;
-    try {
-      await _rpc('CancelCascadeInvocation', {'cascadeId': id});
-    } catch (e) {
-      if (addedCancel) _state.userCancelledCascadeIds.remove(id);
-      if (_session.disposed || context != _session.serverContext) return;
-      _session.lastError = e.toString();
-      _notify({});
-    }
-  }
-
-  Future<bool> stopBackgroundTask(BackgroundTaskItem task) async {
-    final id = _state.activeCascadeId;
-    if (id == null || !_session.serverStatus.isRunning) return false;
-    final context = _session.serverContext;
-    if (task.stepIndex < 0) {
-      _session.lastError =
-          'Cannot stop this task individually because it has no step index. Use "Stop all tasks" to stop the entire run.';
-      _notify({});
-      return false;
-    }
-    try {
-      await _rpc('CancelCascadeSteps', {
-        'cascadeId': id,
-        'stepIndices': [task.stepIndex],
-      });
-      return true;
-    } catch (e) {
-      if (_session.disposed || context != _session.serverContext) return false;
-      if (e.toString().toLowerCase().contains('unimplemented')) {
-        _session.lastError =
-            'This backend does not support stopping an individual task. Use "Stop all tasks" to stop the entire run.';
-      } else {
-        _session.lastError = e.toString();
-      }
-      _notify({});
-      return false;
-    }
-  }
-
-  Future<bool> stopAllBackgroundTasks() async {
-    final id = _state.activeCascadeId;
-    if (id == null || !_session.serverStatus.isRunning) return false;
-    final addedCancel = _state.userCancelledCascadeIds.add(id);
-    final context = _session.serverContext;
-    try {
-      await _rpc('CancelCascadeInvocation', {
-        'cascadeId': id,
-        'killBackgroundTasks': true,
-      });
-      return true;
-    } catch (e) {
-      if (addedCancel) _state.userCancelledCascadeIds.remove(id);
-      if (_session.disposed || context != _session.serverContext) return false;
-      _session.lastError = e.toString();
-      _notify({});
-      return false;
-    }
-  }
-
-  Future<void> deleteConversation(String cascadeId) async {
-    if (!_session.serverStatus.isRunning) return;
-    final isCurrent = captureConversationContext();
-    if (!isCurrent()) return;
-    try {
-      await _rpc('DeleteCascadeTrajectory', {'cascadeId': cascadeId});
-      if (!isCurrent()) return;
-      _state.streamedSummaries.remove(cascadeId);
-      _state.conversationCache.remove(cascadeId);
-      _state.sessionCloudConversations.remove(cascadeId);
-      _state.trajectoryIdsByCascadeId.remove(cascadeId);
-      _state.unresolvedTrajectoryIds.remove(cascadeId);
-      _state.hiddenConversationIds.remove(cascadeId);
-      _state.failedHistoryLoads.remove(cascadeId);
-      _state.clearInteractionsFor(cascadeId);
-      _queue.messageQueues.remove(cascadeId);
-      _queue.knownSteps.remove(cascadeId);
-      _queue.agentStateEpochs.remove(cascadeId);
-      _queue.clearConversationTracking(cascadeId);
-      _state.conversationRunStates.remove(cascadeId);
-      _state.inferredNotFullyIdleRunIds.remove(cascadeId);
-      _state.clearConversationModelState(cascadeId);
-      _clearDraft(cascadeId);
-      _clearDraft(cascadeId, split: true);
-      _drafts.createdConversations.removeWhere(
-        (_, target) => target.cascadeId == cascadeId,
-      );
-      _state.sideQuestionEntries.removeWhere((q) => q.cascadeId == cascadeId);
-      _state.sideQuestionParentIds.remove(cascadeId);
-      _state.sideQuestionForkStepCounts.remove(cascadeId);
-      _state.conversations = _state.conversations
-          .where((c) => c.cascadeId != cascadeId)
-          .toList();
-      if (_state.splitCascadeId == cascadeId) _closeSplitConversation();
-      if (_state.activeCascadeId == cascadeId) {
-        _callStartNewDraft(preserveDraft: true);
-        _state.conversationCache.remove(cascadeId);
-      }
-      _notify({ChangeSlice.sidebar, ChangeSlice.conversation});
-      if (isCurrent()) await _refreshConversations();
-    } catch (e) {
-      if (!isCurrent()) return;
-      _session.lastError = e.toString();
-      _notify({});
-    }
-  }
-
-  Future<void> forkActiveConversation() async {
-    final id = _state.activeCascadeId;
-    if (id == null) return;
-    await _callForkConversation(id);
-  }
-
-  Future<void> forkConversation(String cascadeId) async {
-    if (!_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
-    final selection = _state.activeSelectionRevision;
-    final account = _state.conversationAccountRevision;
-    try {
-      final resp = await _rpc('ForkConversation', {'cascadeId': cascadeId});
-      final newId =
-          resp['cascadeId']?.toString() ?? resp['newCascadeId']?.toString();
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          _state.conversationAccountRevision != account) {
-        return;
-      }
-      await _refreshConversations();
-      if (!_session.disposed &&
-          context == _session.serverContext &&
-          _state.activeSelectionRevision == selection &&
-          newId != null &&
-          newId.isNotEmpty) {
-        _state.seedConversationModel(newId, null, sourceCascadeId: cascadeId);
-        await _callSelectConversation(newId);
-      }
-    } catch (e) {
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          _state.conversationAccountRevision != account) {
-        return;
-      }
-      _session.lastError = e.toString();
-      _notify({});
-    }
-  }
-
-  Future<String?> exportActiveMarkdown() async {
-    final id = _state.activeCascadeId;
-    if (id == null) return null;
-    return _callExportConversationMarkdown(id);
-  }
-
-  Future<String?> exportConversationMarkdown(String cascadeId) async {
-    if (!_session.serverStatus.isRunning) return null;
-    final context = _session.serverContext;
-    try {
-      final resp = await _rpc('ConvertTrajectoryToMarkdown', {
-        'cascadeId': cascadeId,
-      });
-      if (_session.disposed || context != _session.serverContext) return null;
-      return resp['markdown']?.toString();
-    } catch (e) {
-      if (_session.disposed || context != _session.serverContext) return null;
-      _session.lastError = e.toString();
-      _notify({});
-      return null;
-    }
-  }
-
-  Future<String> _resolveTrajectoryId(String cascadeId, int context) async {
-    final cached = _state.knownTrajectoryIdFor(cascadeId);
-    if (cached != null) return cached;
-    if (_state.isTrajectoryIdUnresolved(cascadeId, context)) {
-      return cascadeId;
-    }
-    var lookupFailed = false;
-    try {
-      final resp = await _rpc(
-        'GetCascadeTrajectory',
-        {'cascadeId': cascadeId},
-        kLanguageServerService,
-        const Duration(seconds: 5),
-      );
-      if (_session.disposed || context != _session.serverContext) {
-        return cascadeId;
-      }
-      final resolved = extractTrajectoryId(resp);
-      if (resolved != null) {
-        _state.recordTrajectoryId(cascadeId, resolved);
-        return resolved;
-      }
-    } catch (e) {
-      lookupFailed = true;
-      _reportCaught('TRAJECTORY_ID', e, null, 'DEBUG');
-    }
-    if (_session.disposed || context != _session.serverContext) {
-      return cascadeId;
-    }
-    try {
-      final resp = await _rpc(
-        'GetAllCascadeTrajectories',
-        const {'excludeSubtrajectories': true},
-        kLanguageServerService,
-        const Duration(seconds: 5),
-      );
-      if (_session.disposed || context != _session.serverContext) {
-        return cascadeId;
-      }
-      final summaries = resp['trajectorySummaries'];
-      if (summaries is Map) {
-        final resolved = extractTrajectoryId(summaries[cascadeId]);
-        if (resolved != null) {
-          _state.recordTrajectoryId(cascadeId, resolved);
-          return resolved;
-        }
-      }
-    } catch (e) {
-      lookupFailed = true;
-      _reportCaught('TRAJECTORY_ID', e, null, 'DEBUG');
-    }
-    if (!lookupFailed &&
-        !_session.disposed &&
-        context == _session.serverContext) {
-      _state.markTrajectoryIdUnresolved(cascadeId, context);
-    }
-    return cascadeId;
-  }
-
-  Future<void> checkExpiredAnsweredInteractions() async {
-    if (_session.disposed || !_session.serverStatus.isRunning) return;
-    final now = _interactionNow();
-    final context = _session.serverContext;
-    final expired = [
-      for (final entry in _state.answeredInteractions.entries)
-        if (now.difference(entry.value.answeredAt) >= _interactionAnswerTimeout)
-          (
-            cascadeId: entry.key.$1,
-            stepIndex: entry.key.$2,
-            generation: entry.value.generation,
-            answeredAt: entry.value.answeredAt,
-          ),
-    ];
-    for (final item in expired) {
-      await _handleInteractionAnswerTimeout(
-        item.cascadeId,
-        item.stepIndex,
-        item.generation,
-        item.answeredAt,
-        context,
-      );
-    }
-  }
-
-  Future<void> _handleInteractionAnswerTimeout(
-    String cascadeId,
-    int stepIndex,
-    int expectedGeneration,
-    DateTime expectedAnsweredAt,
-    int context,
-  ) async {
-    if (_session.disposed || context != _session.serverContext) return;
-    final key = (cascadeId, stepIndex);
-    final current = _state.answeredInteractions[key];
-    if (current == null ||
-        current.generation != expectedGeneration ||
-        current.answeredAt != expectedAnsweredAt) {
-      return;
-    }
-    if (_session.serverStatus.isRunning) {
-      final refreshes = <Future<void>>[
-        if (_state.activeCascadeId == cascadeId)
-          _trajectory.syncActiveTrajectory(cascadeId, force: true),
-        if (_state.splitCascadeId == cascadeId)
-          _trajectory.syncSplitTrajectory(cascadeId),
-      ];
-      if (refreshes.isNotEmpty) {
-        await Future.wait(refreshes);
-      }
-    }
-    if (_session.disposed || context != _session.serverContext) return;
-    final expired = _state.expireAnsweredInteraction(
-      cascadeId,
-      stepIndex,
-      expectedGeneration: expectedGeneration,
-      expectedAnsweredAt: expectedAnsweredAt,
-    );
-    if (expired) {
-      _notify(_state.conversationSlicesFor(cascadeId));
-    }
-  }
-
-  Future<void> respondToInteraction({
-    required int stepIndex,
-    required Map<String, dynamic> interactionPayload,
-    String? cascadeId,
-  }) async {
-    final id = cascadeId ?? _state.activeCascadeId;
-    if (id == null || !_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
-    final pendingKey = (id, stepIndex);
-    final token = _state.beginPendingInteraction(id, stepIndex);
-    if (token == null) return;
-    final track = _state.ensureInteractionTrack(id, stepIndex);
-    final startGeneration = track.generation;
-    final startRequestKey = track.activeRequestKey;
-    _notify(_state.conversationSlicesFor(id));
-    try {
-      final trajectoryId = await _resolveTrajectoryId(id, context);
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          !_state.isPendingInteractionCurrent(id, stepIndex, token)) {
-        return;
-      }
-      await _rpc('HandleCascadeUserInteraction', {
-        'cascadeId': id,
-        'interaction': {
-          'trajectoryId': trajectoryId,
-          'stepIndex': stepIndex,
-          ...interactionPayload,
-        },
-      });
-      if (_session.disposed || context != _session.serverContext) return;
-      if (!_state.endPendingInteraction(id, stepIndex, token)) return;
-      final currentTrack = _state.interactionTracks[pendingKey];
-      final stillCurrent =
-          currentTrack != null &&
-          currentTrack.generation == startGeneration &&
-          !currentTrack.terminal;
-      if (stillCurrent) {
-        final answeredAt = _interactionNow();
-        final timer = Timer(
-          _interactionAnswerTimeout,
-          () => unawaited(
-            _handleInteractionAnswerTimeout(
-              id,
-              stepIndex,
-              startGeneration,
-              answeredAt,
-              context,
-            ),
-          ),
-        );
-        _state.markInteractionAnswered(
-          id,
-          stepIndex,
-          answeredAt: answeredAt,
-          generation: startGeneration,
-          requestKey: startRequestKey,
-          timer: timer,
-        );
-      }
-      _notify(_state.conversationSlicesFor(id));
-    } catch (e, st) {
-      _reportCaught('INTERACTION', e, st, 'ERROR');
-      if (_session.disposed || context != _session.serverContext) return;
-      if (!_state.endPendingInteraction(id, stepIndex, token)) return;
-      _session.lastError = 'Failed to submit response: $e';
-      _notify(
-        {ChangeSlice.server, ..._state.conversationSlicesFor(id)},
-        shellVisible: true,
-      );
-    } finally {
-      if (!_session.disposed && context == _session.serverContext) {
-        final removed = _state.endPendingInteraction(id, stepIndex, token);
-        if (removed) {
-          _notify(_state.conversationSlicesFor(id));
-        }
-      }
-    }
-  }
-
-  static const int _maxBackgroundLogBytes = 512 * 1024;
-
-  static String _decodeTailBytes(List<int> bytes) {
-    final tail = bytes.length > _maxBackgroundLogBytes
-        ? bytes.sublist(bytes.length - _maxBackgroundLogBytes)
-        : bytes;
-    return utf8.decode(tail, allowMalformed: true);
-  }
-
-  /// Reads the latest log output for [task], choosing the local filesystem
-  /// asynchronously for local sessions or `ReadFile` RPC for SSH/Cloud sessions
-  /// (decoding Base64 `content` and preserving plain `text`), capped to the
-  /// trailing 512 KiB, then falling back to step / inline output.
-  Future<String> readBackgroundTaskOutput(BackgroundTaskItem task) async {
-    final uri = task.logUri.trim();
-    final isRemoteContext =
-        _session.activeRemoteId != null ||
-        _state.activeIsCloud ||
-        (uri.isNotEmpty &&
-            uri.contains('://') &&
-            !uri.toLowerCase().startsWith('file:'));
-
-    if (!isRemoteContext) {
-      final localPath = task.localLogPath;
-      if (localPath != null && localPath.isNotEmpty) {
-        try {
-          final file = File(localPath);
-          if (await file.exists()) {
-            final raf = await file.open(mode: FileMode.read);
-            try {
-              final len = await raf.length();
-              final toRead = len > _maxBackgroundLogBytes
-                  ? _maxBackgroundLogBytes
-                  : len;
-              if (len > _maxBackgroundLogBytes) {
-                await raf.setPosition(len - _maxBackgroundLogBytes);
-              }
-              final bytes = await raf.read(toRead);
-              return utf8.decode(bytes, allowMalformed: true);
-            } finally {
-              await raf.close();
-            }
-          }
-        } catch (e) {
-          _reportCaught('BG_TASK_LOG', e, null, 'DEBUG');
-        }
-      }
-    }
-
-    if (uri.isNotEmpty && _session.serverStatus.isRunning) {
-      try {
-        final resp = await _rpc('ReadFile', {
-          'uri': uri,
-          'userInitiated': true,
-        });
-        final rawContent = resp['content'];
-        if (rawContent is String && rawContent.isNotEmpty) {
-          List<int> bytes;
-          try {
-            bytes = base64.decode(rawContent);
-          } on FormatException {
-            bytes = utf8.encode(rawContent);
-          }
-          return _decodeTailBytes(bytes);
-        }
-        final rawText = resp['text'];
-        if (rawText is String && rawText.isNotEmpty) {
-          final encoded = utf8.encode(rawText);
-          if (encoded.length <= _maxBackgroundLogBytes) {
-            return rawText;
-          }
-          return _decodeTailBytes(encoded);
-        }
-      } catch (e) {
-        _reportCaught('BG_TASK_LOG', e, null, 'DEBUG');
-      }
-    }
-
-    if (task.stepIndex >= 0) {
-      final step = _state.activeStepsByIndex[task.stepIndex];
-      if (step != null && step.codeOrOutput.isNotEmpty) {
-        return step.codeOrOutput;
-      }
-    }
-    return task.inlineOutput;
-  }
-
-  Future<void> refreshActiveDiffs() async {
-    final id = _state.activeCascadeId;
-    if (id == null || !_session.serverStatus.isRunning) return;
-    final context = _session.serverContext;
-    try {
-      final request = ++_state.diffRequest;
-      final resp = await _rpc('GetTrajectoryFileDiffs', {'conversationId': id});
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          _state.activeCascadeId != id ||
-          request != _state.diffRequest) {
-        return;
-      }
-      final raw = resp['diffs'] as List<dynamic>? ?? const [];
-      final nextDiffs = raw
-          .whereType<Map<String, dynamic>>()
-          .map(FileDiffItem.fromJson)
-          .where((d) => !d.isNoop)
-          .toList();
-      final prevDiffs = _state.activeDiffs;
-      var sameDiffs = prevDiffs.length == nextDiffs.length;
-      if (sameDiffs) {
-        for (var i = 0; i < nextDiffs.length; i++) {
-          final a = prevDiffs[i];
-          final b = nextDiffs[i];
-          if (a.uri != b.uri ||
-              a.isNewFile != b.isNewFile ||
-              a.originalContent != b.originalContent ||
-              a.modifiedContent != b.modifiedContent) {
-            sameDiffs = false;
-            break;
-          }
-        }
-      }
-      _state.activeDiffs = nextDiffs;
-      if (!sameDiffs) {
-        _notify({ChangeSlice.workspace});
-      }
-    } catch (e) {
-      _reportCaught('DIFFS', e);
-    }
-  }
+  final Map<String, List<ConversationChapter>> _chaptersByCascadeId = {};
 
   void resetConversationState() {
     _state.projects = const [];
@@ -1780,6 +1121,10 @@ class ChatController {
     _state.failedHistoryLoads.clear();
     _state.clearTrajectoryIdCache();
     _state.clearInteractions();
+    _state.clearStartCascadeBarriers();
+    _state.clearArtifactSnapshots();
+    _chaptersByCascadeId.clear();
+    _lastWarmUpAt.clear();
     _state.conversationAccountRevision++;
     _state.activeSelectionRevision++;
     _state.optimisticSplitStep = null;
@@ -1797,10 +1142,13 @@ class ChatController {
     _state.seededSummaryStreamIds.clear();
     _state.clearActiveBackgroundTasks();
     _state.loadingConversation = false;
+    _state.loadingOlderSteps = false;
+    _state.activeTotalStepCount = 0;
     _state.busy = false;
     _state.sideQuestionEntries.clear();
     _state.sideQuestionParentIds.clear();
     _state.sideQuestionForkStepCounts.clear();
+    _state.extraPaneCascadeIds.clear();
     _closeSplitConversation(notify: false);
     _state.activeOpenElsewhere = false;
     _state.openElsewhereDismissed = false;

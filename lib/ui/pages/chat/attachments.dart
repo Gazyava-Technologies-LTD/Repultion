@@ -13,7 +13,7 @@ import '../../../core/models.dart';
 import '../../widgets/file_icon.dart';
 
 const int kMaxAttachmentBytes = 15 * 1024 * 1024;
-const int kMaxTotalAttachmentBytes = 30 * 1024 * 1024;
+const int kMaxTotalAttachmentBytes = 20 * 1024 * 1024;
 
 @visibleForTesting
 SendPort? debugLastEncodeControlPort;

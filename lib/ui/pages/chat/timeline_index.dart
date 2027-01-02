@@ -118,7 +118,8 @@ List<ChatTimelineEntry> buildChatTimelineEntries(List<ChatStep> steps) {
         (step.text.trim().isNotEmpty || step.mediaBase64.isNotEmpty);
     final staysOutside =
         step.waitingForInteraction ||
-        (step.isArtifact && step.requestFeedback) ||
+        (step.isArtifact &&
+            (step.requestFeedback || step.userFacing || step.isUrlArtifact)) ||
         step.kind == ChatStepKind.userInput ||
         step.kind == ChatStepKind.notifyUser ||
         step.kind == ChatStepKind.error ||
@@ -184,9 +185,13 @@ class TimelineIndex {
   List<ChatStep>? _cachedTimelineSteps;
   List<ChatTimelineEntry> _cachedTimelineEntries = const [];
   Map<ChatTimelineEntry, String> _timelineIds = const {};
+  int _lastTurnStepStart = -1;
+  int _lastTurnEntryStart = -1;
+  Map<String, int> _prefixIdCounts = const {};
   List<ChatTimelineEntry>? _cachedReversedIdsSource;
   List<String> _cachedReversedIds = const [];
   List<ChatTimelineEntry>? _cachedTurnsSource;
+  List<ConversationChapter> _cachedTurnsChapters = const [];
   List<({int turnNumber, String preview, String entryId})> _cachedTurns =
       const [];
   List<ChatStep>? _cachedTaskTimingSteps;
@@ -196,6 +201,7 @@ class TimelineIndex {
   final _stepSearchFields = Expando<List<String>>();
   final _entrySearchFields = Expando<List<String>>();
   List<ChatStep>? _turnChangeSteps;
+  int _lastTurnChangeStepStart = -1;
   Map<int, TurnChanges> _turnChangesByStep = const {};
   static final _changeStatPattern = RegExp(r'\+(\d+)\s*-(\d+)');
   static final _whitespacePattern = RegExp(r'\s+');
@@ -225,6 +231,9 @@ class TimelineIndex {
     _cachedTimelineSteps = null;
     _cachedTimelineEntries = const [];
     _timelineIds = const {};
+    _lastTurnStepStart = -1;
+    _lastTurnEntryStart = -1;
+    _prefixIdCounts = const {};
     _cachedReversedIdsSource = null;
     _cachedReversedIds = const [];
     _cachedTurnsSource = null;
@@ -234,7 +243,128 @@ class TimelineIndex {
     _cachedTaskTimingModified = null;
     _cachedTaskTiming = null;
     _turnChangeSteps = null;
+    _lastTurnChangeStepStart = -1;
     _turnChangesByStep = const {};
+  }
+
+  static bool _prefixIdentical(
+    List<ChatStep> prev,
+    List<ChatStep> next,
+    int prefixLen,
+  ) {
+    if (prefixLen <= 0 ||
+        prev.length < prefixLen ||
+        next.length < prefixLen) {
+      return false;
+    }
+    for (var i = 0; i < prefixLen; i++) {
+      if (!identical(prev[i], next[i])) return false;
+    }
+    return true;
+  }
+
+  static int _lastUserStepOffset(List<ChatStep> steps) {
+    for (var i = steps.length - 1; i >= 0; i--) {
+      if (steps[i].kind == ChatStepKind.userInput) return i;
+    }
+    return -1;
+  }
+
+  static int _lastUserEntryOffset(List<ChatTimelineEntry> entries) {
+    for (var i = entries.length - 1; i >= 0; i--) {
+      if (entries[i].step?.kind == ChatStepKind.userInput) return i;
+    }
+    return -1;
+  }
+
+  void _recordTimelineTurnAnchor(
+    List<ChatStep> steps,
+    List<ChatTimelineEntry> entries,
+  ) {
+    final stepStart = _lastUserStepOffset(steps);
+    final entryStart = _lastUserEntryOffset(entries);
+    if (stepStart > 0 && entryStart > 0) {
+      _lastTurnStepStart = stepStart;
+      _lastTurnEntryStart = entryStart;
+      final counts = <String, int>{};
+      for (var i = 0; i < entryStart; i++) {
+        entries[i].baseIdAndCount(counts);
+      }
+      _prefixIdCounts = counts;
+    } else {
+      _lastTurnStepStart = -1;
+      _lastTurnEntryStart = -1;
+      _prefixIdCounts = const {};
+    }
+  }
+
+  void _rebuildTimelineEntriesIncremental(List<ChatStep> steps) {
+    final prevSteps = _cachedTimelineSteps;
+    final stepStart = _lastTurnStepStart;
+    final entryStart = _lastTurnEntryStart;
+    if (prevSteps != null &&
+        stepStart > 0 &&
+        stepStart < steps.length &&
+        entryStart > 0 &&
+        entryStart <= _cachedTimelineEntries.length &&
+        _prefixIdentical(prevSteps, steps, stepStart)) {
+      final tailEntries = _buildTimelineEntries(steps.sublist(stepStart));
+      final combined = List<ChatTimelineEntry>.unmodifiable([
+        for (var i = 0; i < entryStart; i++) _cachedTimelineEntries[i],
+        ...tailEntries,
+      ]);
+      final nextIds = <ChatTimelineEntry, String>{
+        for (var i = 0; i < entryStart; i++)
+          _cachedTimelineEntries[i]: _timelineIds[_cachedTimelineEntries[i]]!,
+      };
+      final counts = Map<String, int>.of(_prefixIdCounts);
+      for (final entry in tailEntries) {
+        nextIds[entry] = entry.baseIdAndCount(counts);
+      }
+      // If a brand-new userInput was appended in the tail, advance the anchor.
+      final newStepStart = _lastUserStepOffset(steps);
+      final newEntryStart = _lastUserEntryOffset(combined);
+      _cachedTimelineSteps = steps;
+      _cachedTimelineEntries = combined;
+      _timelineIds = nextIds;
+      _cachedReversedIdsSource = null;
+      _cachedTurnsSource = null;
+      if (newStepStart != stepStart || newEntryStart != entryStart) {
+        _recordTimelineTurnAnchor(steps, combined);
+      }
+      return;
+    }
+
+    _cachedTimelineSteps = steps;
+    _cachedTimelineEntries = _buildTimelineEntries(steps);
+    _timelineIds = ChatTimelineEntry.idsFor(_cachedTimelineEntries);
+    _cachedReversedIdsSource = null;
+    _cachedTurnsSource = null;
+    _recordTimelineTurnAnchor(steps, _cachedTimelineEntries);
+  }
+
+  void _rebuildTurnChangeStatsIncremental(List<ChatStep> allSteps) {
+    final prevSteps = _turnChangeSteps;
+    final stepStart = _lastTurnChangeStepStart;
+    if (prevSteps != null &&
+        stepStart > 0 &&
+        stepStart < allSteps.length &&
+        _prefixIdentical(prevSteps, allSteps, stepStart)) {
+      final cutoffStepIndex = allSteps[stepStart].index;
+      final nextStats = <int, TurnChanges>{
+        for (final entry in _turnChangesByStep.entries)
+          if (entry.key < cutoffStepIndex) entry.key: entry.value,
+      };
+      final tailStats = _buildTurnChangeStats(allSteps.sublist(stepStart));
+      nextStats.addAll(tailStats);
+      _turnChangeSteps = allSteps;
+      _turnChangesByStep = nextStats;
+      _lastTurnChangeStepStart = _lastUserStepOffset(allSteps);
+      return;
+    }
+    _turnChangeSteps = allSteps;
+    _turnChangesByStep = _buildTurnChangeStats(allSteps);
+    _lastTurnChangeStepStart = _lastUserStepOffset(allSteps);
   }
 
   Map<int, TurnChanges> _buildTurnChangeStats(List<ChatStep> steps) {
@@ -315,9 +445,11 @@ class TimelineIndex {
   }
 
   List<({int turnNumber, String preview, String entryId})> turnNavItems(
-    List<ChatTimelineEntry> entries,
-  ) {
-    if (identical(entries, _cachedTurnsSource)) {
+    List<ChatTimelineEntry> entries, {
+    List<ConversationChapter> chapters = const [],
+  }) {
+    if (identical(entries, _cachedTurnsSource) &&
+        identical(chapters, _cachedTurnsChapters)) {
       return _cachedTurns;
     }
     final turns = <({int turnNumber, String preview, String entryId})>[];
@@ -326,7 +458,16 @@ class TimelineIndex {
       final step = entries[i].step;
       if (step?.kind != ChatStepKind.userInput) continue;
       turnNo++;
-      final raw = step!.displayUserText.trim();
+      String? chapterTitle;
+      for (final ch in chapters) {
+        if (ch.containsStep(step!.index)) {
+          chapterTitle = ch.title;
+          break;
+        }
+      }
+      final raw = (chapterTitle != null && chapterTitle.isNotEmpty)
+          ? chapterTitle
+          : step!.displayUserText.trim();
       final nl = raw.indexOf('\n');
       final firstLine = (nl == -1 ? raw : raw.substring(0, nl))
           .replaceAll(_whitespacePattern, ' ')
@@ -341,8 +482,41 @@ class TimelineIndex {
       ));
     }
     _cachedTurnsSource = entries;
+    _cachedTurnsChapters = chapters;
     _cachedTurns = List.unmodifiable(turns);
     return _cachedTurns;
+  }
+
+  /// Computes `[startStepIndex, endStepIndexExclusive)` ranges for each turn
+  /// in [entries] so callers can query `GetChapterTitles`.
+  List<({int startStepIndex, int endStepIndexExclusive})> turnStepRanges(
+    List<ChatTimelineEntry> entries,
+  ) {
+    final userStarts = <int>[];
+    var maxStepIndex = 0;
+    for (final entry in entries) {
+      final s = entry.step;
+      if (s != null) {
+        if (s.index > maxStepIndex) maxStepIndex = s.index;
+        if (s.kind == ChatStepKind.userInput) userStarts.add(s.index);
+      } else if (entry.workGroup != null) {
+        for (final ws in entry.workGroup!) {
+          if (ws.index > maxStepIndex) maxStepIndex = ws.index;
+        }
+      }
+    }
+    if (userStarts.isEmpty) return const [];
+    final ranges = <({int startStepIndex, int endStepIndexExclusive})>[];
+    for (var i = 0; i < userStarts.length; i++) {
+      final start = userStarts[i];
+      final end = (i + 1 < userStarts.length)
+          ? userStarts[i + 1]
+          : maxStepIndex + 1;
+      if (end > start) {
+        ranges.add((startStepIndex: start, endStepIndexExclusive: end));
+      }
+    }
+    return ranges;
   }
 
   TaskElapsedTiming? taskTiming(
@@ -372,16 +546,11 @@ class TimelineIndex {
     String query,
   ) {
     if (!identical(_cachedTimelineSteps, steps)) {
-      _cachedTimelineSteps = steps;
-      _cachedTimelineEntries = _buildTimelineEntries(steps);
-      _timelineIds = ChatTimelineEntry.idsFor(_cachedTimelineEntries);
-      _cachedReversedIdsSource = null;
-      _cachedTurnsSource = null;
+      _rebuildTimelineEntriesIncremental(steps);
     }
 
     if (!identical(_turnChangeSteps, allSteps)) {
-      _turnChangeSteps = allSteps;
-      _turnChangesByStep = _buildTurnChangeStats(allSteps);
+      _rebuildTurnChangeStatsIncremental(allSteps);
     }
 
     return query.isEmpty

@@ -80,10 +80,16 @@ class _ConversationActionsMenuState extends State<ConversationActionsMenu> {
             ),
         if (widget.hasConversation) ...[
           if (widget.showTools) const PopupMenuDivider(),
+          if (widget.controller.activeCapabilities.fork)
+            PopupMenuItem(
+              height: 34,
+              value: 'fork',
+              child: Text(context.tr('Fork conversation')),
+            ),
           PopupMenuItem(
             height: 34,
-            value: 'fork',
-            child: Text(context.tr('Fork conversation')),
+            value: 'share',
+            child: Text(context.tr('Share conversation')),
           ),
           PopupMenuItem(
             height: 34,

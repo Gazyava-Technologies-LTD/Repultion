@@ -45,6 +45,8 @@ pub struct ClientSettings {
     pub ui_language: String,
     #[serde(default = "default_theme_mode")]
     pub theme_mode: String,
+    #[serde(default = "default_window_title_bar_style")]
+    pub window_title_bar_style: String,
     #[serde(default = "default_seed_color")]
     pub seed_color_argb: u32,
     #[serde(default = "default_true")]
@@ -173,6 +175,10 @@ fn default_theme_mode() -> String {
     "system".to_string()
 }
 
+fn default_window_title_bar_style() -> String {
+    "auto".to_string()
+}
+
 fn default_seed_color() -> u32 {
     0xFF1A73E8
 }
@@ -224,6 +230,7 @@ impl Default for ClientSettings {
             managed_backends_dir: None,
             ui_language: default_ui_language(),
             theme_mode: default_theme_mode(),
+            window_title_bar_style: default_window_title_bar_style(),
             seed_color_argb: default_seed_color(),
             use_dynamic_color: true,
             active_plugin_theme_id: None,

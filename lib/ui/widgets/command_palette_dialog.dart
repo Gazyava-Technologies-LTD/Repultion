@@ -187,7 +187,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
     final requestId = ++_fileSearchRequestId;
     final q = rawQuery.trim();
     final ctrl = widget.controller;
-    final wsUri = ctrl.settings.activeWorkspaceUri;
+    final wsUri = ctrl.activeVcsWorkspaceUri;
     if (q.isEmpty || !ctrl.serverStatus.isRunning || wsUri == null) {
       _lastSearchedFileQuery = '';
       _workspaceSearchUri = null;
@@ -201,14 +201,14 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
           !(ModalRoute.of(context)?.isCurrent ?? true)) {
         return;
       }
-      final currentWsUri = ctrl.settings.activeWorkspaceUri;
+      final currentWsUri = ctrl.activeVcsWorkspaceUri;
       if (currentWsUri != wsUri || !ctrl.serverStatus.isRunning) return;
       final lowerQ = q.toLowerCase();
       unawaited(
         ctrl.queryWorkspaceFiles(q).then((results) {
           if (!mounted ||
               requestId != _fileSearchRequestId ||
-              currentWsUri != ctrl.settings.activeWorkspaceUri) {
+              currentWsUri != ctrl.activeVcsWorkspaceUri) {
             return;
           }
           if (_lastSearchedFileQuery == lowerQ &&
@@ -439,7 +439,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
       );
       if (matches(action)) files.add(action);
     }
-    final activeWsUri = widget.controller.settings.activeWorkspaceUri;
+    final activeWsUri = widget.controller.activeVcsWorkspaceUri;
     if (q.isNotEmpty &&
         _lastSearchedFileQuery == q &&
         activeWsUri != null &&

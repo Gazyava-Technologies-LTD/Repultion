@@ -13,7 +13,7 @@ import '../../core/agy_controller.dart';
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
 import '../../core/services/notifications.dart' show formatHomeGreeting;
-import '../theme.dart' show agyFieldDecoration;
+import '../theme.dart' show agyFieldDecoration, kCodeFontFamily;
 import '../widgets/agy_animated_size.dart';
 import '../widgets/agy_search_field.dart';
 import '../widgets/chat_step_card.dart';
@@ -224,7 +224,20 @@ class _ChatPageState extends State<_ChatPageContent> {
 
   void _onScrollChanged() {
     if (_scrollCtrl.positions.length != 1) return;
-    _showScrollToBottom.value = _scrollCtrl.offset > 220;
+    final pos = _scrollCtrl.position;
+    _showScrollToBottom.value = pos.pixels > 220;
+    // Timeline is reversed (0 = bottom/latest, maxScrollExtent = top/oldest):
+    // auto-paginate older steps when scrolling near the top edge.
+    if (pos.maxScrollExtent > 0 &&
+        pos.pixels >= pos.maxScrollExtent - 320 &&
+        !_scrollCtrl.isThumbDragActive) {
+      final ctrl = widget.controller;
+      if (ctrl.hasOlderSteps &&
+          !ctrl.loadingOlderSteps &&
+          !ctrl.loadingConversation) {
+        unawaited(ctrl.loadOlderTrajectorySteps(pageSize: 100));
+      }
+    }
   }
 
   void _scrollToBottom() {
@@ -282,8 +295,9 @@ class _ChatPageState extends State<_ChatPageContent> {
   AgyController? _slicesController;
   bool? _slicesIncludeSidebar;
   Listenable? _mergedSlices;
+  Listenable? _mergedTimelineSlices;
 
-  /// Shared slice listenable for both the timeline and composer slot.
+  /// Slice listenable for the composer slot.
   /// `ChatComposer` reads fields across these slices directly without an outer
   /// `ListenableBuilder` of its own:
   /// - `mainConversationChanges`: `isEmptyDraft`, `showOpenElsewhereBanner`,
@@ -291,18 +305,19 @@ class _ChatPageState extends State<_ChatPageContent> {
   ///   `queuedMessages`, `creatingConversation`.
   /// - `serverChanges`: `selectedModelOption`, `models`, `quotaGroups`,
   ///   `serverStatus`, `authStatus`, remote/cloud status.
-  /// - `settingsChanges`: `conversationMaxWidth`, `plannerMode`,
+  /// - `settingsChanges`: `conversationMaxWidth`,
   ///   `effectivePermissionPreset`, `sendKeyMode`, `queuedMessageDelivery`.
   /// - `workspaceChanges` / `sidebarChanges` (when drafting): `draftProject`,
   ///   `visibleProjects`, `vcsState.currentRef`, mention candidates.
   /// - `extensionsChanges`: `mcpServersNeedingAuth`, slash/mention candidates.
   /// `draftChanges` is intentionally excluded so keystrokes only rebuild inside
   /// `ChatComposer`.
-  Listenable _chatSlices(AgyController ctrl) {
+  void _ensureChatSlices(AgyController ctrl) {
     final includeSidebar = ctrl.activeCascadeId == null;
     if (!identical(_slicesController, ctrl) ||
         _slicesIncludeSidebar != includeSidebar ||
-        _mergedSlices == null) {
+        _mergedSlices == null ||
+        _mergedTimelineSlices == null) {
       _slicesController = ctrl;
       _slicesIncludeSidebar = includeSidebar;
       _mergedSlices = Listenable.merge([
@@ -313,8 +328,28 @@ class _ChatPageState extends State<_ChatPageContent> {
         ctrl.extensionsChanges,
         if (includeSidebar) ctrl.sidebarChanges,
       ]);
+      // The timeline body does not read workspace or extension slices while
+      // viewing an open conversation (top-bar diff count subscribes locally),
+      // avoiding full timeline rebuilds during file edits, git watches, and
+      // plugin/MCP updates.
+      _mergedTimelineSlices = Listenable.merge([
+        ctrl.mainConversationChanges,
+        ctrl.serverChanges,
+        ctrl.settingsChanges,
+        if (includeSidebar) ctrl.workspaceChanges,
+        if (includeSidebar) ctrl.sidebarChanges,
+      ]);
     }
+  }
+
+  Listenable _chatSlices(AgyController ctrl) {
+    _ensureChatSlices(ctrl);
     return _mergedSlices!;
+  }
+
+  Listenable _timelineSlices(AgyController ctrl) {
+    _ensureChatSlices(ctrl);
+    return _mergedTimelineSlices!;
   }
 
   /// Short-circuits before reading `activeVisibleSteps` when a conversation is
@@ -329,6 +364,7 @@ class _ChatPageState extends State<_ChatPageContent> {
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     final slices = _chatSlices(ctrl);
+    final timelineSlices = _timelineSlices(ctrl);
     final scheme = Theme.of(context).colorScheme;
     final layoutBuildToken = ++_layoutBuildToken;
     return CallbackShortcuts(
@@ -411,7 +447,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                 children: [
                   Expanded(
                     child: ListenableBuilder(
-                      listenable: slices,
+                      listenable: timelineSlices,
                       builder: (context, _) => _buildPage(
                         context,
                         ctrl,
@@ -609,6 +645,14 @@ class _ChatPageState extends State<_ChatPageContent> {
                 )
               : const SizedBox.shrink(),
         ),
+        if (!isEmptyDraft &&
+            ctrl.activeConversationSummary?.battleModeInfo?.isActive == true)
+          _buildBattleModeBanner(
+            context,
+            ctrl,
+            ctrl.activeConversationSummary!,
+            horizontalInset,
+          ),
         Expanded(
           child: isEmptyDraft
               ? _buildEmptyHero(context, ctrl)
@@ -628,18 +672,235 @@ class _ChatPageState extends State<_ChatPageContent> {
     );
   }
 
+  Widget _buildBattleModeBanner(
+    BuildContext context,
+    AgyController ctrl,
+    ConversationSummary summary,
+    double horizontalInset,
+  ) {
+    final info = summary.battleModeInfo;
+    if (info == null || !info.isActive) return const SizedBox.shrink();
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final parentWs = summary.workspaceUris.firstOrNull ?? '';
+
+    Future<void> showArmDiff(String armId, String armWs, String label) async {
+      final changes = await ctrl.getBattleWorktreeDiff(
+        armWorkspaceUri: armWs,
+        parentWorkspaceUri: parentWs,
+      );
+      if (!context.mounted) return;
+      await showManagedDialog<void>(
+        context: context,
+        builder: (dCtx) => AlertDialog(
+          title: Text(dCtx.tr('Worktree diff: {0}', [label])),
+          content: SizedBox(
+            width: 440,
+            child: changes.isEmpty
+                ? Text(dCtx.tr('No worktree file changes yet.'))
+                : ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 280),
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: changes.length,
+                      itemBuilder: (_, i) {
+                        final c = changes[i];
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Text(
+                            '${c.status}  ${c.path}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.bodySmall?.copyWith(
+                              fontFamily: kCodeFontFamily,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => popRouteOnce(dCtx),
+              child: Text(dCtx.tr('Close')),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(horizontalInset, 4, horizontalInset, 6),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: ctrl.settings.conversationMaxWidth,
+          ),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: scheme.secondaryContainer.withValues(alpha: 0.45),
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+              border: Border.all(
+                color: scheme.outlineVariant.withValues(alpha: 0.5),
+              ),
+            ),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Icon(Symbols.swords_rounded, size: 16, color: scheme.primary),
+                Text(
+                  context.tr('Best of N ({0})', [
+                    info.childrenConversationIds.length,
+                  ]),
+                  style: textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: scheme.onSurface,
+                  ),
+                ),
+                for (var i = 0; i < info.childrenConversationIds.length; i++)
+                  Builder(
+                    builder: (context) {
+                      final armId = info.childrenConversationIds[i];
+                      final armSummary = ctrl.conversations
+                          .where((c) => c.cascadeId == armId)
+                          .firstOrNull;
+                      final armLabel =
+                          (armSummary?.title.isNotEmpty == true &&
+                              armSummary!.title != 'New Conversation')
+                          ? armSummary.title
+                          : context.tr('Variant {0}', [i + 1]);
+                      final armWs =
+                          armSummary?.workspaceUris.firstOrNull ?? '';
+                      return Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerHigh,
+                          borderRadius: ExpressiveShape.radius(
+                            ExpressiveShape.small,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            InkWell(
+                              onTap: () => unawaited(
+                                ctrl.openSplitConversation(armId),
+                              ),
+                              borderRadius: ExpressiveShape.radius(
+                                ExpressiveShape.extraSmall,
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                  vertical: 2,
+                                ),
+                                child: Text(
+                                  armLabel,
+                                  style: textTheme.labelSmall?.copyWith(
+                                    color: scheme.onSurface,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            if (armWs.isNotEmpty && parentWs.isNotEmpty)
+                              IconButton(
+                                tooltip: context.tr('Compare worktree diff'),
+                                visualDensity: VisualDensity.compact,
+                                constraints: const BoxConstraints.tightFor(
+                                  width: 24,
+                                  height: 24,
+                                ),
+                                padding: EdgeInsets.zero,
+                                iconSize: 14,
+                                onPressed: () =>
+                                    unawaited(showArmDiff(armId, armWs, armLabel)),
+                                icon: const Icon(Symbols.difference_rounded),
+                              ),
+                            IconButton(
+                              tooltip: context.tr('Pick winner'),
+                              visualDensity: VisualDensity.compact,
+                              constraints: const BoxConstraints.tightFor(
+                                width: 24,
+                                height: 24,
+                              ),
+                              padding: EdgeInsets.zero,
+                              iconSize: 14,
+                              onPressed: () => unawaited(
+                                ctrl.endBattleMode(
+                                  sourceConversationId: summary.cascadeId,
+                                  winnerConversationId: armId,
+                                ),
+                              ),
+                              icon: Icon(
+                                Symbols.check_circle_rounded,
+                                color: scheme.primary,
+                              ),
+                            ),
+                            if (info.childrenConversationIds.length > 1)
+                              IconButton(
+                                tooltip: context.tr('Eliminate variant'),
+                                visualDensity: VisualDensity.compact,
+                                constraints: const BoxConstraints.tightFor(
+                                  width: 24,
+                                  height: 24,
+                                ),
+                                padding: EdgeInsets.zero,
+                                iconSize: 14,
+                                onPressed: () => unawaited(
+                                  ctrl.eliminateBattleModeArm(
+                                    sourceConversationId: summary.cascadeId,
+                                    eliminatedConversationId: armId,
+                                  ),
+                                ),
+                                icon: const Icon(Symbols.close_rounded),
+                              ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                TextButton(
+                  onPressed: () => unawaited(
+                    ctrl.endBattleMode(
+                      sourceConversationId: summary.cascadeId,
+                      endType: 'BATTLE_END_TYPE_KILL',
+                      mergeStrategy: 'MERGE_STRATEGY_DISCARD',
+                    ),
+                  ),
+                  child: Text(context.tr('Cancel battle')),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildTopBar(
     BuildContext context,
     AgyController ctrl, {
     required bool isEmptyDraft,
   }) {
-    return ValueListenableBuilder<_ChatChromeState>(
-      valueListenable: widget.chromeState,
-      builder: (context, chrome, _) => _buildTopBarContent(
-        context,
-        ctrl,
-        chrome,
-        isEmptyDraft: isEmptyDraft,
+    return ListenableBuilder(
+      listenable: ctrl.workspaceChanges,
+      builder: (context, _) => ValueListenableBuilder<_ChatChromeState>(
+        valueListenable: widget.chromeState,
+        builder: (context, chrome, _) => _buildTopBarContent(
+          context,
+          ctrl,
+          chrome,
+          isEmptyDraft: isEmptyDraft,
+        ),
       ),
     );
   }
@@ -766,6 +1027,32 @@ class _ChatPageState extends State<_ChatPageContent> {
                     } else if (cascadeId != null) {
                       if (action == 'fork') {
                         await ctrl.forkConversation(cascadeId);
+                      } else if (action == 'share') {
+                        final shareUrl = await ctrl.createTrajectoryShare(
+                          cascadeId,
+                        );
+                        if (shareUrl != null && shareUrl.isNotEmpty) {
+                          await Clipboard.setData(
+                            ClipboardData(text: shareUrl),
+                          );
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  context.tr('Share link copied'),
+                                ),
+                                duration: const Duration(seconds: 2),
+                              ),
+                            );
+                          }
+                        } else if (context.mounted && ctrl.lastError != null) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(ctrl.lastError!),
+                              duration: const Duration(seconds: 3),
+                            ),
+                          );
+                        }
                       } else if (action == 'export') {
                         final md = await ctrl.exportConversationMarkdown(
                           cascadeId,
@@ -978,11 +1265,29 @@ class _ChatPageState extends State<_ChatPageContent> {
       return TimelineEmptyState(loading: false, message: context.tr('No matches'));
     }
 
-    void openFile(String uri) {
+    void openFileInInspector(String uri) {
       ctrl.openFile(uri);
       if (!_page.inspectorOpen || _page.inspectorTab != InspectorTab.files) {
         _page.onOpenInspectorTab(InspectorTab.files);
       }
+    }
+
+    void openFile(String uri) {
+      if (isUrlArtifactUri(uri)) {
+        unawaited(
+          ctrl
+              .openUrlArtifact(uri)
+              .then((opened) {
+                if (!opened && mounted) openFileInInspector(uri);
+              })
+              .catchError((Object e, StackTrace st) {
+                reportCaughtError('OPEN_URL_ARTIFACT', e, st, 'DEBUG');
+                if (mounted) openFileInInspector(uri);
+              }),
+        );
+        return;
+      }
+      openFileInInspector(uri);
     }
 
     final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
@@ -1010,9 +1315,38 @@ class _ChatPageState extends State<_ChatPageContent> {
         !ctrl.activeGenerating &&
         (bgRunningCount > 0 || activeGoalCount > 0) &&
         latestFinalResponseEntryIndex != null;
-    return Stack(
+    return Column(
       children: [
-        ChatTimelineView(
+        if (ctrl.hasOlderSteps)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Center(
+              child: TextButton.icon(
+                key: const ValueKey('load_older_steps_button'),
+                onPressed: ctrl.loadingOlderSteps
+                    ? null
+                    : () => unawaited(ctrl.loadOlderTrajectorySteps()),
+                icon: ctrl.loadingOlderSteps
+                    ? const SizedBox.square(
+                        dimension: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          padding: EdgeInsets.zero,
+                        ),
+                      )
+                    : const Icon(Symbols.history_rounded, size: 15),
+                label: Text(
+                  context.tr('Load earlier messages ({0})', [
+                    ctrl.activeEarliestLoadedStepIndex,
+                  ]),
+                ),
+              ),
+            ),
+          ),
+        Expanded(
+          child: Stack(
+            children: [
+              ChatTimelineView(
           key: _timelineViewKey,
           scopeId: (ctrl.activeCascadeId, _conversationSelectionRevision),
           scrollController: _scrollCtrl,
@@ -1078,6 +1412,8 @@ class _ChatPageState extends State<_ChatPageContent> {
                             turnFooter: _buildTurnFooter(
                               context,
                               ctrl,
+                              steps: steps,
+                              step: entry.step!,
                               stepIndex: entry.step!.index,
                               turnChanges: turnChanges,
                               showRunningTasks:
@@ -1085,6 +1421,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                                   entryIndex == latestFinalResponseEntryIndex,
                               runningTaskCount: bgRunningCount,
                               activeGoalCount: activeGoalCount,
+                              onOpenArtifact: openFile,
                             ),
                             onOpenFile: openFile,
                             onOpenCustomization: _page.onOpenCustomization,
@@ -1198,15 +1535,21 @@ class _ChatPageState extends State<_ChatPageContent> {
           builder: (context, show, child) =>
               show ? child! : const SizedBox.shrink(),
         ),
-        if (contentWidth >= 420 && _chatSearchQuery.isEmpty)
-          _buildTurnNavigator(entries),
+              if (contentWidth >= 420 && _chatSearchQuery.isEmpty)
+                _buildTurnNavigator(entries),
+            ],
+          ),
+        ),
       ],
     );
   }
 
   Widget _buildTurnNavigator(List<ChatTimelineEntry> entries) {
     return ConversationTurnNavigator(
-      turns: _timeline.turnNavItems(entries),
+      turns: _timeline.turnNavItems(
+        entries,
+        chapters: widget.controller.activeChapters,
+      ),
       onSelectTurn: _scrollToEntry,
     );
   }
@@ -1353,45 +1696,150 @@ class _ChatPageState extends State<_ChatPageContent> {
     }
   }
 
+  List<ChatStep> _turnArtifactsForReply(
+    List<ChatStep> steps,
+    ChatStep replyStep,
+  ) {
+    final replyIdx = replyStep.index;
+    final replyTextLower = replyStep.text.toLowerCase();
+    final seen = <String>{};
+    final collected = <ChatStep>[];
+    for (var i = steps.length - 1; i >= 0; i--) {
+      final s = steps[i];
+      if (s.index >= replyIdx) continue;
+      if (s.kind == ChatStepKind.userInput) break;
+      if (!s.isArtifact || !(s.userFacing || s.isUrlArtifact)) continue;
+      final uri = s.fileUri?.trim() ?? '';
+      if (uri.isEmpty) continue;
+      final key = uri.toLowerCase();
+      if (!seen.add(key)) continue;
+      final cleanName = s.isUrlArtifact
+          ? stripUrlArtifactExtension(s.text)
+          : s.text;
+      // Match `ref_ui/main.js` `Xud`: skip artifacts already linked in the reply.
+      if (replyTextLower.contains(key) ||
+          (cleanName.isNotEmpty &&
+              replyTextLower.contains('](${cleanName.toLowerCase()})'))) {
+        continue;
+      }
+      collected.add(s);
+    }
+    return collected.reversed.toList();
+  }
+
   Widget? _buildTurnFooter(
     BuildContext context,
     AgyController ctrl, {
+    required List<ChatStep> steps,
+    required ChatStep step,
     required int stepIndex,
     required TurnChanges? turnChanges,
     required bool showRunningTasks,
     required int runningTaskCount,
     int activeGoalCount = 0,
+    required ValueChanged<String> onOpenArtifact,
   }) {
     final hasFiles = turnChanges != null && turnChanges.files > 0;
     final hasLiveStatus =
         showRunningTasks && (runningTaskCount > 0 || activeGoalCount > 0);
-    if (!hasFiles && !hasLiveStatus) return null;
-    final filesCard = hasFiles
-        ? _buildTurnFilesChangedCard(
-            stepIndex: stepIndex,
-            turnChanges: turnChanges,
-          )
-        : null;
-    final runningLink = hasLiveStatus
-        ? _buildInlineRunningTaskLink(
-            context,
-            ctrl,
-            runningTaskCount: runningTaskCount,
-            activeGoalCount: activeGoalCount,
-          )
-        : null;
-    if (filesCard != null && runningLink != null) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          filesCard,
-          const SizedBox(height: 6),
-          runningLink,
+    final turnArtifacts = _turnArtifactsForReply(steps, step);
+    final hasArtifacts = turnArtifacts.isNotEmpty;
+    if (!hasFiles && !hasLiveStatus && !hasArtifacts) return null;
+    final parts = <Widget>[
+      if (hasArtifacts)
+        _buildTurnArtifactCards(context, turnArtifacts, onOpenArtifact),
+      if (hasFiles)
+        _buildTurnFilesChangedCard(
+          stepIndex: stepIndex,
+          turnChanges: turnChanges,
+        ),
+      if (hasLiveStatus)
+        _buildInlineRunningTaskLink(
+          context,
+          ctrl,
+          runningTaskCount: runningTaskCount,
+          activeGoalCount: activeGoalCount,
+        ),
+    ];
+    if (parts.length == 1) return parts.single;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = 0; i < parts.length; i++) ...[
+          if (i > 0) const SizedBox(height: 6),
+          parts[i],
         ],
-      );
-    }
-    return filesCard ?? runningLink;
+      ],
+    );
+  }
+
+  Widget _buildTurnArtifactCards(
+    BuildContext context,
+    List<ChatStep> artifacts,
+    ValueChanged<String> onOpenArtifact,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Wrap(
+      key: const ValueKey('turn_artifact_cards'),
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (final art in artifacts)
+          Material(
+            color: scheme.surfaceContainerLow,
+            shape: RoundedRectangleBorder(
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+              side: BorderSide(
+                color: scheme.outlineVariant.withValues(alpha: 0.45),
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => onOpenArtifact(art.fileUri!),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      art.isUrlArtifact
+                          ? Symbols.link_rounded
+                          : Symbols.description_rounded,
+                      size: 15,
+                      color: scheme.primary,
+                    ),
+                    const SizedBox(width: 6),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 240),
+                      child: Text(
+                        art.isUrlArtifact
+                            ? stripUrlArtifactExtension(art.text)
+                            : art.text,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Symbols.open_in_new_rounded,
+                      size: 13,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
   }
 
   String _formatRunningTasksLabel(BuildContext context, int count) => context.tr(

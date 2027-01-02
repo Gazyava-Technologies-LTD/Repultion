@@ -75,6 +75,8 @@ class AccountSettings extends StatelessWidget {
             ],
           ),
         ],
+        const SizedBox(height: 16),
+        _GeminiApiKeySection(ctrl: ctrl),
       ],
     );
   }
@@ -458,6 +460,233 @@ class AccountSettings extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _GeminiApiKeySection extends StatefulWidget {
+  const _GeminiApiKeySection({required this.ctrl});
+
+  final AgyController ctrl;
+
+  @override
+  State<_GeminiApiKeySection> createState() => _GeminiApiKeySectionState();
+}
+
+class _GeminiApiKeySectionState extends State<_GeminiApiKeySection> {
+  bool _requested = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _maybeLoad();
+  }
+
+  void _maybeLoad() {
+    if (_requested || !widget.ctrl.serverStatus.isRunning) return;
+    _requested = true;
+    widget.ctrl.refreshGeminiApiKeyStatus();
+  }
+
+  Future<void> _showKeyDialog(BuildContext context) async {
+    final keyCtrl = TextEditingController();
+    final status = widget.ctrl.geminiApiKeyStatus;
+    String? errorText;
+    try {
+      final result = await showDialog<({bool saved, bool cleared})>(
+        context: context,
+        builder: (dialogCtx) => StatefulBuilder(
+          builder: (dialogCtx, setDialogState) {
+            final scheme = Theme.of(dialogCtx).colorScheme;
+            return AlertDialog(
+              title: Text(dialogCtx.tr('Gemini API Key (BYOK)')),
+              content: SizedBox(
+                width: 420,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      dialogCtx.tr(
+                        'Use your own Gemini API key for model requests.',
+                      ),
+                      style: Theme.of(dialogCtx).textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: keyCtrl,
+                      obscureText: true,
+                      autofocus: true,
+                      decoration: agyFieldDecoration(
+                        dialogCtx,
+                        hintText: dialogCtx.tr('Enter Gemini API key…'),
+                      ),
+                    ),
+                    if (errorText != null && errorText!.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        errorText!,
+                        style: Theme.of(dialogCtx).textTheme.bodySmall
+                            ?.copyWith(color: scheme.error),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                if (status?.hasSavedKey == true)
+                  TextButton(
+                    onPressed: widget.ctrl.geminiApiKeyBusy
+                        ? null
+                        : () async {
+                            final res = await widget.ctrl.setGeminiApiKey('');
+                            if (!dialogCtx.mounted) return;
+                            if (res.ok) {
+                              Navigator.of(
+                                dialogCtx,
+                              ).pop((saved: false, cleared: true));
+                            } else {
+                              setDialogState(() => errorText = res.error);
+                            }
+                          },
+                    child: Text(dialogCtx.tr('Clear key')),
+                  ),
+                TextButton(
+                  onPressed: () => Navigator.of(dialogCtx).pop(),
+                  child: Text(dialogCtx.tr('Cancel')),
+                ),
+                FilledButton(
+                  onPressed: widget.ctrl.geminiApiKeyBusy
+                      ? null
+                      : () async {
+                          final raw = keyCtrl.text.trim();
+                          if (raw.isEmpty) return;
+                          final res = await widget.ctrl.setGeminiApiKey(raw);
+                          if (!dialogCtx.mounted) return;
+                          if (res.ok) {
+                            Navigator.of(
+                              dialogCtx,
+                            ).pop((saved: true, cleared: false));
+                          } else {
+                            setDialogState(() => errorText = res.error);
+                          }
+                        },
+                  child: Text(dialogCtx.tr('Save key')),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+      if (!context.mounted || result == null) return;
+      final msg = result.cleared
+          ? context.tr('Gemini API key cleared.')
+          : context.tr('Gemini API key updated.');
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    } finally {
+      keyCtrl.dispose();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final status = widget.ctrl.geminiApiKeyStatus;
+    final running = widget.ctrl.serverStatus.isRunning;
+    if (running && !_requested) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _maybeLoad());
+    }
+    final String subtitle;
+    if (status == null) {
+      subtitle = context.tr('Use your own Gemini API key for model requests.');
+    } else if (!status.supported) {
+      subtitle = status.errorMessage.isNotEmpty
+          ? status.errorMessage
+          : context.tr('Not supported by current server');
+    } else if (status.hasSavedKey) {
+      final preview = status.maskedPreview;
+      subtitle = status.active
+          ? '${context.tr('API key active')} • ${context.tr('Saved key ({0})', [preview])}'
+          : context.tr('Saved key ({0})', [preview]);
+    } else {
+      subtitle = context.tr('No Gemini API key configured');
+    }
+
+    return SettingsGroup(
+      children: [
+        SettingsTile(
+          child: settingsActionRow(
+            label: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  context.tr('Gemini API Key (BYOK)'),
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                if (status != null && status.restartMessage.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(
+                      status.restartMessage,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: scheme.primary,
+                      ),
+                    ),
+                  ),
+                if (status != null &&
+                    status.supported &&
+                    status.errorMessage.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(
+                      status.errorMessage,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: scheme.error,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            action: Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                IconButton(
+                  tooltip: context.tr('Refresh'),
+                  onPressed: running && !widget.ctrl.geminiApiKeyBusy
+                      ? () => widget.ctrl.refreshGeminiApiKeyStatus()
+                      : null,
+                  icon: const Icon(Symbols.refresh_rounded, size: 18),
+                ),
+                FilledButton.tonal(
+                  onPressed: running &&
+                          !widget.ctrl.geminiApiKeyBusy &&
+                          (status == null || status.supported)
+                      ? () => _showKeyDialog(context)
+                      : null,
+                  child: Text(
+                    status?.hasSavedKey == true
+                        ? context.tr('Update key')
+                        : context.tr('Configure key'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

@@ -233,8 +233,11 @@ void main() {
       expect(submitted, isNotNull);
       expect(submitted!.single['selectedOptionIds'], ['b']);
       expect(submitted!.single['skipped'], isFalse);
-      expect(submitted!.single.containsKey('options'), isFalse);
-      expect(submitted!.single.containsKey('isMultiSelect'), isFalse);
+      expect(submitted!.single['options'], [
+        {'id': 'a', 'text': 'Linux'},
+        {'id': 'b', 'text': 'Windows'},
+      ]);
+      expect(submitted!.single['isMultiSelect'], isFalse);
     });
 
     testWidgets('empty id options do not collide when selected', (
@@ -382,8 +385,8 @@ void main() {
 
       expect(submitted![0]['selectedOptionIds'], ['c1', 'c2']);
       expect(submitted![1]['selectedOptionIds'], ['s1', 's2']);
-      expect(submitted![0].containsKey('isMultiSelect'), isFalse);
-      expect(submitted![1].containsKey('isMultiSelect'), isFalse);
+      expect(submitted![0]['isMultiSelect'], isTrue);
+      expect(submitted![1]['isMultiSelect'], isTrue);
     });
 
     test('resolves fallback from raw.askQuestion and toolCall.argumentsJson', () {
@@ -818,7 +821,7 @@ void main() {
         // 4. Folder picker failure reports user-visible notice.
         tester
             .widget<AddContextButton>(find.byType(AddContextButton))
-            .onPickFolder();
+            .onPickFolder!();
         await _waitFor(
           tester,
           () => controller.inAppNotice == 'Could not open folder picker',
@@ -893,7 +896,7 @@ void main() {
         // 1b. Primary folder picker throws -> Linux fallback adds @folder mention.
         tester
             .widget<AddContextButton>(find.byType(AddContextButton))
-            .onPickFolder();
+            .onPickFolder!();
         await _waitFor(
           tester,
           () => controller.getDraftText(null).contains('@${pickedDir.path}'),
