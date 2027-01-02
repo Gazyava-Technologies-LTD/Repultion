@@ -193,3 +193,84 @@ class AuthStatus {
     );
   }
 }
+
+class GeminiApiKeyStatus {
+  const GeminiApiKeyStatus({
+    this.hasSavedKey = false,
+    this.supported = false,
+    this.active = false,
+    this.errorMessage = '',
+    this.restartMessage = '',
+    this.savedKeyLength = 0,
+    this.savedKeySuffix = '',
+  });
+
+  final bool hasSavedKey;
+  final bool supported;
+  final bool active;
+  final String errorMessage;
+  final String restartMessage;
+  final int savedKeyLength;
+  final String savedKeySuffix;
+
+  String get maskedPreview {
+    if (!hasSavedKey) return '';
+    if (savedKeySuffix.isNotEmpty) return '••••$savedKeySuffix';
+    if (savedKeyLength > 0) return '•••• ($savedKeyLength)';
+    return '••••';
+  }
+
+  factory GeminiApiKeyStatus.fromJson(Map<String, dynamic> json) =>
+      GeminiApiKeyStatus(
+        hasSavedKey: json['hasSavedKey'] == true,
+        supported: json['supported'] == true,
+        active: json['active'] == true,
+        errorMessage: json['errorMessage']?.toString().trim() ?? '',
+        restartMessage: json['restartMessage']?.toString().trim() ?? '',
+        savedKeyLength: (json['savedKeyLength'] as num?)?.toInt() ?? 0,
+        savedKeySuffix: json['savedKeySuffix']?.toString().trim() ?? '',
+      );
+}
+
+class AvailableModelInfo {
+  const AvailableModelInfo({
+    required this.id,
+    this.displayName = '',
+    this.provider = '',
+    this.description = '',
+    this.recommended = false,
+    this.disabled = false,
+  });
+
+  final String id;
+  final String displayName;
+  final String provider;
+  final String description;
+  final bool recommended;
+  final bool disabled;
+
+  String get label => displayName.isNotEmpty ? displayName : id;
+
+  factory AvailableModelInfo.fromJson(Map<String, dynamic> json) {
+    final nested = json['modelOrAlias'];
+    final id = (json['modelId'] ??
+            json['id'] ??
+            json['model'] ??
+            (nested is Map ? (nested['model'] ?? nested['alias']) : null))
+        ?.toString()
+        .trim() ??
+        '';
+    final displayName = (json['displayName'] ?? json['label'] ?? json['name'])
+            ?.toString()
+            .trim() ??
+        '';
+    return AvailableModelInfo(
+      id: id,
+      displayName: displayName,
+      provider: json['provider']?.toString().trim() ?? '',
+      description: json['description']?.toString().trim() ?? '',
+      recommended: json['recommended'] == true || json['isRecommended'] == true,
+      disabled: json['disabled'] == true,
+    );
+  }
+}

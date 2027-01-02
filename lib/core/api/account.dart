@@ -83,6 +83,26 @@ mixin AccountApi {
 
   Future<void> refreshModels() => accountController.refreshModels();
 
+  GeminiApiKeyStatus? get geminiApiKeyStatus =>
+      accountController.geminiApiKeyStatus;
+
+  bool get geminiApiKeyBusy => accountController.geminiApiKeyBusy;
+
+  List<AvailableModelInfo> get availableModels =>
+      accountController.availableModels;
+
+  Future<GeminiApiKeyStatus?> refreshGeminiApiKeyStatus() =>
+      accountController.refreshGeminiApiKeyStatus();
+
+  Future<({bool ok, String? error})> setGeminiApiKey(String apiKey) =>
+      accountController.setGeminiApiKey(apiKey);
+
+  Future<List<AvailableModelInfo>> listAvailableModels({
+    String executionIdentity = '',
+  }) => accountController.listAvailableModels(
+    executionIdentity: executionIdentity,
+  );
+
   Map<String, dynamic> get quotaRaw => quotaService.quotaRaw;
 
   List<QuotaSummaryGroup> get quotaGroups => quotaService.quotaGroups;

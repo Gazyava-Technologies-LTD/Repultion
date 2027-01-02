@@ -641,4 +641,53 @@ void main() {
     expect(resolved, isNotNull);
     expect(resolved!.displayLabel, 'PROJ-123 Fix crash');
   });
+
+  test('BYOK Gemini API Key status, update, and ListAvailableModels work end-to-end', () async {
+    final backend = _ParityBackend()
+      ..rpcDataByMethod['GetGeminiApiKeyStatus'] = {
+        'hasSavedKey': true,
+        'supported': true,
+        'active': true,
+        'savedKeyLength': 39,
+        'savedKeySuffix': '9xYz',
+      }
+      ..rpcDataByMethod['ListAvailableModels'] = {
+        'models': [
+          {
+            'modelId': 'gemini-2.5-pro',
+            'displayName': 'Gemini 2.5 Pro',
+            'provider': 'google',
+            'recommended': true,
+          },
+        ],
+      };
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    backend.rpcCalls.clear();
+
+    final status = await ctrl.refreshGeminiApiKeyStatus();
+    expect(status, isNotNull);
+    expect(status!.hasSavedKey, isTrue);
+    expect(status.active, isTrue);
+    expect(status.maskedPreview, '••••9xYz');
+
+    final setRes = await ctrl.setGeminiApiKey('AIzaTestKey9xYz');
+    expect(setRes.ok, isTrue);
+    final setCall = backend.rpcCalls.firstWhere(
+      (c) => c.$1 == 'SetGeminiApiKey',
+    );
+    expect(setCall.$2['apiKey'], 'AIzaTestKey9xYz');
+
+    final avail = await ctrl.listAvailableModels(executionIdentity: 'id-1');
+    expect(avail, hasLength(1));
+    expect(avail.first.id, 'gemini-2.5-pro');
+    expect(avail.first.label, 'Gemini 2.5 Pro');
+    final listCall = backend.rpcCalls.firstWhere(
+      (c) => c.$1 == 'ListAvailableModels',
+    );
+    expect(listCall.$2['backend'], 2);
+    expect(listCall.$2['executionIdentity'], 'id-1');
+  });
 }
