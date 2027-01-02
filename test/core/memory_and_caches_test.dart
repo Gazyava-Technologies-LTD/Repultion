@@ -7,6 +7,7 @@ import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/main.dart';
 import 'package:agy_client/ui/app_shell.dart';
+import 'package:agy_client/ui/pages/inspector/files.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/widgets/code_syntax.dart';
 import 'package:agy_client/ui/widgets/markdown_view.dart';
@@ -346,6 +347,12 @@ void main() {
   });
 
   testWidgets('Files reloads discarded collapsed directories', (tester) async {
+    // Test cache eviction independently of the per-directory watch policy:
+    // unwatched folders now reload on every reopen, even with cached rows.
+    // Recursive watch mode isolates the cache-hit/read-again assertions below.
+    final previousWatchMode = debugForcePerDirectoryFileWatch;
+    debugForcePerDirectoryFileWatch = false;
+    addTearDown(() => debugForcePerDirectoryFileWatch = previousWatchMode);
     const root = 'file:///cache-root';
     const large = '$root/large';
     const small = '$root/small';
