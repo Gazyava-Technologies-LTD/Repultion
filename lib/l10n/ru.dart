@@ -2273,4 +2273,8 @@ const russian = <String, String>{
   'Import external agents': 'Импорт внешних агентов',
   'No external agent settings found to import.': 'Настройки внешних агентов для импорта не найдены.',
   'Import': 'Импортировать',
+  'Window header': 'Заголовок окна',
+  'Choose between the custom Flutter titlebar and the OS-native window bar (recommended Flutter on Hyprland/Wayland).': 'Выбор между встроенным Flutter-заголовком и системным заголовком ОС (на Hyprland/Wayland рекомендуется Flutter).',
+  'Flutter': 'Flutter',
+  'Native': 'Нативный',
 };

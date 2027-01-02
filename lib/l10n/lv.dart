@@ -1964,4 +1964,8 @@ const latvian = <String, String>{
   'Import external agents': 'Importēt ārējos aģentus',
   'No external agent settings found to import.': 'Netika atrasti ārējo aģentu iestatījumi importēšanai.',
   'Import': 'Importēt',
+  'Window header': 'Loga galvene',
+  'Choose between the custom Flutter titlebar and the OS-native window bar (recommended Flutter on Hyprland/Wayland).': 'Izvēlieties pielāgotu Flutter galveni vai sistēmas loga galveni (Hyprland/Wayland vidē ieteicams Flutter).',
+  'Flutter': 'Flutter',
+  'Native': 'Sistēmas',
 };

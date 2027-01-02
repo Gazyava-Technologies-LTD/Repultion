@@ -617,7 +617,7 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
                 enabled: !settingsOpen,
                 child: Column(
                   children: [
-                    if (theme.platform == TargetPlatform.windows)
+                    if (ctrl.settings.useFlutterTitleBarFor(theme.platform))
                       _buildDesktopTitleBar(context, ctrl),
                     ShellBanner(ctrl),
                     Expanded(

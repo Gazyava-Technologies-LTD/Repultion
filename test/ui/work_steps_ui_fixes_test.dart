@@ -154,4 +154,44 @@ void main() {
       expect(find.text('Decompiling CFG…'), findsOneWidget);
     },
   );
+
+  test('ClientSettings.windowTitleBarStyle resolves Flutter vs Native and Hyprland auto-detection', () {
+    const autoSettings = ClientSettings();
+    expect(autoSettings.windowTitleBarStyle, 'auto');
+    expect(autoSettings.useFlutterTitleBarFor(TargetPlatform.windows), isTrue);
+    expect(
+      autoSettings.useFlutterTitleBarFor(
+        TargetPlatform.linux,
+        env: const {'HYPRLAND_INSTANCE_SIGNATURE': 'abc123'},
+      ),
+      isTrue,
+    );
+    expect(
+      autoSettings.useFlutterTitleBarFor(
+        TargetPlatform.linux,
+        env: const {'XDG_CURRENT_DESKTOP': 'GNOME'},
+      ),
+      isFalse,
+    );
+
+    final forcedFlutter = autoSettings.copyWith(windowTitleBarStyle: 'flutter');
+    expect(
+      forcedFlutter.useFlutterTitleBarFor(
+        TargetPlatform.linux,
+        env: const {'XDG_CURRENT_DESKTOP': 'GNOME'},
+      ),
+      isTrue,
+    );
+    expect(
+      ClientSettings.fromJson(forcedFlutter.toJson()).windowTitleBarStyle,
+      'flutter',
+    );
+
+    final forcedNative = autoSettings.copyWith(windowTitleBarStyle: 'native');
+    expect(forcedNative.useFlutterTitleBarFor(TargetPlatform.windows), isFalse);
+    expect(
+      ClientSettings.fromJson(forcedNative.toJson()).windowTitleBarStyle,
+      'native',
+    );
+  });
 }

@@ -71,6 +71,28 @@ class AppearanceSettings extends StatelessWidget {
               ),
             ),
           ),
+          settingTile(
+            context,
+            title: context.tr('Window header'),
+            subtitle: context.tr(
+              'Choose between the custom Flutter titlebar and the OS-native window bar (recommended Flutter on Hyprland/Wayland).',
+            ),
+            action: choiceGroup(
+              context,
+              options: [
+                ('flutter', context.tr('Flutter')),
+                ('native', context.tr('Native')),
+              ],
+              selected: settings.useFlutterTitleBarFor(
+                Theme.of(context).platform,
+              )
+                  ? 'flutter'
+                  : 'native',
+              onSelected: (v) => ctrl.updateClientSettings(
+                settings.copyWith(windowTitleBarStyle: v),
+              ),
+            ),
+          ),
           SettingsTile(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,

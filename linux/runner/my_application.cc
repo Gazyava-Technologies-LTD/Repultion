@@ -19,6 +19,7 @@ struct _MyApplication {
   GtkWidget* active_file_dialog;
   FlMethodChannel* drop_channel;
   FlMethodChannel* file_picker_channel;
+  FlMethodChannel* window_chrome_channel;
 };
 
 struct FilePickerRequest {
@@ -265,6 +266,65 @@ static void file_picker_method_call_cb(FlMethodChannel* channel,
   gtk_widget_show(dialog);
 }
 
+static gboolean is_tiling_desktop_env() {
+  if (g_getenv("HYPRLAND_INSTANCE_SIGNATURE") != nullptr ||
+      g_getenv("SWAYSOCK") != nullptr ||
+      g_getenv("NIRI_SOCKET") != nullptr ||
+      g_getenv("I3SOCK") != nullptr) {
+    return TRUE;
+  }
+  const gchar* desktop = g_getenv("XDG_CURRENT_DESKTOP");
+  if (desktop == nullptr) {
+    desktop = g_getenv("XDG_SESSION_DESKTOP");
+  }
+  if (desktop == nullptr) {
+    return FALSE;
+  }
+  g_autofree gchar* lower = g_ascii_strdown(desktop, -1);
+  return strstr(lower, "hyprland") != nullptr ||
+         strstr(lower, "sway") != nullptr ||
+         strstr(lower, "niri") != nullptr ||
+         strstr(lower, "river") != nullptr ||
+         strstr(lower, "i3") != nullptr ||
+         strstr(lower, "bspwm") != nullptr;
+}
+
+static void apply_linux_window_titlebar(GtkWindow* window,
+                                        gboolean use_flutter_header) {
+  if (window == nullptr) return;
+  gtk_window_set_decorated(window, !use_flutter_header);
+}
+
+static void window_chrome_method_call_cb(FlMethodChannel* /*channel*/,
+                                         FlMethodCall* method_call,
+                                         gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  const gchar* method = fl_method_call_get_name(method_call);
+  if (g_strcmp0(method, "setTitleBarStyle") == 0) {
+    FlValue* args = fl_method_call_get_args(method_call);
+    const gchar* style = (args != nullptr &&
+                          fl_value_get_type(args) == FL_VALUE_TYPE_STRING)
+                             ? fl_value_get_string(args)
+                             : "auto";
+    gboolean use_flutter = FALSE;
+    if (g_strcmp0(style, "flutter") == 0) {
+      use_flutter = TRUE;
+    } else if (g_strcmp0(style, "native") == 0) {
+      use_flutter = FALSE;
+    } else {
+      use_flutter = is_tiling_desktop_env();
+    }
+    apply_linux_window_titlebar(self->main_window, use_flutter);
+    g_autoptr(FlMethodResponse) response =
+        FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+    fl_method_call_respond(method_call, response, nullptr);
+    return;
+  }
+  g_autoptr(FlMethodResponse) response =
+      FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+  fl_method_call_respond(method_call, response, nullptr);
+}
+
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
@@ -286,7 +346,8 @@ static void my_application_activate(GApplication* application) {
   // in case the window manager does more exotic layout, e.g. tiling.
   // If running on Wayland assume the header bar will work (may need changing
   // if future cases occur).
-  gboolean use_header_bar = TRUE;
+  gboolean tiling_wm = is_tiling_desktop_env();
+  gboolean use_header_bar = !tiling_wm;
 #ifdef GDK_WINDOWING_X11
   GdkScreen* screen = gtk_window_get_screen(window);
   if (GDK_IS_X11_SCREEN(screen)) {
@@ -296,7 +357,10 @@ static void my_application_activate(GApplication* application) {
     }
   }
 #endif
-  if (use_header_bar) {
+  if (tiling_wm) {
+    gtk_window_set_decorated(window, FALSE);
+    gtk_window_set_title(window, "Repultion");
+  } else if (use_header_bar) {
     GtkHeaderBar* header_bar = GTK_HEADER_BAR(gtk_header_bar_new());
     gtk_widget_show(GTK_WIDGET(header_bar));
     gtk_header_bar_set_title(header_bar, "Repultion");
@@ -364,6 +428,16 @@ static void my_application_activate(GApplication* application) {
   fl_method_channel_set_method_call_handler(
       self->file_picker_channel, file_picker_method_call_cb, self, nullptr);
 
+  if (self->window_chrome_channel != nullptr) {
+    fl_method_channel_set_method_call_handler(self->window_chrome_channel,
+                                              nullptr, nullptr, nullptr);
+  }
+  g_clear_object(&self->window_chrome_channel);
+  self->window_chrome_channel = fl_method_channel_new(
+      messenger, "agy_client/window_chrome", FL_METHOD_CODEC(codec));
+  fl_method_channel_set_method_call_handler(
+      self->window_chrome_channel, window_chrome_method_call_cb, self, nullptr);
+
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
 
@@ -422,8 +496,13 @@ static void my_application_dispose(GObject* object) {
     fl_method_channel_set_method_call_handler(self->file_picker_channel,
                                               nullptr, nullptr, nullptr);
   }
+  if (self->window_chrome_channel != nullptr) {
+    fl_method_channel_set_method_call_handler(self->window_chrome_channel,
+                                              nullptr, nullptr, nullptr);
+  }
   g_clear_object(&self->drop_channel);
   g_clear_object(&self->file_picker_channel);
+  g_clear_object(&self->window_chrome_channel);
   if (self->main_window != nullptr) {
     g_object_remove_weak_pointer(
         G_OBJECT(self->main_window),

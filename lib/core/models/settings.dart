@@ -1,3 +1,7 @@
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart' show TargetPlatform;
+
 import 'account.dart';
 
 class ClientSettings {
@@ -6,6 +10,7 @@ class ClientSettings {
     this.managedBackendsDir,
     this.uiLanguage = 'en',
     this.themeMode = 'system',
+    this.windowTitleBarStyle = 'auto',
     this.seedColorArgb = 0xFF1A73E8,
     this.useDynamicColor = true,
     this.activePluginThemeId,
@@ -59,6 +64,7 @@ class ClientSettings {
   final String? managedBackendsDir;
   final String uiLanguage;
   final String themeMode; // system | light | dark
+  final String windowTitleBarStyle; // auto | flutter | native
   final int seedColorArgb;
   final bool useDynamicColor;
   final String? activePluginThemeId;
@@ -114,6 +120,38 @@ class ClientSettings {
         _ => 820.0,
       };
 
+  static bool isLinuxTilingWmEnv([Map<String, String>? env]) {
+    final map = env ?? Platform.environment;
+    if ((map['HYPRLAND_INSTANCE_SIGNATURE'] ?? '').isNotEmpty ||
+        (map['SWAYSOCK'] ?? '').isNotEmpty ||
+        (map['NIRI_SOCKET'] ?? '').isNotEmpty ||
+        (map['I3SOCK'] ?? '').isNotEmpty) {
+      return true;
+    }
+    final desktop =
+        '${map['XDG_CURRENT_DESKTOP'] ?? ''} ${map['XDG_SESSION_DESKTOP'] ?? ''}'
+            .toLowerCase();
+    for (final wm in const ['hyprland', 'sway', 'niri', 'river', 'i3', 'bspwm']) {
+      if (desktop.contains(wm)) return true;
+    }
+    return false;
+  }
+
+  /// Resolves whether the custom Flutter titlebar should be shown instead of
+  /// the OS-native titlebar/GTK headerbar.
+  bool useFlutterTitleBarFor(
+    TargetPlatform platform, {
+    Map<String, String>? env,
+  }) {
+    if (windowTitleBarStyle == 'flutter') return true;
+    if (windowTitleBarStyle == 'native') return false;
+    if (platform == TargetPlatform.windows) return true;
+    if (platform == TargetPlatform.linux) {
+      return isLinuxTilingWmEnv(env);
+    }
+    return false;
+  }
+
   ClientSettings copyWith({
     String? languageServerPath,
     bool clearLanguageServerPath = false,
@@ -121,6 +159,7 @@ class ClientSettings {
     bool clearManagedBackendsDir = false,
     String? uiLanguage,
     String? themeMode,
+    String? windowTitleBarStyle,
     int? seedColorArgb,
     bool? useDynamicColor,
     String? activePluginThemeId,
@@ -182,6 +221,7 @@ class ClientSettings {
           : (managedBackendsDir ?? this.managedBackendsDir),
       uiLanguage: uiLanguage ?? this.uiLanguage,
       themeMode: themeMode ?? this.themeMode,
+      windowTitleBarStyle: windowTitleBarStyle ?? this.windowTitleBarStyle,
       seedColorArgb: seedColorArgb ?? this.seedColorArgb,
       useDynamicColor: useDynamicColor ?? this.useDynamicColor,
       activePluginThemeId: clearActivePluginThemeId
@@ -254,6 +294,11 @@ class ClientSettings {
           _ => 'en',
         },
         themeMode: json['themeMode'] as String? ?? 'system',
+        windowTitleBarStyle: switch (json['windowTitleBarStyle']) {
+          'flutter' => 'flutter',
+          'native' => 'native',
+          _ => 'auto',
+        },
         seedColorArgb: (json['seedColorArgb'] as num?)?.toInt() ?? 0xFF1A73E8,
         useDynamicColor: json['useDynamicColor'] as bool? ?? true,
         activePluginThemeId: json['activePluginThemeId'] is String
@@ -331,6 +376,7 @@ class ClientSettings {
         'managedBackendsDir': managedBackendsDir,
         'uiLanguage': uiLanguage,
         'themeMode': themeMode,
+        'windowTitleBarStyle': windowTitleBarStyle,
         'seedColorArgb': seedColorArgb,
         'useDynamicColor': useDynamicColor,
         'activePluginThemeId': activePluginThemeId,
