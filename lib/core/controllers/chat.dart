@@ -606,6 +606,24 @@ class ChatController {
     if (switching) {
       _onActiveConversationChanged?.call(cascadeId);
       _releaseInactiveCaches();
+      if (!_readActiveIsCloud()) {
+        final summary = _state.summaryFor(cascadeId);
+        var targetWs = summary?.workspaceUris.firstOrNull?.trim();
+        if ((targetWs == null || targetWs.isEmpty) &&
+            summary != null &&
+            summary.projectId.isNotEmpty) {
+          final proj = _state.projects
+              .where((p) => !p.isCloud && p.id == summary.projectId)
+              .firstOrNull;
+          targetWs = proj?.workspaceUris.firstOrNull?.trim();
+        }
+        final currentWs = _session.settings.activeWorkspaceUri;
+        if (targetWs != null &&
+            targetWs.isNotEmpty &&
+            (currentWs == null || !_state.sameWorkspace(currentWs, targetWs))) {
+          unawaited(_openWorkspace(targetWs));
+        }
+      }
     }
     if (switching || _state.activeIsCloud != prevIsCloud) {
       unawaited(_refreshSlashCommands());

@@ -1312,4 +1312,30 @@ void main() {
     expect(debugSessions.first.sessionId, 'vc-1');
     expect(debugSessions.first.status, 'COMPLETED');
   });
+
+  test('selectConversation syncs activeWorkspaceUri to selected local conversation workspace', () async {
+    final backend = _ParityBackend()
+      ..rpcDataByMethod['GetAllCascadeTrajectories'] = {
+        'trajectorySummaries': {
+          'conv-agy': {
+            'summary': 'AgyClient chat',
+            'trajectoryId': 'traj-agy',
+            'workspaces': [
+              {'workspaceFolderAbsoluteUri': 'file:///workspace/AgyClient'},
+            ],
+          },
+        },
+      };
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    await ctrl.refreshConversations();
+    await ctrl.openWorkspace('file:///workspace/old-proj');
+    expect(ctrl.settings.activeWorkspaceUri, contains('old-proj'));
+
+    await ctrl.selectConversation('conv-agy');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(ctrl.settings.activeWorkspaceUri, contains('AgyClient'));
+  });
 }
