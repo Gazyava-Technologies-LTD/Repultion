@@ -672,10 +672,16 @@ class ChatController {
         reconciledChanged = result.changed;
         observedTurn = result.observedTurn;
       } else {
+        final preParsed =
+            rawSteps.length >= ConversationHistory.isolateStepParseThreshold
+            ? await ConversationHistory.parseTrajectoryStepsAsync(rawSteps)
+            : null;
+        if (preParsed != null && !isCurrent()) return;
         observedTurn = _history.mergeTrajectoryHistory(
           _state.activeStepsByIndex,
           rawSteps,
           cascadeId: cascadeId,
+          preParsed: preParsed,
         );
       }
       var maxWaiting = -1;

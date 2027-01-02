@@ -589,7 +589,7 @@ class AgyCoreFfi extends AgyCoreBackend {
 
   /// UTF-8 byte threshold above which `pollEventsAsync` moves JSON decoding
   /// off the UI isolate so large trajectories and diffs do not drop frames.
-  static const int pollEventsIsolateThresholdBytes = 128 * 1024;
+  static const int pollEventsIsolateThresholdBytes = 48 * 1024;
 
   @visibleForTesting
   static Future<List<CoreEvent>> decodePollEventsAsync(

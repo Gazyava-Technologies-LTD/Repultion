@@ -282,8 +282,9 @@ class _ChatPageState extends State<_ChatPageContent> {
   AgyController? _slicesController;
   bool? _slicesIncludeSidebar;
   Listenable? _mergedSlices;
+  Listenable? _mergedTimelineSlices;
 
-  /// Shared slice listenable for both the timeline and composer slot.
+  /// Slice listenable for the composer slot.
   /// `ChatComposer` reads fields across these slices directly without an outer
   /// `ListenableBuilder` of its own:
   /// - `mainConversationChanges`: `isEmptyDraft`, `showOpenElsewhereBanner`,
@@ -298,11 +299,12 @@ class _ChatPageState extends State<_ChatPageContent> {
   /// - `extensionsChanges`: `mcpServersNeedingAuth`, slash/mention candidates.
   /// `draftChanges` is intentionally excluded so keystrokes only rebuild inside
   /// `ChatComposer`.
-  Listenable _chatSlices(AgyController ctrl) {
+  void _ensureChatSlices(AgyController ctrl) {
     final includeSidebar = ctrl.activeCascadeId == null;
     if (!identical(_slicesController, ctrl) ||
         _slicesIncludeSidebar != includeSidebar ||
-        _mergedSlices == null) {
+        _mergedSlices == null ||
+        _mergedTimelineSlices == null) {
       _slicesController = ctrl;
       _slicesIncludeSidebar = includeSidebar;
       _mergedSlices = Listenable.merge([
@@ -313,8 +315,28 @@ class _ChatPageState extends State<_ChatPageContent> {
         ctrl.extensionsChanges,
         if (includeSidebar) ctrl.sidebarChanges,
       ]);
+      // The timeline body does not read workspace or extension slices while
+      // viewing an open conversation (top-bar diff count subscribes locally),
+      // avoiding full timeline rebuilds during file edits, git watches, and
+      // plugin/MCP updates.
+      _mergedTimelineSlices = Listenable.merge([
+        ctrl.mainConversationChanges,
+        ctrl.serverChanges,
+        ctrl.settingsChanges,
+        if (includeSidebar) ctrl.workspaceChanges,
+        if (includeSidebar) ctrl.sidebarChanges,
+      ]);
     }
+  }
+
+  Listenable _chatSlices(AgyController ctrl) {
+    _ensureChatSlices(ctrl);
     return _mergedSlices!;
+  }
+
+  Listenable _timelineSlices(AgyController ctrl) {
+    _ensureChatSlices(ctrl);
+    return _mergedTimelineSlices!;
   }
 
   /// Short-circuits before reading `activeVisibleSteps` when a conversation is
@@ -329,6 +351,7 @@ class _ChatPageState extends State<_ChatPageContent> {
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     final slices = _chatSlices(ctrl);
+    final timelineSlices = _timelineSlices(ctrl);
     final scheme = Theme.of(context).colorScheme;
     final layoutBuildToken = ++_layoutBuildToken;
     return CallbackShortcuts(
@@ -411,7 +434,7 @@ class _ChatPageState extends State<_ChatPageContent> {
                 children: [
                   Expanded(
                     child: ListenableBuilder(
-                      listenable: slices,
+                      listenable: timelineSlices,
                       builder: (context, _) => _buildPage(
                         context,
                         ctrl,
@@ -855,13 +878,16 @@ class _ChatPageState extends State<_ChatPageContent> {
     AgyController ctrl, {
     required bool isEmptyDraft,
   }) {
-    return ValueListenableBuilder<_ChatChromeState>(
-      valueListenable: widget.chromeState,
-      builder: (context, chrome, _) => _buildTopBarContent(
-        context,
-        ctrl,
-        chrome,
-        isEmptyDraft: isEmptyDraft,
+    return ListenableBuilder(
+      listenable: ctrl.workspaceChanges,
+      builder: (context, _) => ValueListenableBuilder<_ChatChromeState>(
+        valueListenable: widget.chromeState,
+        builder: (context, chrome, _) => _buildTopBarContent(
+          context,
+          ctrl,
+          chrome,
+          isEmptyDraft: isEmptyDraft,
+        ),
       ),
     );
   }

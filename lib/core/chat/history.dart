@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -35,7 +36,31 @@ class ConversationHistory {
 
   ({int request, Set<String> deleted, Set<String> updated})? _activeRefresh;
   static const int _maxConcurrentPrefetches = 2;
+  static const int isolateStepParseThreshold = 40;
   final Map<(int, String), Future<List<dynamic>?>> _inFlightPrefetches = {};
+
+  static Map<int, ChatStep> _parseRawStepsSync(List<dynamic> rawSteps) {
+    final parsed = <int, ChatStep>{};
+    for (var i = 0; i < rawSteps.length; i++) {
+      final item = rawSteps[i];
+      if (item is Map<String, dynamic>) {
+        parsed[i] = ChatStep.fromJson(i, item);
+      }
+    }
+    return parsed;
+  }
+
+  /// Parses raw trajectory JSON steps off the UI isolate when the conversation
+  /// exceeds [isolateStepParseThreshold], preventing hover-prefetch and cold
+  /// conversation switches from dropping frames.
+  static Future<Map<int, ChatStep>> parseTrajectoryStepsAsync(
+    List<dynamic> rawSteps,
+  ) {
+    if (rawSteps.length < isolateStepParseThreshold) {
+      return Future.value(_parseRawStepsSync(rawSteps));
+    }
+    return Isolate.run(() => _parseRawStepsSync(rawSteps));
+  }
 
   void clearPrefetches() => _inFlightPrefetches.clear();
 
@@ -79,12 +104,9 @@ class ConversationHistory {
         // Skip caching if the user already opened this conversation while we
         // were fetching (selectConversation will handle it directly).
         if (_state.activeCascadeId != cascadeId) {
-          final parsed = <int, ChatStep>{};
-          for (var i = 0; i < rawSteps.length; i++) {
-            final item = rawSteps[i];
-            if (item is Map<String, dynamic>) {
-              parsed[i] = ChatStep.fromJson(i, item);
-            }
+          final parsed = await parseTrajectoryStepsAsync(rawSteps);
+          if (!isStillValid() || _state.activeCascadeId == cascadeId) {
+            return rawSteps;
           }
           if (parsed.isNotEmpty) {
             _state.conversationCache.putStepsOnly(
@@ -728,6 +750,7 @@ class ConversationHistory {
     SplayTreeMap<int, ChatStep> steps,
     List<dynamic> rawSteps, {
     String? cascadeId,
+    Map<int, ChatStep>? preParsed,
   }) {
     final split = identical(steps, _state.splitStepsByIndex);
     assert(identical(steps, _state.activeStepsByIndex) || split);
@@ -746,14 +769,21 @@ class ConversationHistory {
           existing.mediaBase64.isEmpty &&
           !jsonEquals(existing.raw, item);
       if (existing == null || shouldReplaceEmptyUser) {
-        final resolved = cascadeId == null
-            ? ChatStep.fromJson(index, item)
-            : _state.resolveIncomingStep(
-                cascadeId,
-                index,
-                item,
-                existingStep: existing,
-              );
+        final pre = preParsed?[index];
+        final canUsePreParsed =
+            pre != null &&
+            !pre.waitingForInteraction &&
+            pre.requestedInteraction == null;
+        final resolved = canUsePreParsed
+            ? pre
+            : (cascadeId == null
+                  ? ChatStep.fromJson(index, item)
+                  : _state.resolveIncomingStep(
+                      cascadeId,
+                      index,
+                      item,
+                      existingStep: existing,
+                    ));
         var step = resolved;
         if (step == null) {
           final sanitized = Map<String, dynamic>.of(item)
