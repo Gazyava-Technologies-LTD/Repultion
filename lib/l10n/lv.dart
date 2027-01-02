@@ -2016,4 +2016,8 @@ const latvian = <String, String>{
   'Save as artifact': 'Saglabāt kā artefaktu',
   'Media saved as artifact: {0}': 'Medijs saglabāts kā artefakts: {0}',
   'Failed to save media artifact.': 'Neizdevās saglabāt medija artefaktu.',
+  'Voice call debug': 'Balss zvanu diagnostika',
+  'Inspect recent voice call diagnostics for the active conversation.': 'Skatīt aktīvās sarunas neseno balss zvanu diagnostiku.',
+  'View debug': 'Skatīt diagnostiku',
+  'No voice call sessions recorded for this conversation.': 'Šai sarunai nav reģistrētu balss zvanu sesiju.',
 };

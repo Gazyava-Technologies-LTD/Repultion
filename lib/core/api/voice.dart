@@ -77,4 +77,27 @@ mixin VoiceApi {
       voiceController.previewVoicePreset(voiceName);
 
   void dismissVoiceModeError() => voiceController.dismissVoiceModeError();
+
+  NarrationState get narrationState => voiceController.narrationState;
+
+  bool startNarration({required String userText}) =>
+      voiceController.startNarration(userText: userText);
+
+  Future<bool> sendNarrationTurn({
+    String? sessionId,
+    required String text,
+    String role = 'user',
+    bool turnComplete = true,
+  }) => voiceController.sendNarrationTurn(
+    sessionId: sessionId,
+    text: text,
+    role: role,
+    turnComplete: turnComplete,
+  );
+
+  Future<bool> endNarration({String? sessionId}) =>
+      voiceController.endNarration(sessionId: sessionId);
+
+  Future<List<VoiceCallDebugSession>> getVoiceCallDebug({String? cascadeId}) =>
+      voiceController.getVoiceCallDebug(cascadeId: cascadeId);
 }

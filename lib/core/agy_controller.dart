@@ -750,6 +750,7 @@ class AgyController extends ControllerNotifications
       payload,
       slices,
     );
+    voiceController.applyNarrationEvent(streamId, payload, slices);
   }
 
   @override
@@ -1493,6 +1494,9 @@ class AgyController extends ControllerNotifications
     createNewConversation: createNewConversation,
     readSettings: () => settings,
     updateClientSettings: updateClientSettings,
+    rpc: rpc,
+    startStream: _streams.watch,
+    stopStream: _streams.stopWatch,
   );
 
   // These callbacks defer access to features that depend on each other.

@@ -2325,4 +2325,8 @@ const russian = <String, String>{
   'Save as artifact': 'Сохранить как артефакт',
   'Media saved as artifact: {0}': 'Медиа сохранено как артефакт: {0}',
   'Failed to save media artifact.': 'Не удалось сохранить медиа-артефакт.',
+  'Voice call debug': 'Диагностика голосовых вызовов',
+  'Inspect recent voice call diagnostics for the active conversation.': 'Просмотр диагностических сессий голосовых вызовов активного разговора.',
+  'View debug': 'Открыть диагностику',
+  'No voice call sessions recorded for this conversation.': 'Для этого разговора нет записанных голосовых сессий.',
 };

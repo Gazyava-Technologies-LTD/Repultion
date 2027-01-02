@@ -1238,4 +1238,78 @@ void main() {
     );
     expect(delCall.$2['uri'], 'file:///artifacts/shot.png');
   });
+
+  test('Narration stream (StartNarration, SendNarrationTurn, EndNarration) and GetVoiceCallDebug work end-to-end', () async {
+    final backend = _ParityBackend()
+      ..rpcDataByMethod['GetVoiceCallDebug'] = {
+        'sessions': [
+          {
+            'sessionId': 'vc-1',
+            'status': 'COMPLETED',
+            'summary': '2 turns, 14s',
+          },
+        ],
+      };
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    await ctrl.selectConversation('conv-voice');
+    backend.rpcCalls.clear();
+    backend.streamCalls.clear();
+
+    expect(ctrl.startNarration(userText: 'Explain the diff'), isTrue);
+    expect(ctrl.narrationState.active, isTrue);
+    final streamCall = backend.streamCalls.firstWhere(
+      (s) => s.$2 == 'StartNarration',
+    );
+    expect(streamCall.$3['userText'], 'Explain the diff');
+
+    backend.enqueueEvent(
+      CoreEvent(
+        type: 'streamMessage',
+        raw: {
+          'streamId': 'narration',
+          'payload': {
+            'ready': {'sessionId': 'nar-42'},
+          },
+        },
+      ),
+    );
+    backend.enqueueEvent(
+      CoreEvent(
+        type: 'streamMessage',
+        raw: {
+          'streamId': 'narration',
+          'payload': {
+            'audio': {'data': 'AAECAw=='},
+          },
+        },
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(ctrl.narrationState.ready, isTrue);
+    expect(ctrl.narrationState.sessionId, 'nar-42');
+    expect(ctrl.narrationState.audioChunksReceived, 1);
+
+    expect(
+      await ctrl.sendNarrationTurn(text: 'Continue with tests'),
+      isTrue,
+    );
+    final turnCall = backend.rpcCalls.firstWhere(
+      (c) => c.$1 == 'SendNarrationTurn',
+    );
+    expect(turnCall.$2['sessionId'], 'nar-42');
+    expect(turnCall.$2['text'], 'Continue with tests');
+
+    expect(await ctrl.endNarration(), isTrue);
+    expect(ctrl.narrationState.active, isFalse);
+    final endCall = backend.rpcCalls.firstWhere((c) => c.$1 == 'EndNarration');
+    expect(endCall.$2['sessionId'], 'nar-42');
+
+    final debugSessions = await ctrl.getVoiceCallDebug();
+    expect(debugSessions, hasLength(1));
+    expect(debugSessions.first.sessionId, 'vc-1');
+    expect(debugSessions.first.status, 'COMPLETED');
+  });
 }
