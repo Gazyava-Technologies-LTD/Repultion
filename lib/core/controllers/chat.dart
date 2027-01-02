@@ -2273,6 +2273,86 @@ class ChatController {
     }
   }
 
+  final Map<String, List<ConversationChapter>> _chaptersByCascadeId = {};
+
+  List<ConversationChapter> chaptersForConversation(String? cascadeId) {
+    final id = cascadeId?.trim();
+    if (id == null || id.isEmpty) return const [];
+    return _chaptersByCascadeId[id] ?? const [];
+  }
+
+  /// Fetches chapter titles for turn ranges via `GetChapterTitles`.
+  Future<List<ConversationChapter>> getChapterTitles(
+    List<({int startStepIndex, int endStepIndexExclusive})> ranges, {
+    String? cascadeId,
+  }) async {
+    final id = (cascadeId ?? _state.activeCascadeId)?.trim();
+    if (id == null ||
+        id.isEmpty ||
+        ranges.isEmpty ||
+        !_session.serverStatus.isRunning) {
+      return const [];
+    }
+    final context = _session.serverContext;
+    try {
+      final resp = await _rpc('GetChapterTitles', {
+        'cascadeId': id,
+        'ranges': [
+          for (final r in ranges)
+            {
+              'startStepIndex': r.startStepIndex,
+              'endStepIndexExclusive': r.endStepIndexExclusive,
+            },
+        ],
+      });
+      if (_session.disposed || context != _session.serverContext) {
+        return const [];
+      }
+      final raw =
+          (resp['chapters'] ?? resp['chapterTitles']) as List<dynamic>? ??
+          const [];
+      final parsed = List<ConversationChapter>.unmodifiable(
+        raw
+            .whereType<Map<String, dynamic>>()
+            .map(ConversationChapter.fromJson)
+            .where((c) => c.title.isNotEmpty),
+      );
+      _chaptersByCascadeId[id] = parsed;
+      _notify(_state.conversationSlicesFor(id));
+      return parsed;
+    } catch (e) {
+      _reportCaught('GET_CHAPTER_TITLES', e, null, 'DEBUG');
+      return const [];
+    }
+  }
+
+  /// Fetches condensed turn summaries via `GetTrajectoryTurns`.
+  Future<List<TrajectoryTurnSummary>> getTrajectoryTurns({
+    List<int> stepIndices = const [],
+    String? cascadeId,
+  }) async {
+    final id = (cascadeId ?? _state.activeCascadeId)?.trim();
+    if (id == null || id.isEmpty || !_session.serverStatus.isRunning) {
+      return const [];
+    }
+    try {
+      final resp = await _rpc('GetTrajectoryTurns', {
+        'cascadeId': id,
+        'stepIndices': stepIndices,
+        'trajectoryVerbosity': 'CLIENT_TRAJECTORY_VERBOSITY_PROD_UI',
+      });
+      final raw = resp['turns'] as List<dynamic>? ?? const [];
+      return List<TrajectoryTurnSummary>.unmodifiable(
+        raw
+            .whereType<Map<String, dynamic>>()
+            .map(TrajectoryTurnSummary.fromJson),
+      );
+    } catch (e) {
+      _reportCaught('GET_TRAJECTORY_TURNS', e, null, 'DEBUG');
+      return const [];
+    }
+  }
+
   void resetConversationState() {
     _state.projects = const [];
     _state.conversationRefreshRequest++;
@@ -2286,6 +2366,7 @@ class ChatController {
     _state.clearInteractions();
     _state.clearStartCascadeBarriers();
     _state.clearArtifactSnapshots();
+    _chaptersByCascadeId.clear();
     _lastWarmUpAt.clear();
     _state.conversationAccountRevision++;
     _state.activeSelectionRevision++;

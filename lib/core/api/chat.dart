@@ -675,6 +675,25 @@ mixin ChatApi {
     outputTextId: outputTextId,
   );
 
+  List<ConversationChapter> get activeChapters =>
+      chatController.chaptersForConversation(activeCascadeId);
+
+  List<ConversationChapter> chaptersForConversation(String? cascadeId) =>
+      chatController.chaptersForConversation(cascadeId);
+
+  Future<List<ConversationChapter>> getChapterTitles(
+    List<({int startStepIndex, int endStepIndexExclusive})> ranges, {
+    String? cascadeId,
+  }) => chatController.getChapterTitles(ranges, cascadeId: cascadeId);
+
+  Future<List<TrajectoryTurnSummary>> getTrajectoryTurns({
+    List<int> stepIndices = const [],
+    String? cascadeId,
+  }) => chatController.getTrajectoryTurns(
+    stepIndices: stepIndices,
+    cascadeId: cascadeId,
+  );
+
   void selectSplitModel(ModelOption model) => splitChat.selectSplitModel(model);
 
   Future<void> openSplitConversation(

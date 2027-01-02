@@ -1507,7 +1507,10 @@ class _ChatPageState extends State<_ChatPageContent> {
 
   Widget _buildTurnNavigator(List<ChatTimelineEntry> entries) {
     return ConversationTurnNavigator(
-      turns: _timeline.turnNavItems(entries),
+      turns: _timeline.turnNavItems(
+        entries,
+        chapters: widget.controller.activeChapters,
+      ),
       onSelectTurn: _scrollToEntry,
     );
   }

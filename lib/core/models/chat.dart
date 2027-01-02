@@ -2291,3 +2291,82 @@ class InputCompletionResult {
         (json['outputTextId'] ?? json['output_text_id'] ?? '').toString(),
   );
 }
+
+class ConversationChapter {
+  const ConversationChapter({
+    required this.startStepIndex,
+    required this.endStepIndexExclusive,
+    required this.title,
+    this.generatedAt,
+  });
+
+  final int startStepIndex;
+  final int endStepIndexExclusive;
+  final String title;
+  final DateTime? generatedAt;
+
+  bool containsStep(int stepIndex) =>
+      stepIndex >= startStepIndex && stepIndex < endStepIndexExclusive;
+
+  factory ConversationChapter.fromJson(Map<String, dynamic> json) =>
+      ConversationChapter(
+        startStepIndex:
+            ((json['startStepIndex'] ?? json['start_step_index']) as num?)
+                ?.toInt() ??
+            0,
+        endStepIndexExclusive:
+            ((json['endStepIndexExclusive'] ??
+                        json['end_step_index_exclusive'])
+                    as num?)
+                ?.toInt() ??
+            0,
+        title: (json['title'] ?? '').toString().trim(),
+        generatedAt: DateTime.tryParse(
+          (json['generatedAt'] ?? json['generated_at'] ?? '').toString(),
+        ),
+      );
+}
+
+class TrajectoryTurnSummary {
+  const TrajectoryTurnSummary({
+    required this.stepIndex,
+    this.turnNumber = 0,
+    this.title = '',
+    this.userPrompt = '',
+    this.assistantSummary = '',
+    this.stepCount = 0,
+  });
+
+  final int stepIndex;
+  final int turnNumber;
+  final String title;
+  final String userPrompt;
+  final String assistantSummary;
+  final int stepCount;
+
+  factory TrajectoryTurnSummary.fromJson(Map<String, dynamic> json) {
+    final steps = json['steps'] as List<dynamic>? ?? const [];
+    return TrajectoryTurnSummary(
+      stepIndex:
+          ((json['stepIndex'] ?? json['startStepIndex'] ?? json['step_index'])
+                  as num?)
+              ?.toInt() ??
+          0,
+      turnNumber:
+          ((json['turnNumber'] ?? json['turnIndex'] ?? json['turn_number'])
+                  as num?)
+              ?.toInt() ??
+          0,
+      title: (json['title'] ?? json['chapterTitle'] ?? '').toString().trim(),
+      userPrompt: (json['userPrompt'] ?? json['userInput'] ?? '')
+          .toString()
+          .trim(),
+      assistantSummary: (json['assistantSummary'] ?? json['summary'] ?? '')
+          .toString()
+          .trim(),
+      stepCount:
+          ((json['stepCount'] ?? json['step_count']) as num?)?.toInt() ??
+          steps.length,
+    );
+  }
+}

@@ -805,4 +805,61 @@ void main() {
     expect(fbCall.$2['durationMs'], 320);
     expect(fbCall.$2['outputTextId'], 'out-7');
   });
+
+  test('GetChapterTitles and GetTrajectoryTurns parse chapters and turn summaries cleanly', () async {
+    final backend = _ParityBackend()
+      ..rpcDataByMethod['GetChapterTitles'] = {
+        'chapters': [
+          {
+            'startStepIndex': 0,
+            'endStepIndexExclusive': 5,
+            'title': 'Setup workspace',
+          },
+          {
+            'startStepIndex': 5,
+            'endStepIndexExclusive': 12,
+            'title': 'Fix build errors',
+          },
+        ],
+      }
+      ..rpcDataByMethod['GetTrajectoryTurns'] = {
+        'turns': [
+          {
+            'stepIndex': 0,
+            'turnNumber': 1,
+            'title': 'Setup workspace',
+            'userPrompt': 'Init project',
+            'assistantSummary': 'Initialized cleanly',
+            'stepCount': 5,
+          },
+        ],
+      };
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    await ctrl.selectConversation('conv-chapters');
+    backend.rpcCalls.clear();
+
+    final chapters = await ctrl.getChapterTitles(const [
+      (startStepIndex: 0, endStepIndexExclusive: 5),
+      (startStepIndex: 5, endStepIndexExclusive: 12),
+    ]);
+    expect(chapters, hasLength(2));
+    expect(chapters.first.title, 'Setup workspace');
+    expect(chapters.last.containsStep(7), isTrue);
+    expect(ctrl.activeChapters, hasLength(2));
+
+    final turns = await ctrl.getTrajectoryTurns(stepIndices: const [0, 5]);
+    expect(turns, hasLength(1));
+    expect(turns.first.title, 'Setup workspace');
+    expect(turns.first.stepCount, 5);
+    final turnsCall = backend.rpcCalls.firstWhere(
+      (c) => c.$1 == 'GetTrajectoryTurns',
+    );
+    expect(
+      turnsCall.$2['trajectoryVerbosity'],
+      'CLIENT_TRAJECTORY_VERBOSITY_PROD_UI',
+    );
+  });
 }

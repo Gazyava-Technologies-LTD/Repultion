@@ -188,6 +188,7 @@ class TimelineIndex {
   List<ChatTimelineEntry>? _cachedReversedIdsSource;
   List<String> _cachedReversedIds = const [];
   List<ChatTimelineEntry>? _cachedTurnsSource;
+  List<ConversationChapter> _cachedTurnsChapters = const [];
   List<({int turnNumber, String preview, String entryId})> _cachedTurns =
       const [];
   List<ChatStep>? _cachedTaskTimingSteps;
@@ -316,9 +317,11 @@ class TimelineIndex {
   }
 
   List<({int turnNumber, String preview, String entryId})> turnNavItems(
-    List<ChatTimelineEntry> entries,
-  ) {
-    if (identical(entries, _cachedTurnsSource)) {
+    List<ChatTimelineEntry> entries, {
+    List<ConversationChapter> chapters = const [],
+  }) {
+    if (identical(entries, _cachedTurnsSource) &&
+        identical(chapters, _cachedTurnsChapters)) {
       return _cachedTurns;
     }
     final turns = <({int turnNumber, String preview, String entryId})>[];
@@ -327,7 +330,16 @@ class TimelineIndex {
       final step = entries[i].step;
       if (step?.kind != ChatStepKind.userInput) continue;
       turnNo++;
-      final raw = step!.displayUserText.trim();
+      String? chapterTitle;
+      for (final ch in chapters) {
+        if (ch.containsStep(step!.index)) {
+          chapterTitle = ch.title;
+          break;
+        }
+      }
+      final raw = (chapterTitle != null && chapterTitle.isNotEmpty)
+          ? chapterTitle
+          : step!.displayUserText.trim();
       final nl = raw.indexOf('\n');
       final firstLine = (nl == -1 ? raw : raw.substring(0, nl))
           .replaceAll(_whitespacePattern, ' ')
@@ -342,8 +354,41 @@ class TimelineIndex {
       ));
     }
     _cachedTurnsSource = entries;
+    _cachedTurnsChapters = chapters;
     _cachedTurns = List.unmodifiable(turns);
     return _cachedTurns;
+  }
+
+  /// Computes `[startStepIndex, endStepIndexExclusive)` ranges for each turn
+  /// in [entries] so callers can query `GetChapterTitles`.
+  List<({int startStepIndex, int endStepIndexExclusive})> turnStepRanges(
+    List<ChatTimelineEntry> entries,
+  ) {
+    final userStarts = <int>[];
+    var maxStepIndex = 0;
+    for (final entry in entries) {
+      final s = entry.step;
+      if (s != null) {
+        if (s.index > maxStepIndex) maxStepIndex = s.index;
+        if (s.kind == ChatStepKind.userInput) userStarts.add(s.index);
+      } else if (entry.workGroup != null) {
+        for (final ws in entry.workGroup!) {
+          if (ws.index > maxStepIndex) maxStepIndex = ws.index;
+        }
+      }
+    }
+    if (userStarts.isEmpty) return const [];
+    final ranges = <({int startStepIndex, int endStepIndexExclusive})>[];
+    for (var i = 0; i < userStarts.length; i++) {
+      final start = userStarts[i];
+      final end = (i + 1 < userStarts.length)
+          ? userStarts[i + 1]
+          : maxStepIndex + 1;
+      if (end > start) {
+        ranges.add((startStepIndex: start, endStepIndexExclusive: end));
+      }
+    }
+    return ranges;
   }
 
   TaskElapsedTiming? taskTiming(
