@@ -2013,4 +2013,7 @@ const latvian = <String, String>{
   'Onboarding personas': 'Ievada personas',
   'Browse starter personas and suggested workflows from the server.': 'Pārlūkot servera piedāvātās sākuma personas un darbplūsmas.',
   'No onboarding personas available.': 'Ievada personas nav pieejamas.',
+  'Save as artifact': 'Saglabāt kā artefaktu',
+  'Media saved as artifact: {0}': 'Medijs saglabāts kā artefakts: {0}',
+  'Failed to save media artifact.': 'Neizdevās saglabāt medija artefaktu.',
 };

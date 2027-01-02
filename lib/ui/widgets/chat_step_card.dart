@@ -983,10 +983,70 @@ class _ChatStepCardState extends State<ChatStepCard> {
         ),
         child: ClipRRect(
           borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-          child: ChatImagePreview(
-            label: context.tr('Preview {0}', [att.name]),
-            onTap: () => _openImageLightbox(context, att, bytes),
-            image: img,
+          child: Stack(
+            children: [
+              ChatImagePreview(
+                label: context.tr('Preview {0}', [att.name]),
+                onTap: () => _openImageLightbox(context, att, bytes),
+                image: img,
+              ),
+              if (widget.controller != null &&
+                  widget.controller!.serverStatus.isRunning &&
+                  (att.base64Data.isNotEmpty ||
+                      (att.effectiveUri?.isNotEmpty ?? false)))
+                Positioned(
+                  right: 4,
+                  bottom: 4,
+                  child: Material(
+                    color: scheme.surface.withValues(alpha: 0.82),
+                    shape: const CircleBorder(),
+                    child: IconButton(
+                      tooltip: context.tr('Save as artifact'),
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 26,
+                        height: 26,
+                      ),
+                      padding: EdgeInsets.zero,
+                      iconSize: 15,
+                      onPressed: () async {
+                        final savedUri = await widget.controller!
+                            .saveMediaAsArtifact(
+                              mimeType: att.mimeType,
+                              inlineDataBase64: att.base64Data,
+                              uri: att.effectiveUri ?? '',
+                              description: att.name,
+                            );
+                        if (!context.mounted) return;
+                        final savedName = savedUri != null
+                            ? (fileUriToPath(savedUri)
+                                      .split(RegExp(r'[/\\]'))
+                                      .where((s) => s.isNotEmpty)
+                                      .lastOrNull ??
+                                  savedUri)
+                            : '';
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              savedUri != null
+                                  ? context.tr('Media saved as artifact: {0}', [
+                                      savedName,
+                                    ])
+                                  : context.tr(
+                                      'Failed to save media artifact.',
+                                    ),
+                            ),
+                          ),
+                        );
+                      },
+                      icon: Icon(
+                        Symbols.bookmark_add_rounded,
+                        color: scheme.primary,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
         ),
       ),

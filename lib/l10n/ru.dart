@@ -2322,4 +2322,7 @@ const russian = <String, String>{
   'Onboarding personas': 'Онбординг-персоны',
   'Browse starter personas and suggested workflows from the server.': 'Просмотр стартовых персон и готовых сценариев от сервера.',
   'No onboarding personas available.': 'Онбординг-персоны не найдены.',
+  'Save as artifact': 'Сохранить как артефакт',
+  'Media saved as artifact: {0}': 'Медиа сохранено как артефакт: {0}',
+  'Failed to save media artifact.': 'Не удалось сохранить медиа-артефакт.',
 };

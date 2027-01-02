@@ -2500,6 +2500,54 @@ class ChatController {
     }
   }
 
+  /// Persists media bytes or URI as a server artifact via `SaveMediaAsArtifact`.
+  Future<String?> saveMediaAsArtifact({
+    required String mimeType,
+    String inlineDataBase64 = '',
+    String uri = '',
+    String description = '',
+  }) async {
+    if (!_session.serverStatus.isRunning) return null;
+    if (inlineDataBase64.trim().isEmpty && uri.trim().isEmpty) return null;
+    try {
+      final resp = await _rpc('SaveMediaAsArtifact', {
+        'media': {
+          'mimeType': mimeType.trim().isNotEmpty
+              ? mimeType.trim()
+              : 'image/png',
+          if (inlineDataBase64.trim().isNotEmpty)
+            'inlineData': inlineDataBase64.trim(),
+          if (uri.trim().isNotEmpty) 'uri': uri.trim(),
+          if (description.trim().isNotEmpty) 'description': description.trim(),
+        },
+      });
+      final savedUri = (resp['uri'] ?? resp['artifactUri'] ?? '')
+          .toString()
+          .trim();
+      return savedUri.isEmpty ? null : savedUri;
+    } catch (e) {
+      _reportCaught('SAVE_MEDIA_ARTIFACT', e);
+      return null;
+    }
+  }
+
+  /// Removes a server media artifact via `DeleteMediaArtifact`.
+  Future<bool> deleteMediaArtifact(String uri) async {
+    final target = uri.trim();
+    if (target.isEmpty || !_session.serverStatus.isRunning) return false;
+    try {
+      final resp = await _rpc('DeleteMediaArtifact', {'uri': target});
+      final err =
+          (resp['errorMessage'] ?? resp['error_message'] ?? '')
+              .toString()
+              .trim();
+      return resp['success'] != false && err.isEmpty;
+    } catch (e) {
+      _reportCaught('DELETE_MEDIA_ARTIFACT', e);
+      return false;
+    }
+  }
+
   void resetConversationState() {
     _state.projects = const [];
     _state.conversationRefreshRequest++;

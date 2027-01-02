@@ -735,6 +735,21 @@ mixin ChatApi {
     String? cascadeId,
   }) => chatController.refreshBackgroundTasks(cascadeId: cascadeId);
 
+  Future<String?> saveMediaAsArtifact({
+    required String mimeType,
+    String inlineDataBase64 = '',
+    String uri = '',
+    String description = '',
+  }) => chatController.saveMediaAsArtifact(
+    mimeType: mimeType,
+    inlineDataBase64: inlineDataBase64,
+    uri: uri,
+    description: description,
+  );
+
+  Future<bool> deleteMediaArtifact(String uri) =>
+      chatController.deleteMediaArtifact(uri);
+
   void selectSplitModel(ModelOption model) => splitChat.selectSplitModel(model);
 
   Future<void> openSplitConversation(

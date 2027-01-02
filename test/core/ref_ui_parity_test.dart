@@ -1208,4 +1208,34 @@ void main() {
     expect(res.personas.first.suggestions, ['Build a REST API', 'Audit tests']);
     expect(ctrl.onboardingPersonas?.personas, hasLength(1));
   });
+
+  test('SaveMediaAsArtifact and DeleteMediaArtifact call expected RPCs', () async {
+    final backend = _ParityBackend()
+      ..rpcDataByMethod['SaveMediaAsArtifact'] = {
+        'uri': 'file:///artifacts/shot.png',
+      }
+      ..rpcDataByMethod['DeleteMediaArtifact'] = {'success': true};
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    backend.rpcCalls.clear();
+
+    final savedUri = await ctrl.saveMediaAsArtifact(
+      mimeType: 'image/png',
+      inlineDataBase64: 'iVBORw0KGgo=',
+      description: 'screenshot',
+    );
+    expect(savedUri, 'file:///artifacts/shot.png');
+    final saveCall = backend.rpcCalls.firstWhere(
+      (c) => c.$1 == 'SaveMediaAsArtifact',
+    );
+    expect((saveCall.$2['media'] as Map)['mimeType'], 'image/png');
+
+    expect(await ctrl.deleteMediaArtifact('file:///artifacts/shot.png'), isTrue);
+    final delCall = backend.rpcCalls.firstWhere(
+      (c) => c.$1 == 'DeleteMediaArtifact',
+    );
+    expect(delCall.$2['uri'], 'file:///artifacts/shot.png');
+  });
 }
