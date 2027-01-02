@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:agy_client/core/agy_ffi.dart';
+import 'package:agy_client/core/chat/cache.dart';
 import 'package:agy_client/core/chat/state.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/chat/timeline_index.dart';
@@ -275,6 +276,106 @@ void main() {
       } finally {
         AgyCoreFfi.disposeEventDecodeWorker();
       }
+    });
+  });
+
+  group('RAM optimization: ChatStep.raw compaction & byte-bounded cache', () {
+    test('compacts heavy duplicate fields on terminal steps while preserving dedup', () {
+      final bigResponse = 'A' * 4096;
+      final bigThinking = 'T' * 4096;
+      final rawJson = <String, dynamic>{
+        'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        'status': 'CORTEX_STEP_STATUS_DONE',
+        'metadata': {'generatorModel': 'MODEL_TEST'},
+        'plannerResponse': {
+          'response': bigResponse,
+          'thinking': bigThinking,
+        },
+      };
+
+      final step = ChatStep.fromJson(7, rawJson);
+      expect(step.text, bigResponse);
+      expect(step.thinking, bigThinking);
+      expect(step.rawCompacted, isTrue);
+      // Heavy duplicates stripped from raw map, metadata preserved.
+      final pr = step.raw['plannerResponse'] as Map<String, dynamic>;
+      expect(pr.containsKey('response'), isFalse);
+      expect(pr.containsKey('thinking'), isFalse);
+      expect(step.raw['metadata'], {'generatorModel': 'MODEL_TEST'});
+      // Deduplication matches identical payload even with different key order,
+      // and rejects modified payload.
+      expect(step.matchesRawJson(rawJson), isTrue);
+      expect(
+        step.matchesRawJson({
+          'plannerResponse': {
+            'thinking': bigThinking,
+            'response': bigResponse,
+          },
+          'metadata': {'generatorModel': 'MODEL_TEST'},
+          'status': 'CORTEX_STEP_STATUS_DONE',
+          'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        }),
+        isTrue,
+      );
+      expect(
+        step.matchesRawJson({
+          ...rawJson,
+          'plannerResponse': {
+            'response': '${bigResponse}X',
+            'thinking': bigThinking,
+          },
+        }),
+        isFalse,
+      );
+
+      // Running (non-terminal) step is NOT compacted.
+      final running = ChatStep.fromJson(8, {
+        ...rawJson,
+        'status': 'CORTEX_STEP_STATUS_RUNNING',
+      });
+      expect(running.rawCompacted, isFalse);
+      expect(
+        (running.raw['plannerResponse'] as Map<String, dynamic>)['response'],
+        bigResponse,
+      );
+    });
+
+    test('ConversationSnapshotCache enforces maxTotalBytes budget', () {
+      final cache = ConversationSnapshotCache(
+        maxEntries: 10,
+        maxTotalSteps: 1000,
+        maxTotalBytes: 20 * 1024,
+      );
+      ConversationSnapshot makeSnap(int textLen) => ConversationSnapshot(
+        serverContext: 1,
+        steps: {
+          0: _step(0, ChatStepKind.plannerResponse, text: 'x' * textLen),
+        },
+      );
+
+      // Each ~12 KiB snapshot fits individually, but two exceed 20 KiB budget.
+      final s1 = makeSnap(5000);
+      final s2 = makeSnap(5000);
+      expect(s1.estimatedBytes, greaterThan(10 * 1024));
+      expect(s1.estimatedBytes, lessThan(20 * 1024));
+
+      cache.put('c1', s1);
+      expect(cache.length, 1);
+      expect(cache.totalBytes, s1.estimatedBytes);
+
+      cache.put('c2', s2);
+      // c1 must be evicted to stay within maxTotalBytes.
+      expect(cache.length, 1);
+      expect(cache.hasValid('c1', serverContext: 1), isFalse);
+      expect(cache.hasValid('c2', serverContext: 1), isTrue);
+      expect(cache.totalBytes, s2.estimatedBytes);
+
+      // Oversized single snapshot is skipped without evicting existing entries.
+      final huge = makeSnap(15000);
+      expect(huge.estimatedBytes, greaterThan(20 * 1024));
+      cache.put('huge', huge);
+      expect(cache.hasValid('huge', serverContext: 1), isFalse);
+      expect(cache.hasValid('c2', serverContext: 1), isTrue);
     });
   });
 }

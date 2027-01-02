@@ -686,7 +686,7 @@ class ConversationHistory {
       final prev = preLoad[index];
       // Do not clobber a step that already received a fresher stream update.
       if (!identical(existing, prev)) continue;
-      if (prev != null && jsonEquals(prev.raw, item)) continue;
+      if (prev != null && prev.matchesRawJson(item)) continue;
 
       final resolved = _state.resolveIncomingStep(
         cascadeId,
@@ -776,7 +776,7 @@ class ConversationHistory {
           existing.kind == ChatStepKind.userInput &&
           existing.text.trim().isEmpty &&
           existing.mediaBase64.isEmpty &&
-          !jsonEquals(existing.raw, item);
+          !existing.matchesRawJson(item);
       if (existing == null || shouldReplaceEmptyUser) {
         final pre = preParsed?[index];
         final canUsePreParsed =

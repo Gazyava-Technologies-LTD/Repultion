@@ -613,6 +613,8 @@ class ChatStep {
     this.mcpProgressTotal,
     this.verificationRequired,
     this.raw = const {},
+    this.rawFingerprint,
+    this.rawCompacted = false,
   });
 
   final int index;
@@ -653,6 +655,110 @@ class ChatStep {
   final double? mcpProgressTotal;
   final AccountVerificationInfo? verificationRequired;
   final Map<String, dynamic> raw;
+  final ({int hi, int lo})? rawFingerprint;
+  final bool rawCompacted;
+
+  /// Checks whether this step was parsed from a JSON map equivalent to [incoming],
+  /// using the 128-bit pre-compaction structural fingerprint when [rawCompacted]
+  /// is true so compacted terminal steps still deduplicate accurately.
+  bool matchesRawJson(Map<String, dynamic> incoming) {
+    if (!rawCompacted) return _stepJsonEquals(raw, incoming);
+    return rawFingerprint != null &&
+        rawFingerprint == structuralJsonFingerprint(incoming);
+  }
+
+  /// Checks raw payload equivalence between two [ChatStep] instances.
+  bool matchesStepRaw(ChatStep other) {
+    if (identical(this, other)) return true;
+    if (rawCompacted || other.rawCompacted) {
+      final aFp = rawFingerprint ?? structuralJsonFingerprint(raw);
+      final bFp = other.rawFingerprint ?? structuralJsonFingerprint(other.raw);
+      return aFp == bFp;
+    }
+    return _stepJsonEquals(raw, other.raw);
+  }
+
+  /// Rough Dart heap estimate (bytes) used to enforce memory budgets in
+  /// `ConversationSnapshotCache`.
+  int get estimatedBytes {
+    var bytes =
+        384 +
+        2 *
+            (text.length +
+                thinking.length +
+                title.length +
+                subtitle.length +
+                codeOrOutput.length +
+                artifactSummary.length +
+                mcpToolArgsJson.length +
+                mcpProgressMessage.length +
+                (fileUri?.length ?? 0));
+    for (final att in mediaBase64) {
+      bytes += 128 + 2 * att.base64Data.length + att.name.length * 2;
+    }
+    if (!rawCompacted && raw.isNotEmpty) {
+      // Uncompacted step retains a parallel copy of raw fields.
+      bytes += (bytes ~/ 2);
+    }
+    return bytes;
+  }
+
+  ChatStep _copyWithCompactedRaw(
+    Map<String, dynamic> compactedRaw,
+    ({int hi, int lo}) fingerprint,
+  ) => ChatStep(
+    index: index,
+    kind: kind,
+    rawType: rawType,
+    status: status,
+    text: text,
+    thinking: thinking,
+    thinkingDuration: thinkingDuration,
+    startedAt: startedAt,
+    completedAt: completedAt,
+    messageId: messageId,
+    modelLabel: modelLabel,
+    title: title,
+    subtitle: subtitle,
+    codeOrOutput: codeOrOutput,
+    fileUri: fileUri,
+    exitCode: exitCode,
+    isArtifact: isArtifact,
+    userFacing: userFacing,
+    requestFeedback: requestFeedback,
+    artifactSummary: artifactSummary,
+    artifactUrl: artifactUrl,
+    waitingForInteraction: waitingForInteraction,
+    requestedInteraction: requestedInteraction,
+    mediaBase64: mediaBase64,
+    checklistItems: checklistItems,
+    inlineChecklistItems: inlineChecklistItems,
+    inlineFocus: inlineFocus,
+    mcpAppView: mcpAppView,
+    mcpServerName: mcpServerName,
+    mcpToolName: mcpToolName,
+    mcpToolArgsJson: mcpToolArgsJson,
+    mcpProgressMessage: mcpProgressMessage,
+    mcpProgress: mcpProgress,
+    mcpProgressTotal: mcpProgressTotal,
+    verificationRequired: verificationRequired,
+    raw: compactedRaw,
+    rawFingerprint: fingerprint,
+    rawCompacted: true,
+  );
+
+  ChatStep _compactRawIfHeavy() {
+    if (!isTerminalStepStatus(status) ||
+        waitingForInteraction ||
+        requestedInteraction?.isNotEmpty == true ||
+        raw.isEmpty) {
+      return this;
+    }
+    if (!_hasHeavyDuplicateRawField(raw)) return this;
+    final fp = structuralJsonFingerprint(raw);
+    final compacted = _compactRawMap(raw);
+    return _copyWithCompactedRaw(compacted, fp);
+  }
 
   bool get isRunning =>
       status.contains('RUNNING') ||
@@ -849,6 +955,16 @@ class ChatStep {
   /// Set [interactionResumed] when execution has resumed and the snapshot still
   /// carries the confirmed request. An explicit waiting status still applies.
   factory ChatStep.fromJson(
+    int index,
+    Map<String, dynamic> json, {
+    bool interactionResumed = false,
+  }) => _parseFromJson(
+    index,
+    json,
+    interactionResumed: interactionResumed,
+  )._compactRawIfHeavy();
+
+  static ChatStep _parseFromJson(
     int index,
     Map<String, dynamic> json, {
     bool interactionResumed = false,
@@ -1618,6 +1734,205 @@ class ChatStep {
       raw: json,
     );
   }
+}
+
+const int _kHeavyRawStringThreshold = 256;
+
+const Set<String> _kHeavyDuplicateRawKeys = {
+  'inlineData',
+  'inline_data',
+  'data',
+  'response',
+  'modifiedResponse',
+  'modified_response',
+  'thinking',
+  'thought',
+  'thoughtText',
+  'thought_text',
+  'combinedOutput',
+  'combined_output',
+  'output',
+  'stdout',
+  'stderr',
+  'delta',
+  'content',
+  'fileContent',
+  'file_content',
+  'originalContent',
+  'original_content',
+  'modifiedContent',
+  'modified_content',
+  'replacementContent',
+  'replacement_content',
+  'targetContent',
+  'target_content',
+  'codeContent',
+  'code_content',
+  'unifiedDiff',
+  'unified_diff',
+  'diff',
+  'resultString',
+  'result_string',
+  'toolOutput',
+  'tool_output',
+  'argumentsJson',
+  'arguments_json',
+};
+
+bool _hasHeavyDuplicateRawField(Object? value, [int depth = 0]) {
+  if (depth > 8 || value == null) return false;
+  if (value is Map) {
+    for (final entry in value.entries) {
+      final key = entry.key;
+      final v = entry.value;
+      if (v is String &&
+          v.length > _kHeavyRawStringThreshold &&
+          key is String &&
+          _kHeavyDuplicateRawKeys.contains(key)) {
+        return true;
+      }
+      if ((v is Map || v is List) && _hasHeavyDuplicateRawField(v, depth + 1)) {
+        return true;
+      }
+    }
+  } else if (value is List) {
+    for (final item in value) {
+      if ((item is Map || item is List) &&
+          _hasHeavyDuplicateRawField(item, depth + 1)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+Map<String, dynamic> _compactRawMap(Map<String, dynamic> map, [int depth = 0]) {
+  if (depth > 8) return map;
+  final out = <String, dynamic>{};
+  map.forEach((key, value) {
+    if (value is String &&
+        value.length > _kHeavyRawStringThreshold &&
+        _kHeavyDuplicateRawKeys.contains(key)) {
+      return;
+    }
+    if (value is Map<String, dynamic>) {
+      out[key] = _compactRawMap(value, depth + 1);
+    } else if (value is List) {
+      out[key] = _compactRawList(value, depth + 1);
+    } else {
+      out[key] = value;
+    }
+  });
+  return out;
+}
+
+List<dynamic> _compactRawList(List<dynamic> list, int depth) {
+  if (depth > 8) return list;
+  return [
+    for (final item in list)
+      if (item is Map<String, dynamic>)
+        _compactRawMap(item, depth + 1)
+      else if (item is List)
+        _compactRawList(item, depth + 1)
+      else
+        item,
+  ];
+}
+
+bool _stepJsonEquals(Object? a, Object? b) {
+  if (identical(a, b)) return true;
+  if (a == null || b == null) return false;
+  if (a is List && b is List) {
+    final len = a.length;
+    if (len != b.length) return false;
+    for (var i = 0; i < len; i++) {
+      if (!_stepJsonEquals(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (a is Map && b is Map) {
+    if (a.length != b.length) return false;
+    for (final key in a.keys) {
+      if (!b.containsKey(key) || !_stepJsonEquals(a[key], b[key])) return false;
+    }
+    return true;
+  }
+  return a == b;
+}
+
+/// Computes a fast, allocation-free 128-bit (two independent 53-bit-safe lanes)
+/// structural fingerprint of a JSON-compatible value. Map keys are combined in
+/// order-independent fashion (XOR + sum) so key insertion order does not affect
+/// equality, matching [jsonEquals].
+({int hi, int lo}) structuralJsonFingerprint(Object? value) {
+  var h1 = 0x811c9dc5;
+  var h2 = 0x01000193;
+
+  void mix(int v) {
+    h1 = ((h1 ^ (v & 0xffffffff)) * 0x01000193) & 0xffffffff;
+    h2 = ((h2 ^ ((v + 0x9e3779b9) & 0xffffffff)) * 0x85ebca6b) & 0xffffffff;
+  }
+
+  void mixString(String s) {
+    mix(0x53);
+    final len = s.length;
+    mix(len);
+    for (var i = 0; i < len; i++) {
+      final cu = s.codeUnitAt(i);
+      h1 = ((h1 ^ cu) * 0x01000193) & 0xffffffff;
+      h2 = ((h2 ^ (cu + i)) * 0x85ebca6b) & 0xffffffff;
+    }
+  }
+
+  void visit(Object? v) {
+    if (v == null) {
+      mix(0x00);
+    } else if (v is bool) {
+      mix(v ? 0x02 : 0x01);
+    } else if (v is int) {
+      mix(0x03);
+      mix(v);
+      mix(v >> 32);
+    } else if (v is double) {
+      mix(0x04);
+      mix(v.hashCode);
+    } else if (v is String) {
+      mixString(v);
+    } else if (v is List) {
+      mix(0x05);
+      mix(v.length);
+      for (var i = 0; i < v.length; i++) {
+        visit(v[i]);
+      }
+    } else if (v is Map) {
+      mix(0x06);
+      mix(v.length);
+      var xorHi = 0;
+      var xorLo = 0;
+      var sumHi = 0;
+      var sumLo = 0;
+      v.forEach((k, val) {
+        final kFp = structuralJsonFingerprint(k);
+        final vFp = structuralJsonFingerprint(val);
+        final eHi = ((kFp.hi * 31) ^ vFp.hi) & 0xffffffff;
+        final eLo = ((kFp.lo * 37) ^ vFp.lo) & 0xffffffff;
+        xorHi ^= eHi;
+        xorLo ^= eLo;
+        sumHi = (sumHi + eHi) & 0xffffffff;
+        sumLo = (sumLo + eLo) & 0xffffffff;
+      });
+      mix(xorHi);
+      mix(xorLo);
+      mix(sumHi);
+      mix(sumLo);
+    } else {
+      mix(0x07);
+      mix(v.hashCode);
+    }
+  }
+
+  visit(value);
+  return (hi: h1, lo: h2);
 }
 
 Map<String, dynamic>? _asStringMap(Object? value) =>

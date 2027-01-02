@@ -170,7 +170,7 @@ class TrajectoryController {
           final item = rawSteps[i];
           if (item is Map<String, dynamic> &&
               identical(_state.activeStepsByIndex[i], previous[i]) &&
-              !jsonEquals(previous[i]?.raw, item)) {
+              !(previous[i]?.matchesRawJson(item) ?? false)) {
             final resolved = _state.resolveIncomingStep(
               cascadeId,
               i,
@@ -360,7 +360,7 @@ class TrajectoryController {
           final item = rawSteps[i];
           if (item is Map<String, dynamic> &&
               identical(_state.splitStepsByIndex[i], previous[i]) &&
-              !jsonEquals(previous[i]?.raw, item)) {
+              !(previous[i]?.matchesRawJson(item) ?? false)) {
             final resolved = _state.resolveIncomingStep(
               cascadeId,
               i,
@@ -755,7 +755,7 @@ class TrajectoryController {
         mainUpd?['stepsUpdate'],
       )) {
         final previousStep = _state.splitStepsByIndex[stepIdx];
-        if (previousStep != null && jsonEquals(previousStep.raw, stepMap)) {
+        if (previousStep != null && previousStep.matchesRawJson(stepMap)) {
           if (previousStep.waitingForInteraction &&
               !_state.isInteractionAnswered(splitId, stepIdx) &&
               _state.canRespondToInteraction(splitId, stepIdx)) {
@@ -978,7 +978,7 @@ class TrajectoryController {
           stepsUpd,
         )) {
           final previousStep = _state.activeStepsByIndex[stepIdx];
-          if (previousStep != null && jsonEquals(previousStep.raw, stepMap)) {
+          if (previousStep != null && previousStep.matchesRawJson(stepMap)) {
             if (previousStep.waitingForInteraction &&
                 !_state.isInteractionAnswered(activeId, stepIdx) &&
                 _state.canRespondToInteraction(activeId, stepIdx)) {

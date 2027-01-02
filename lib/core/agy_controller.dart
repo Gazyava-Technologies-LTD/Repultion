@@ -420,6 +420,7 @@ class AgyController extends ControllerNotifications
   void releaseInactiveCaches({bool includeLiveImages = false}) {
     if (_session.disposed) return;
     if (includeLiveImages) {
+      AgyCoreFfi.disposeEventDecodeWorker();
       clearBase64DecodeCache();
       pluginController.marketplace.clearCache();
       conversationState.conversationCache.clear();
