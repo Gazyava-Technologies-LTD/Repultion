@@ -741,6 +741,21 @@ mixin ChatApi {
   void closeSplitConversation({bool notify = true}) =>
       splitChat.closeSplitConversation(notify: notify);
 
+  List<String> get extraPaneCascadeIds => splitChat.extraPaneCascadeIds;
+
+  int get openConversationPaneCount => splitChat.openConversationPaneCount;
+
+  Future<void> pinConversationToMultiPane(String cascadeId) =>
+      splitChat.pinConversationToMultiPane(cascadeId);
+
+  void unpinConversationFromMultiPane(String cascadeId) =>
+      splitChat.unpinConversationFromMultiPane(cascadeId);
+
+  Future<void> promoteExtraPaneToSplit(String cascadeId) =>
+      splitChat.promoteExtraPaneToSplit(cascadeId);
+
+  void clearExtraConversationPanes() => splitChat.clearExtraConversationPanes();
+
   Future<void> cancelSplitRun() => splitChat.cancelSplitRun();
 
   Future<void> sendSplitMessage(

@@ -24,6 +24,7 @@ class SidebarConversationTile extends StatefulWidget {
     required this.selected,
     required this.onTap,
     this.onOpenInSplit,
+    this.onPinExtraPane,
     required this.onTogglePin,
     required this.onRename,
     this.onFork,
@@ -38,6 +39,7 @@ class SidebarConversationTile extends StatefulWidget {
   final String? projectLabel;
   final VoidCallback onTap;
   final VoidCallback? onOpenInSplit;
+  final VoidCallback? onPinExtraPane;
   final VoidCallback onTogglePin;
   final VoidCallback onRename;
   final VoidCallback? onFork;
@@ -136,6 +138,17 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
               ],
             ),
           ),
+        if (target.onPinExtraPane != null)
+          PopupMenuItem(
+            value: 'extra_pane',
+            child: Row(
+              children: [
+                Icon(Symbols.view_column_rounded, size: 15),
+                SizedBox(width: 8),
+                Flexible(child: Text(context.tr('Open in extra pane'))),
+              ],
+            ),
+          ),
         PopupMenuItem(
           value: 'pin',
           child: Row(
@@ -196,6 +209,7 @@ class _SidebarConversationTileState extends State<SidebarConversationTile> {
     if (!isCurrent()) return;
     if (selected == 'open') target.onTap();
     if (selected == 'split') target.onOpenInSplit?.call();
+    if (selected == 'extra_pane') target.onPinExtraPane?.call();
     if (selected == 'pin') target.onTogglePin();
     if (selected == 'rename') target.onRename();
     if (selected == 'fork') target.onFork?.call();

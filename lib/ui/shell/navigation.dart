@@ -59,6 +59,8 @@ mixin ShellNavigation {
     String id, {
     bool isSideQuestion = false,
   });
+  void pinExtraConversation(AgyController ctrl, String id) =>
+      openSplitConversation(ctrl, id);
   bool isTerminalVisible();
   void updateShell(VoidCallback update);
   Future<void> promptRename(

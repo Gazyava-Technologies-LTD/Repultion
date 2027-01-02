@@ -915,4 +915,35 @@ void main() {
     expect(delCall.$2['conversationId'], 'conv-coord');
     expect(delCall.$2['messageId'], 'msg-9');
   });
+
+  test('Multi-conversation layout supports 3+ concurrent panes with promote and auto-promote', () async {
+    final backend = _ParityBackend();
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    await ctrl.selectConversation('conv-1');
+    await ctrl.openSplitConversation('conv-2');
+    await ctrl.pinConversationToMultiPane('conv-3');
+    await ctrl.pinConversationToMultiPane('conv-4');
+
+    expect(ctrl.activeCascadeId, 'conv-1');
+    expect(ctrl.splitCascadeId, 'conv-2');
+    expect(ctrl.extraPaneCascadeIds, ['conv-3', 'conv-4']);
+    expect(ctrl.openConversationPaneCount, 4);
+
+    // Promote conv-3 into split; conv-2 stays pinned in extra panes.
+    await ctrl.promoteExtraPaneToSplit('conv-3');
+    expect(ctrl.splitCascadeId, 'conv-3');
+    expect(ctrl.extraPaneCascadeIds, ['conv-4', 'conv-2']);
+
+    // Closing split auto-promotes the next pinned conversation.
+    ctrl.closeSplitConversation();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(ctrl.splitCascadeId, 'conv-4');
+    expect(ctrl.extraPaneCascadeIds, ['conv-2']);
+
+    ctrl.unpinConversationFromMultiPane('conv-2');
+    expect(ctrl.extraPaneCascadeIds, isEmpty);
+  });
 }

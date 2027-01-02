@@ -2468,6 +2468,7 @@ class ChatController {
     _state.sideQuestionEntries.clear();
     _state.sideQuestionParentIds.clear();
     _state.sideQuestionForkStepCounts.clear();
+    _state.extraPaneCascadeIds.clear();
     _closeSplitConversation(notify: false);
     _state.activeOpenElsewhere = false;
     _state.openElsewhereDismissed = false;

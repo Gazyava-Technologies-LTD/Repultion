@@ -249,6 +249,7 @@ class ConversationState {
   }
   String? activeCascadeId;
   String? splitCascadeId;
+  final List<String> extraPaneCascadeIds = [];
   bool splitIsSideQuestion = false;
   int splitSelectionRevision = 0;
   int activeSelectionRevision = 0;
@@ -1511,7 +1512,8 @@ class ConversationState {
   Set<ChangeSlice> conversationSlicesFor(String id) => {
     ChangeSlice.conversation,
     if (id == activeCascadeId) ChangeSlice.mainConversation,
-    if (id == splitCascadeId) ChangeSlice.splitConversation,
+    if (id == splitCascadeId || extraPaneCascadeIds.contains(id))
+      ChangeSlice.splitConversation,
   };
 
   String get activeRunStatus => stateFor(activeCascadeId).status;

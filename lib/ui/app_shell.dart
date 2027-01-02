@@ -543,6 +543,95 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
   }
 
   @override
+  void pinExtraConversation(AgyController ctrl, String id) {
+    setState(() {
+      section = ShellSection.chat;
+      inspectorPreferredSplitId = null;
+    });
+    unawaited(ctrl.pinConversationToMultiPane(id));
+  }
+
+  Widget _buildExtraPanesStrip(BuildContext context, AgyController ctrl) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final extraIds = ctrl.extraPaneCascadeIds;
+    if (extraIds.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Material(
+        color: scheme.surfaceContainer,
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Symbols.view_column_rounded,
+                    size: 14,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      context.tr('Additional conversations ({0})', [
+                        extraIds.length,
+                      ]),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  for (final cid in extraIds)
+                    Builder(
+                      builder: (context) {
+                        final info = ctrl.conversationChipInfo(cid);
+                        final title = info.title.isNotEmpty
+                            ? info.title
+                            : context.tr('New Conversation');
+                        return InputChip(
+                          avatar: Icon(
+                            Symbols.chat_bubble_rounded,
+                            size: 14,
+                            color: scheme.primary,
+                          ),
+                          label: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 160),
+                            child: Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          tooltip: context.tr('Focus in Split View'),
+                          onPressed: () => ctrl.promoteExtraPaneToSplit(cid),
+                          onDeleted: () =>
+                              ctrl.unpinConversationFromMultiPane(cid),
+                        );
+                      },
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     return ListenableBuilder(
@@ -777,6 +866,8 @@ class _AgyAppShellState extends State<AgyAppShell> with ShellNavigation {
             child: Column(
               children: [
                 panelSwitcher(inspectorSelected: false),
+                if (ctrl.extraPaneCascadeIds.isNotEmpty)
+                  _buildExtraPanesStrip(context, ctrl),
                 Expanded(
                   child: RepaintBoundary(
                     child: ListenableBuilder(

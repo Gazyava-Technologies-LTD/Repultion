@@ -2298,4 +2298,7 @@ const russian = <String, String>{
   'Message to {0}': 'Сообщение для {0}',
   'Enter message for agent…': 'Введите сообщение для агента…',
   'Message sent to agent.': 'Сообщение отправлено агенту.',
+  'Open in extra pane': 'Открыть в дополнительной панели',
+  'Additional conversations ({0})': 'Дополнительные разговоры ({0})',
+  'Focus in Split View': 'Открыть в Split View',
 };

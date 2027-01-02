@@ -1989,4 +1989,7 @@ const latvian = <String, String>{
   'Message to {0}': 'Ziņojums aģentam {0}',
   'Enter message for agent…': 'Ievadiet ziņojumu aģentam…',
   'Message sent to agent.': 'Ziņojums nosūtīts aģentam.',
+  'Open in extra pane': 'Atvērt papildu panelī',
+  'Additional conversations ({0})': 'Papildu sarunas ({0})',
+  'Focus in Split View': 'Fokusēt dalītajā skatā',
 };
