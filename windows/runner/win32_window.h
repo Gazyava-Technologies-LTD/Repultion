@@ -45,6 +45,9 @@ class Win32Window {
   // Show the current window. Returns true if the window was successfully shown.
   bool Show();
 
+  // Uncloaks the window in DWM after Flutter has presented its first frame.
+  void RevealAfterFirstFrame();
+
   // Release OS resources associated with window.
   void Destroy();
 
@@ -110,6 +113,7 @@ class Win32Window {
   bool quit_on_close_ = false;
   bool in_size_move_ = false;
   bool pending_resize_ = false;
+  bool first_frame_shown_ = false;
   HBRUSH background_brush_ = nullptr;
 
   // window handle for top level window.

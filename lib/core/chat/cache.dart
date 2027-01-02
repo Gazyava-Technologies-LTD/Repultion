@@ -60,9 +60,9 @@ class ConversationSnapshot {
 /// estimated Dart heap bytes to prevent unbounded RAM growth.
 class ConversationSnapshotCache {
   ConversationSnapshotCache({
-    this.maxEntries = 8,
-    this.maxTotalSteps = 2500,
-    this.maxTotalBytes = 32 * 1024 * 1024,
+    this.maxEntries = 6,
+    this.maxTotalSteps = 1500,
+    this.maxTotalBytes = 20 * 1024 * 1024,
   });
 
   final int maxEntries;

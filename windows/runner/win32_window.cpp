@@ -15,6 +15,9 @@ namespace {
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
+#ifndef DWMWA_CLOAK
+#define DWMWA_CLOAK 13
+#endif
 constexpr DWORD kDwmwaUseImmersiveDarkModeBefore20H1 = 19;
 
 enum class PreferredAppMode : int {
@@ -95,6 +98,7 @@ UxThemeDarkModeApi& GetUxThemeDarkModeApi() {
 
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 constexpr UINT_PTR kResizeTimerId = 1;
+constexpr UINT_PTR kStartupRevealFallbackTimerId = 3;
 constexpr UINT kResizeCoalesceIntervalMs = 16;
 
 /// Registry key for app theme preference.
@@ -256,11 +260,31 @@ bool Win32Window::Create(const std::wstring& title,
 
   UpdateTheme(window);
 
+  // Keep the native frame cloaked by DWM until the first Flutter frame is
+  // ready to present so the user never sees a blank white startup flash.
+  BOOL cloak = TRUE;
+  DwmSetWindowAttribute(window, DWMWA_CLOAK, &cloak, sizeof(cloak));
+
   return OnCreate();
 }
 
 bool Win32Window::Show() {
   return ShowWindow(window_handle_, SW_SHOWNORMAL);
+}
+
+void Win32Window::RevealAfterFirstFrame() {
+  if (first_frame_shown_) {
+    return;
+  }
+  first_frame_shown_ = true;
+  if (window_handle_ != nullptr) {
+    KillTimer(window_handle_, kStartupRevealFallbackTimerId);
+    if (!IsWindowVisible(window_handle_)) {
+      ShowWindow(window_handle_, SW_SHOWNORMAL);
+    }
+    BOOL cloak = FALSE;
+    DwmSetWindowAttribute(window_handle_, DWMWA_CLOAK, &cloak, sizeof(cloak));
+  }
 }
 
 // static
@@ -308,11 +332,13 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
     }
     case WM_ERASEBKGND:
+      if (background_brush_ != nullptr &&
+          (child_content_ == nullptr || in_size_move_ || !first_frame_shown_)) {
+        RECT rect = GetClientArea();
+        FillRect(reinterpret_cast<HDC>(wparam), &rect, background_brush_);
+        return 1;
+      }
       if (child_content_ != nullptr) {
-        if (in_size_move_ && background_brush_ != nullptr) {
-          RECT rect = GetClientArea();
-          FillRect(reinterpret_cast<HDC>(wparam), &rect, background_brush_);
-        }
         return 1;
       }
       break;
@@ -338,6 +364,10 @@ Win32Window::MessageHandler(HWND hwnd,
           pending_resize_ = false;
           SyncChildContentSize(false);
         }
+        return 0;
+      }
+      if (wparam == kStartupRevealFallbackTimerId) {
+        RevealAfterFirstFrame();
         return 0;
       }
       break;
@@ -495,5 +525,5 @@ void Win32Window::UpdateTheme(HWND const window) {
     DeleteObject(background_brush_);
   }
   background_brush_ = CreateSolidBrush(
-      enable_dark ? RGB(14, 15, 18) : RGB(248, 249, 250));
+      enable_dark ? RGB(17, 19, 24) : RGB(248, 249, 250));
 }

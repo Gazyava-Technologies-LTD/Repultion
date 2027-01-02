@@ -40,9 +40,9 @@ String? parseWorkspaceArg(List<String> args) {
   return null;
 }
 
-const int kDesktopImageCacheMaxBytes = 40 << 20;
-const int kDesktopImageCacheMaxCount = 250;
-const int kDesktopSkiaResourceCacheMaxBytes = 48 * 1024 * 1024;
+const int kDesktopImageCacheMaxBytes = 24 << 20;
+const int kDesktopImageCacheMaxCount = 150;
+const int kDesktopSkiaResourceCacheMaxBytes = 32 * 1024 * 1024;
 
 Future<void> main(List<String> args) async {
   await runZonedGuarded<Future<void>>(() async {
@@ -63,25 +63,6 @@ Future<void> main(List<String> args) async {
 
     final initialWorkspace = parseWorkspaceArg(args);
 
-    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
-      try {
-        final window = WindowManager.instance.getCurrent();
-        if (window != null) {
-          window.title = 'Repultion';
-          if (Platform.isWindows) {
-            window.titleBarStyle = TitleBarStyle.hidden;
-          }
-          window.setSize(const Size(1340, 860).toNative(), false);
-          window.minimumSize = const Size(920, 620).toNative();
-          window.center();
-          window.show();
-          window.focus();
-        }
-      } catch (e, st) {
-        reportCaughtError('WINDOW_INIT', e, st);
-      }
-    }
-
     final controller = AgyController(backend: AgyCoreFfi.loadOrMock());
     unawaited(controller.initialize().then((_) {
       controller.logDiag(
@@ -93,7 +74,66 @@ Future<void> main(List<String> args) async {
         unawaited(controller.openWorkspace(initialWorkspace));
       }
     }));
+
+    final isDesktop = Platform.isWindows || Platform.isLinux || Platform.isMacOS;
+    if (isDesktop) {
+      try {
+        final window = WindowManager.instance.getCurrent();
+        if (window != null) {
+          window.title = 'Repultion';
+          if (Platform.isWindows) {
+            final useFlutterBar = controller.settings.useFlutterTitleBarFor(
+              defaultTargetPlatform,
+            );
+            window.titleBarStyle =
+                useFlutterBar ? TitleBarStyle.hidden : TitleBarStyle.normal;
+          }
+          window.setSize(const Size(1340, 860).toNative(), false);
+          window.minimumSize = const Size(920, 620).toNative();
+          window.center();
+          if (Platform.isWindows) {
+            // On Windows the Win32 frame is DWM-cloaked at creation; marking it
+            // WS_VISIBLE lets Impeller present the initial themed frame off-screen
+            // before `revealAfterFirstFrame` uncloaks it with zero white flash.
+            window.show();
+            window.focus();
+          }
+        }
+      } catch (e, st) {
+        reportCaughtError('WINDOW_INIT', e, st);
+      }
+    }
+
     runApp(AgyClientApp(controller: controller));
+
+    // Reveal the native window only after Flutter + Impeller have rendered and
+    // presented the initial themed frame, eliminating the blank white flash.
+    if (isDesktop) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        WidgetsBinding.instance.scheduleFrame();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (Platform.isWindows) {
+            unawaited(
+              const MethodChannel('agy_client/tray')
+                  .invokeMethod<void>('revealAfterFirstFrame')
+                  .catchError((Object e, StackTrace st) {
+                    reportCaughtError('WINDOW_REVEAL', e, st, 'DEBUG');
+                  }),
+            );
+          } else {
+            try {
+              final window = WindowManager.instance.getCurrent();
+              if (window != null) {
+                window.show();
+                window.focus();
+              }
+            } catch (e, st) {
+              reportCaughtError('WINDOW_SHOW', e, st);
+            }
+          }
+        });
+      });
+    }
   }, (Object error, StackTrace stack) {
     reportCaughtError('ZONE', error, stack, 'ERROR');
   });
