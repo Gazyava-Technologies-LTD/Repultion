@@ -1824,6 +1824,25 @@ class InspectorFilesTab extends StatelessWidget {
           ),
         ),
         Tooltip(
+          message: context.tr('Find References'),
+          child: IconButton(
+            visualDensity: VisualDensity.compact,
+            iconSize: 16,
+            onPressed: () =>
+                state.runSymbolLookup(context, ctrl, definitionsOnly: false),
+            icon: const Icon(Symbols.hub_rounded),
+          ),
+        ),
+        Tooltip(
+          message: context.tr('Hover info'),
+          child: IconButton(
+            visualDensity: VisualDensity.compact,
+            iconSize: 16,
+            onPressed: () => state.runSymbolHover(context, ctrl),
+            icon: const Icon(Symbols.info_rounded),
+          ),
+        ),
+        Tooltip(
           message: state.splitFileUri == null
               ? context.tr('Pin file in split view')
               : context.tr('Close split file view'),

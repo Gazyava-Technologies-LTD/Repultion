@@ -690,4 +690,70 @@ void main() {
     expect(listCall.$2['backend'], 2);
     expect(listCall.$2['executionIdentity'], 'id-1');
   });
+
+  test('Editor LSP GetDefinition, GetReferences, and GetHover parse responses cleanly', () async {
+    final backend = _ParityBackend()
+      ..rpcDataByMethod['GetDefinition'] = {
+        'locations': [
+          {
+            'uri': 'file:///workspace/lib/foo.dart',
+            'range': {
+              'startPosition': {'row': 11, 'col': 4},
+              'endPosition': {'row': 11, 'col': 10},
+            },
+            'linePreview': 'class FooBar {}',
+          },
+        ],
+      }
+      ..rpcDataByMethod['GetReferences'] = {
+        'locations': [
+          {
+            'uri': 'file:///workspace/lib/main.dart',
+            'range': {
+              'startPosition': {'row': 2, 'col': 8},
+              'endPosition': {'row': 2, 'col': 14},
+            },
+            'linePreview': 'final x = FooBar();',
+          },
+        ],
+        'truncated': true,
+      }
+      ..rpcDataByMethod['GetHover'] = {
+        'contents': '```dart\nclass FooBar\n```',
+        'range': {
+          'startPosition': {'row': 2, 'col': 8},
+          'endPosition': {'row': 2, 'col': 14},
+        },
+      };
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    backend.rpcCalls.clear();
+
+    final defs = await ctrl.lspGetDefinition(
+      fileUri: 'file:///workspace/lib/main.dart',
+      line: 2,
+      column: 9,
+    );
+    expect(defs, hasLength(1));
+    expect(defs.first.lineNumber, 12);
+    expect(defs.first.linePreview, 'class FooBar {}');
+
+    final refs = await ctrl.lspGetReferences(
+      fileUri: 'file:///workspace/lib/main.dart',
+      line: 2,
+      column: 9,
+    );
+    expect(refs.locations, hasLength(1));
+    expect(refs.truncated, isTrue);
+
+    final hover = await ctrl.lspGetHover(
+      fileUri: 'file:///workspace/lib/main.dart',
+      line: 2,
+      column: 9,
+    );
+    expect(hover, isNotNull);
+    expect(hover!.contents, contains('class FooBar'));
+  });
 }

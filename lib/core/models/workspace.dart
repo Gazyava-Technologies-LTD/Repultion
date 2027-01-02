@@ -380,3 +380,107 @@ class VcsState {
     );
   }
 }
+
+class LspPosition {
+  const LspPosition({this.row = 0, this.col = 0});
+
+  final int row;
+  final int col;
+
+  int get lineNumber => row + 1;
+
+  factory LspPosition.fromJson(Map<String, dynamic> json) => LspPosition(
+    row: ((json['row'] ?? json['line']) as num?)?.toInt() ?? 0,
+    col: ((json['col'] ?? json['column'] ?? json['character']) as num?)
+            ?.toInt() ??
+        0,
+  );
+}
+
+class LspRange {
+  const LspRange({
+    this.start = const LspPosition(),
+    this.end = const LspPosition(),
+  });
+
+  final LspPosition start;
+  final LspPosition end;
+
+  factory LspRange.fromJson(Map<String, dynamic> json) {
+    final rawStart =
+        (json['startPosition'] ?? json['start']) as Map<String, dynamic>?;
+    final rawEnd =
+        (json['endPosition'] ?? json['end']) as Map<String, dynamic>?;
+    return LspRange(
+      start: rawStart != null
+          ? LspPosition.fromJson(rawStart)
+          : const LspPosition(),
+      end: rawEnd != null ? LspPosition.fromJson(rawEnd) : const LspPosition(),
+    );
+  }
+}
+
+class LspLocation {
+  const LspLocation({
+    required this.uri,
+    this.range,
+    this.linePreview = '',
+  });
+
+  final String uri;
+  final LspRange? range;
+  final String linePreview;
+
+  String get displayName => shortFileName(uri);
+  int get lineNumber => (range?.start.row ?? 0) + 1;
+
+  factory LspLocation.fromJson(Map<String, dynamic> json) {
+    final rawRange = json['range'] as Map<String, dynamic>?;
+    return LspLocation(
+      uri: (json['uri'] ?? json['fileUri'] ?? '').toString(),
+      range: rawRange != null ? LspRange.fromJson(rawRange) : null,
+      linePreview:
+          (json['linePreview'] ?? json['line_preview'] ?? '').toString(),
+    );
+  }
+}
+
+class LspReferencesResult {
+  const LspReferencesResult({
+    this.locations = const [],
+    this.truncated = false,
+  });
+
+  final List<LspLocation> locations;
+  final bool truncated;
+
+  factory LspReferencesResult.fromJson(Map<String, dynamic> json) {
+    final raw = json['locations'] as List<dynamic>? ?? const [];
+    return LspReferencesResult(
+      locations: List<LspLocation>.unmodifiable(
+        raw
+            .whereType<Map<String, dynamic>>()
+            .map(LspLocation.fromJson)
+            .where((l) => l.uri.isNotEmpty),
+      ),
+      truncated: json['truncated'] == true,
+    );
+  }
+}
+
+class LspHoverResult {
+  const LspHoverResult({this.contents = '', this.range});
+
+  final String contents;
+  final LspRange? range;
+
+  bool get isEmpty => contents.trim().isEmpty;
+
+  factory LspHoverResult.fromJson(Map<String, dynamic> json) {
+    final rawRange = json['range'] as Map<String, dynamic>?;
+    return LspHoverResult(
+      contents: (json['contents'] ?? '').toString(),
+      range: rawRange != null ? LspRange.fromJson(rawRange) : null,
+    );
+  }
+}

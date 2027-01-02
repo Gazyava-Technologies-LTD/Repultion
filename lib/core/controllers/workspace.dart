@@ -1461,4 +1461,76 @@ class WorkspaceController {
       return;
     }
   }
+
+  Future<List<LspLocation>> lspGetDefinition({
+    required String fileUri,
+    required int line,
+    required int column,
+  }) async {
+    if (!_session.serverStatus.isRunning || fileUri.trim().isEmpty) {
+      return const [];
+    }
+    try {
+      final resp = await _rpc('GetDefinition', {
+        'fileUri': fileUri.trim(),
+        'line': line < 0 ? 0 : line,
+        'column': column < 0 ? 0 : column,
+      });
+      final raw = resp['locations'] as List<dynamic>? ?? const [];
+      return List<LspLocation>.unmodifiable(
+        raw
+            .whereType<Map<String, dynamic>>()
+            .map(LspLocation.fromJson)
+            .where((l) => l.uri.isNotEmpty),
+      );
+    } catch (e) {
+      _reportCaught('LSP_GET_DEFINITION', e, null, 'DEBUG');
+      return const [];
+    }
+  }
+
+  Future<LspReferencesResult> lspGetReferences({
+    required String fileUri,
+    required int line,
+    required int column,
+    bool includeDeclaration = true,
+  }) async {
+    if (!_session.serverStatus.isRunning || fileUri.trim().isEmpty) {
+      return const LspReferencesResult();
+    }
+    try {
+      final resp = await _rpc('GetReferences', {
+        'fileUri': fileUri.trim(),
+        'line': line < 0 ? 0 : line,
+        'column': column < 0 ? 0 : column,
+        'includeDeclaration': includeDeclaration,
+      });
+      return LspReferencesResult.fromJson(resp);
+    } catch (e) {
+      _reportCaught('LSP_GET_REFERENCES', e, null, 'DEBUG');
+      return const LspReferencesResult();
+    }
+  }
+
+  Future<LspHoverResult?> lspGetHover({
+    required String fileUri,
+    required int line,
+    required int column,
+  }) async {
+    if (!_session.serverStatus.isRunning || fileUri.trim().isEmpty) {
+      return null;
+    }
+    try {
+      final resp = await _rpc('GetHover', {
+        'fileUri': fileUri.trim(),
+        'line': line < 0 ? 0 : line,
+        'column': column < 0 ? 0 : column,
+      });
+      final hover = LspHoverResult.fromJson(resp);
+      return hover.isEmpty ? null : hover;
+    } catch (e) {
+      _reportCaught('LSP_GET_HOVER', e, null, 'DEBUG');
+      return null;
+    }
+  }
 }

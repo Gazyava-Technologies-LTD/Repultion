@@ -1981,4 +1981,6 @@ const latvian = <String, String>{
   'Save key': 'Saglabāt atslēgu',
   'Gemini API key updated.': 'Gemini API atslēga atjaunināta.',
   'Gemini API key cleared.': 'Gemini API atslēga notīrīta.',
+  'Hover info': 'Simbola informācija (Hover)',
+  'No hover information available at cursor.': 'Kursora pozīcijā nav pieejama LSP informācija.',
 };

@@ -2290,4 +2290,6 @@ const russian = <String, String>{
   'Save key': 'Сохранить ключ',
   'Gemini API key updated.': 'Ключ Gemini API обновлён.',
   'Gemini API key cleared.': 'Ключ Gemini API удалён.',
+  'Hover info': 'Справка по символу (Hover)',
+  'No hover information available at cursor.': 'Нет LSP-информации в позиции курсора.',
 };

@@ -138,6 +138,38 @@ mixin WorkspaceApi {
   Future<void> searchFilesInWorkspace(String query) =>
       workspaceController.searchFilesInWorkspace(query);
 
+  Future<List<LspLocation>> lspGetDefinition({
+    required String fileUri,
+    required int line,
+    required int column,
+  }) => workspaceController.lspGetDefinition(
+    fileUri: fileUri,
+    line: line,
+    column: column,
+  );
+
+  Future<LspReferencesResult> lspGetReferences({
+    required String fileUri,
+    required int line,
+    required int column,
+    bool includeDeclaration = true,
+  }) => workspaceController.lspGetReferences(
+    fileUri: fileUri,
+    line: line,
+    column: column,
+    includeDeclaration: includeDeclaration,
+  );
+
+  Future<LspHoverResult?> lspGetHover({
+    required String fileUri,
+    required int line,
+    required int column,
+  }) => workspaceController.lspGetHover(
+    fileUri: fileUri,
+    line: line,
+    column: column,
+  );
+
   bool isCurrentVcsSnapshot(VcsState snapshot) =>
       workspaceController.isCurrentVcsSnapshot(snapshot);
 
