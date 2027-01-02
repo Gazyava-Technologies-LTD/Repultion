@@ -1985,4 +1985,8 @@ const latvian = <String, String>{
   'No hover information available at cursor.': 'Kursora pozīcijā nav pieejama LSP informācija.',
   'Suggested next prompt': 'Ieteiktais nākamais pieprasījums',
   'Tab to accept': 'Tab — pieņemt',
+  'Message agent': 'Rakstīt aģentam',
+  'Message to {0}': 'Ziņojums aģentam {0}',
+  'Enter message for agent…': 'Ievadiet ziņojumu aģentam…',
+  'Message sent to agent.': 'Ziņojums nosūtīts aģentam.',
 };

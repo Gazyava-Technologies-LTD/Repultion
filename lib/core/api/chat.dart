@@ -694,6 +694,40 @@ mixin ChatApi {
     cascadeId: cascadeId,
   );
 
+  Future<bool> sendAgentMessage({
+    required String recipient,
+    required String content,
+    String? senderId,
+    String displayTitle = '',
+    Map<String, dynamic>? sourceMetadata,
+  }) => chatController.sendAgentMessage(
+    recipient: recipient,
+    content: content,
+    senderId: senderId,
+    displayTitle: displayTitle,
+    sourceMetadata: sourceMetadata,
+  );
+
+  Future<bool> cancelAgentTurn({
+    required String agentId,
+    required String sessionId,
+    String threadId = '',
+    String? queueAction,
+  }) => chatController.cancelAgentTurn(
+    agentId: agentId,
+    sessionId: sessionId,
+    threadId: threadId,
+    queueAction: queueAction,
+  );
+
+  Future<bool> deleteAgentMessage({
+    required String conversationId,
+    required String messageId,
+  }) => chatController.deleteAgentMessage(
+    conversationId: conversationId,
+    messageId: messageId,
+  );
+
   void selectSplitModel(ModelOption model) => splitChat.selectSplitModel(model);
 
   Future<void> openSplitConversation(

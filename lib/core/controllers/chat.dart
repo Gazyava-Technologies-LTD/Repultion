@@ -2353,6 +2353,83 @@ class ChatController {
     }
   }
 
+  /// Sends a direct message to another agent/worker via `SendAgentMessage`.
+  Future<bool> sendAgentMessage({
+    required String recipient,
+    required String content,
+    String? senderId,
+    String displayTitle = '',
+    Map<String, dynamic>? sourceMetadata,
+  }) async {
+    final target = recipient.trim();
+    final body = content.trim();
+    if (target.isEmpty || body.isEmpty || !_session.serverStatus.isRunning) {
+      return false;
+    }
+    try {
+      await _rpc('SendAgentMessage', {
+        'content': body,
+        'recipient': target,
+        'senderId': (senderId ?? _state.activeCascadeId ?? '').trim(),
+        if (displayTitle.trim().isNotEmpty) 'displayTitle': displayTitle.trim(),
+        'sourceMetadata': ?sourceMetadata,
+      });
+      return true;
+    } catch (e) {
+      _reportCaught('SEND_AGENT_MESSAGE', e);
+      return false;
+    }
+  }
+
+  /// Cancels an active turn for a remote/background agent via `CancelAgentTurn`.
+  Future<bool> cancelAgentTurn({
+    required String agentId,
+    required String sessionId,
+    String threadId = '',
+    String? queueAction,
+  }) async {
+    final aid = agentId.trim();
+    final sid = sessionId.trim();
+    if (aid.isEmpty || sid.isEmpty || !_session.serverStatus.isRunning) {
+      return false;
+    }
+    try {
+      await _rpc('CancelAgentTurn', {
+        'agentId': aid,
+        'target': {'sessionId': sid},
+        'threadId': threadId.trim(),
+        'queueAction': ?queueAction,
+        'backend': 2,
+      });
+      return true;
+    } catch (e) {
+      _reportCaught('CANCEL_AGENT_TURN', e);
+      return false;
+    }
+  }
+
+  /// Deletes an agent message via `DeleteAgentMessage`.
+  Future<bool> deleteAgentMessage({
+    required String conversationId,
+    required String messageId,
+  }) async {
+    final cid = conversationId.trim();
+    final mid = messageId.trim();
+    if (cid.isEmpty || mid.isEmpty || !_session.serverStatus.isRunning) {
+      return false;
+    }
+    try {
+      await _rpc('DeleteAgentMessage', {
+        'conversationId': cid,
+        'messageId': mid,
+      });
+      return true;
+    } catch (e) {
+      _reportCaught('DELETE_AGENT_MESSAGE', e);
+      return false;
+    }
+  }
+
   void resetConversationState() {
     _state.projects = const [];
     _state.conversationRefreshRequest++;

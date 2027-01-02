@@ -2294,4 +2294,8 @@ const russian = <String, String>{
   'No hover information available at cursor.': 'Нет LSP-информации в позиции курсора.',
   'Suggested next prompt': 'Предложенный следующий запрос',
   'Tab to accept': 'Tab — принять',
+  'Message agent': 'Написать агенту',
+  'Message to {0}': 'Сообщение для {0}',
+  'Enter message for agent…': 'Введите сообщение для агента…',
+  'Message sent to agent.': 'Сообщение отправлено агенту.',
 };

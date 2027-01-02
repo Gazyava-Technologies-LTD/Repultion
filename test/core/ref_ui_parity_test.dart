@@ -862,4 +862,57 @@ void main() {
       'CLIENT_TRAJECTORY_VERBOSITY_PROD_UI',
     );
   });
+
+  test('SendAgentMessage, CancelAgentTurn, and DeleteAgentMessage send expected payloads', () async {
+    final backend = _ParityBackend();
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    await ctrl.selectConversation('conv-coord');
+    backend.rpcCalls.clear();
+
+    expect(
+      await ctrl.sendAgentMessage(
+        recipient: 'worker-conv-1',
+        content: 'Please check tests',
+        displayTitle: 'worker-1',
+      ),
+      isTrue,
+    );
+    final sendCall = backend.rpcCalls.firstWhere(
+      (c) => c.$1 == 'SendAgentMessage',
+    );
+    expect(sendCall.$2['recipient'], 'worker-conv-1');
+    expect(sendCall.$2['senderId'], 'conv-coord');
+    expect(sendCall.$2['content'], 'Please check tests');
+
+    expect(
+      await ctrl.cancelAgentTurn(
+        agentId: 'agent-1',
+        sessionId: 'sess-1',
+        threadId: 'thr-1',
+      ),
+      isTrue,
+    );
+    final cancelCall = backend.rpcCalls.firstWhere(
+      (c) => c.$1 == 'CancelAgentTurn',
+    );
+    expect(cancelCall.$2['agentId'], 'agent-1');
+    expect(cancelCall.$2['target'], equals({'sessionId': 'sess-1'}));
+    expect(cancelCall.$2['backend'], 2);
+
+    expect(
+      await ctrl.deleteAgentMessage(
+        conversationId: 'conv-coord',
+        messageId: 'msg-9',
+      ),
+      isTrue,
+    );
+    final delCall = backend.rpcCalls.firstWhere(
+      (c) => c.$1 == 'DeleteAgentMessage',
+    );
+    expect(delCall.$2['conversationId'], 'conv-coord');
+    expect(delCall.$2['messageId'], 'msg-9');
+  });
 }

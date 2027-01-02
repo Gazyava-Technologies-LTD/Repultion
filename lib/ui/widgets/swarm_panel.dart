@@ -786,6 +786,53 @@ class _SwarmPanelState extends State<SwarmPanel> {
     );
   }
 
+  Future<void> _promptDirectAgentMessage(
+    BuildContext context,
+    SwarmWorkerInfo worker,
+  ) async {
+    final textCtrl = TextEditingController();
+    try {
+      final msg = await showManagedDialog<String>(
+        context: context,
+        builder: (dCtx) => AlertDialog(
+          title: Text(dCtx.tr('Message to {0}', [worker.name])),
+          content: TextField(
+            controller: textCtrl,
+            autofocus: true,
+            maxLines: 3,
+            decoration: InputDecoration(
+              hintText: dCtx.tr('Enter message for agent…'),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dCtx).pop(),
+              child: Text(dCtx.tr('Cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dCtx).pop(textCtrl.text.trim()),
+              child: Text(dCtx.tr('Send')),
+            ),
+          ],
+        ),
+      );
+      if (msg == null || msg.isEmpty || !context.mounted) return;
+      final ok = await widget.controller.sendAgentMessage(
+        recipient: worker.conversationId,
+        content: msg,
+        senderId: widget.controller.activeCascadeId,
+        displayTitle: worker.name,
+      );
+      if (ok && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.tr('Message sent to agent.'))),
+        );
+      }
+    } finally {
+      textCtrl.dispose();
+    }
+  }
+
   Widget _buildOverview(BuildContext context, SwarmSnapshot snap) {
     final scheme = Theme.of(context).colorScheme;
     return ListView(
@@ -845,6 +892,9 @@ class _SwarmPanelState extends State<SwarmPanel> {
             _SwarmWorkerTile(
               worker: w,
               stateColor: _stateColor(w.state, scheme),
+              onMessage: w.conversationId.isNotEmpty
+                  ? () => _promptDirectAgentMessage(context, w)
+                  : null,
               onTap: w.conversationId.isNotEmpty
                   ? () => widget.controller.openSplitConversation(
                       w.conversationId,
@@ -1210,11 +1260,13 @@ class _SwarmWorkerTile extends StatelessWidget {
     required this.worker,
     required this.stateColor,
     required this.onTap,
+    this.onMessage,
   });
 
   final SwarmWorkerInfo worker;
   final Color stateColor;
   final VoidCallback onTap;
+  final VoidCallback? onMessage;
 
   @override
   Widget build(BuildContext context) {
@@ -1284,7 +1336,23 @@ class _SwarmWorkerTile extends StatelessWidget {
                       ],
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  if (onMessage != null)
+                    IconButton(
+                      tooltip: context.tr('Message agent'),
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 28,
+                        height: 28,
+                      ),
+                      padding: EdgeInsets.zero,
+                      iconSize: 15,
+                      onPressed: onMessage,
+                      icon: Icon(
+                        Symbols.send_rounded,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  const SizedBox(width: 4),
                   ConstrainedBox(
                     constraints: BoxConstraints(
                       maxWidth: constraints.maxWidth / 3,
