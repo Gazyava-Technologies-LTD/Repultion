@@ -175,6 +175,27 @@ void main() {
       return state;
     }
 
+    test('conversation and turn usage sum mixed output formats per call', () {
+      final state = makeState();
+      state.activeStepsByIndex[0] = _step(0, ChatStepKind.userInput);
+      state.activeStepsByIndex[1] = _step(1, ChatStepKind.plannerResponse);
+      state.activeStepsByIndex[2] = _step(2, ChatStepKind.plannerResponse);
+      state.genCallUsage['total'] = (
+        maxStep: 1,
+        usage: StepTokenUsage.fromUsageJson({'outputTokens': 100}),
+      );
+      state.genCallUsage['breakdown'] = (
+        maxStep: 2,
+        usage: StepTokenUsage.fromUsageJson({
+          'thinkingOutputTokens': 20,
+          'responseOutputTokens': 30,
+        }),
+      );
+      expect(state.conversationTokenUsage!.totalTokens, 150);
+      expect(state.turnTokenUsageForStep(2)!.totalTokens, 150);
+      expect(state.turnTokenUsageForStep(2)!.llmCalls, 2);
+    });
+
     test('activeGoals detects active and concluded /goal runs in O(N)', () {
       final state = makeState();
       state.activeStepsByIndex[0] = _step(
@@ -395,6 +416,61 @@ void main() {
   });
 
   group('Large-chat history pagination', () {
+    test('a changing running tail uses a stable overlap without a full fetch', () async {
+      Map<String, dynamic> raw(String text, String status) => {
+        'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        'status': status,
+        'plannerResponse': {'response': text},
+      };
+      final terminal = raw('Done', 'CORTEX_STEP_STATUS_DONE');
+      final oldTail = raw('Generating', 'CORTEX_STEP_STATUS_RUNNING');
+      final newTail = raw('Generating more', 'CORTEX_STEP_STATUS_RUNNING');
+      final calls = <int>[];
+      final page = await ConversationHistory.verifyTrajectoryPageOffset(
+        steps: [
+          raw('Previous', 'CORTEX_STEP_STATUS_DONE'),
+          terminal,
+          oldTail,
+        ],
+        requestedOffset: 120,
+        fetch: (offset) async {
+          calls.add(offset);
+          return {'steps': [terminal, newTail]};
+        },
+        isCurrent: () => true,
+      );
+      expect(calls, [121]);
+      expect(page!.stepOffset, 120);
+      expect(page.steps, hasLength(3));
+      expect(page.steps.last, newTail);
+    });
+
+    test('ignored offsets with a shrinking repeated history fall back to index zero', () async {
+      Map<String, dynamic> raw(String text) => {
+        'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        'status': 'CORTEX_STEP_STATUS_DONE',
+        'plannerResponse': {'response': text},
+      };
+      final repeated = raw('Repeated response');
+      final middle = raw('Middle response');
+      final calls = <int>[];
+      final fullAfterRewind = [repeated, middle, repeated];
+      final page = await ConversationHistory.verifyTrajectoryPageOffset(
+        steps: [repeated, middle, repeated, repeated],
+        requestedOffset: 120,
+        fetch: (offset) async {
+          calls.add(offset);
+          // A legacy backend ignores both offsets after a rewind removed
+          // one step. The shorter reply is still the complete history.
+          return {'steps': fullAfterRewind};
+        },
+        isCurrent: () => true,
+      );
+      expect(calls, [121, 0]);
+      expect(page!.stepOffset, 0);
+      expect(page.steps, fullAfterRewind);
+    });
+
     test(
       'requests stepOffset on open for large chats and falls back on older page load',
       () async {
@@ -435,14 +511,93 @@ void main() {
         expect(ctrl.activeSteps.first.text, 'Step ${expectedOffset - 60}');
       },
     );
+
+    for (final totalSteps in [319, 320, 200]) {
+      test(
+        'ignoring stepOffset with actual $totalSteps and summary 320 loads each step once',
+        () async {
+          final backend = _PagedHistoryBackend(
+            totalSteps: totalSteps,
+            summarySteps: 320,
+            honorsOffset: false,
+          );
+          final ctrl = HermeticTestController(backend: backend);
+          addTearDown(ctrl.dispose);
+          await ctrl.initialize();
+          await ctrl.refreshConversations();
+          await ctrl.selectConversation('big-chat');
+
+          expect(ctrl.activeEarliestLoadedStepIndex, 0);
+          expect(ctrl.hasOlderSteps, isFalse);
+          expect(
+            ctrl.activeSteps.map((s) => s.index),
+            List.generate(totalSteps, (i) => i),
+          );
+          expect(
+            ctrl.activeSteps.map((s) => s.text),
+            List.generate(totalSteps, (i) => 'Step $i'),
+          );
+          expect(await ctrl.loadOlderTrajectorySteps(pageSize: 60), isFalse);
+        },
+      );
+    }
+
+    for (final totalSteps in [319, 321]) {
+      test(
+        'offset-supporting backend retains correct pagination when actual is $totalSteps and summary 320',
+        () async {
+          final backend = _PagedHistoryBackend(
+            totalSteps: totalSteps,
+            summarySteps: 320,
+          );
+          final ctrl = HermeticTestController(backend: backend);
+          addTearDown(ctrl.dispose);
+          await ctrl.initialize();
+          await ctrl.refreshConversations();
+          await ctrl.selectConversation('big-chat');
+          expect(ctrl.activeEarliestLoadedStepIndex, 120);
+          expect(ctrl.hasOlderSteps, isTrue);
+          expect(ctrl.activeSteps.first.text, 'Step 120');
+          expect(ctrl.activeSteps.last.index, totalSteps - 1);
+          expect(
+            backend.rpcCalls.where(
+              (call) =>
+                  call.$1 == 'GetCascadeTrajectorySteps' &&
+                  (call.$2['stepOffset'] as int? ?? 0) == 0,
+            ),
+            isEmpty,
+            reason: 'supported paging must not download the full history',
+          );
+
+          // If a compatibility backend ignores offsets on the fallback read,
+          // select the correct absolute slice from its full response.
+          backend.honorsOffset = false;
+          expect(await ctrl.loadOlderTrajectorySteps(pageSize: 60), isTrue);
+          expect(ctrl.activeEarliestLoadedStepIndex, 60);
+          expect(
+            ctrl.activeSteps.map((s) => s.index),
+            List.generate(totalSteps - 60, (i) => i + 60),
+          );
+          expect(
+            ctrl.activeSteps.map((s) => s.text),
+            List.generate(totalSteps - 60, (i) => 'Step ${i + 60}'),
+          );
+        },
+      );
+    }
   });
 }
 
 class _PagedHistoryBackend extends FakeNativeBackend {
-  _PagedHistoryBackend({required this.totalSteps})
-    : super(serverState: 'running', supportsEventWakeup: true);
+  _PagedHistoryBackend({
+    required this.totalSteps,
+    this.summarySteps,
+    this.honorsOffset = true,
+  }) : super(serverState: 'running', supportsEventWakeup: true);
 
   final int totalSteps;
+  final int? summarySteps;
+  bool honorsOffset;
   final List<(String method, Map<String, dynamic> body)> rpcCalls = [];
 
   @override
@@ -460,14 +615,16 @@ class _PagedHistoryBackend extends FakeNativeBackend {
         'trajectorySummaries': {
           'big-chat': {
             'summary': 'Huge chat',
-            'stepCount': totalSteps,
+            'stepCount': summarySteps ?? totalSteps,
             'status': 'IDLE',
             'trajectoryId': 'traj-big',
           },
         },
       };
     } else if (method == 'GetCascadeTrajectorySteps') {
-      final offset = (body['stepOffset'] as num?)?.toInt() ?? 0;
+      final offset = honorsOffset
+          ? (body['stepOffset'] as num?)?.toInt() ?? 0
+          : 0;
       data = {
         'steps': [
           for (var i = offset; i < totalSteps; i++)

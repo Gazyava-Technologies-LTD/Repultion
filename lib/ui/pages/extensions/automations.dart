@@ -11,14 +11,37 @@ import '../../widgets/dialog_lifecycle.dart';
 
 import 'controls.dart';
 
-final _cronPattern = RegExp(
-  r'^[0-9*/,?-]+(\s+[0-9*/,?-]+){4}$',
-);
+// Numeric five-field cron: wildcard, number, inclusive range and optional
+// positive step, with comma-separated entries. Sunday can be 0 or 7.
+final _cronItemPattern = RegExp(r'^(\*|\d+(?:-\d+)?)(?:/(\d+))?$');
 
 bool _isValidFiveFieldCron(String raw) {
-  final trimmed = raw.trim();
-  if (!_cronPattern.hasMatch(trimmed)) return false;
-  return !trimmed.contains('?');
+  final fields = raw.trim().split(RegExp(r'\s+'));
+  const bounds = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 7)];
+  if (fields.length != bounds.length) return false;
+
+  for (var i = 0; i < fields.length; i++) {
+    final (min, max) = bounds[i];
+    for (final item in fields[i].split(',')) {
+      final match = _cronItemPattern.firstMatch(item);
+      if (match == null) return false;
+      final step = match.group(2);
+      if (step != null && (int.tryParse(step) ?? 0) <= 0) return false;
+      final base = match.group(1)!;
+      if (base == '*') continue;
+      final endpoints = base.split('-');
+      final first = int.tryParse(endpoints.first);
+      final last = int.tryParse(endpoints.last);
+      if (first == null ||
+          last == null ||
+          first < min ||
+          last > max ||
+          first > last) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 Future<void> _createAutomationDialog(
@@ -107,7 +130,8 @@ Future<void> _createAutomationDialog(
       _isValidFiveFieldCron(cron) &&
       prompt.isNotEmpty) {
     onBackToChat();
-    await ctrl.sendMessage('/schedule $cron $prompt');
+    final normalizedCron = cron.split(RegExp(r'\s+')).join(' ');
+    await ctrl.sendMessage('/schedule $normalizedCron $prompt');
   }
 }
 

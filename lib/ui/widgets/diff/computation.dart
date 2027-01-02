@@ -336,10 +336,12 @@ ComputedDiff computeUnifiedDiff(String original, String modified) {
 
   diffSlice(0, a.length, 0, b.length);
 
+  // Annotate real line edits before adding the synthetic EOF marker, so it
+  // never participates in word-level pairing or changes line counts.
+  _annotateWordDiffRanges(rows);
+
   if (a.isNotEmpty &&
       b.isNotEmpty &&
-      added == 0 &&
-      removed == 0 &&
       origEndsWithNewline != modEndsWithNewline) {
     rows.add(
       DiffRow(
@@ -349,9 +351,6 @@ ComputedDiff computeUnifiedDiff(String original, String modified) {
       ),
     );
   }
-
-  // Compute O(line.length) word-level changed ranges for paired removed/added blocks.
-  _annotateWordDiffRanges(rows);
 
   return ComputedDiff(
     rawRows: rows,

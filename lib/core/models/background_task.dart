@@ -140,7 +140,12 @@ class BackgroundTaskItem {
               ? raw['task_snapshot'] as Map<String, dynamic>
               : raw);
     final id =
-        (snap['taskId'] ?? snap['task_id'] ?? raw['taskId'] ?? raw['id'] ?? '')
+        (snap['taskId'] ??
+                snap['task_id'] ??
+                raw['taskId'] ??
+                raw['task_id'] ??
+                raw['id'] ??
+                '')
             .toString()
             .trim();
     final stepIndex =
@@ -166,12 +171,15 @@ class BackgroundTaskItem {
         ? summary
         : (desc.isNotEmpty
               ? desc
-              : (toolName.isNotEmpty ? toolName : (id.isNotEmpty ? id : 'Task')));
+              : (toolName.isNotEmpty
+                    ? toolName
+                    : (id.isNotEmpty ? id : 'Task')));
     final effectiveId = id.isNotEmpty
         ? id
         : (stepIndex >= 0 ? 'step-$stepIndex' : label);
     final status = (raw['status'] ?? snap['status'] ?? '')
         .toString()
+        .trim()
         .toUpperCase();
     final done =
         status.contains('DONE') ||
@@ -179,7 +187,8 @@ class BackgroundTaskItem {
         status.contains('ERROR') ||
         status.contains('FAIL') ||
         status.contains('CANCEL') ||
-        status.contains('KILLED');
+        status.contains('KILLED') ||
+        status.split('_').last == 'INACTIVE';
     final failed = status.contains('ERROR') || status.contains('FAIL');
     return BackgroundTaskItem(
       id: effectiveId,
@@ -208,10 +217,13 @@ class BackgroundTaskItem {
         : (content['task_view'] is Map<String, dynamic>
               ? content['task_view'] as Map<String, dynamic>
               : const <String, dynamic>{});
-    final id = (raw['id'] ?? raw['taskId'] ?? '').toString().trim();
+    final id = (raw['id'] ?? raw['taskId'] ?? raw['task_id'] ?? '')
+        .toString()
+        .trim();
     final label = (renderInfo['label'] ?? raw['label'] ?? id).toString().trim();
     final header =
         (taskView['commandLine'] ??
+                taskView['command_line'] ??
                 taskView['command'] ??
                 taskView['header'] ??
                 '')
@@ -223,7 +235,9 @@ class BackgroundTaskItem {
     final icon = (renderInfo['icon'] ?? '').toString().toLowerCase();
     final status = (raw['status'] ?? renderInfo['status'] ?? '')
         .toString()
+        .trim()
         .toUpperCase();
+    final statusValue = status.split('_').last;
     final isFailed =
         icon.contains('error') ||
         icon.contains('fail') ||
@@ -236,21 +250,34 @@ class BackgroundTaskItem {
         icon.contains('schedule') ||
         icon.contains('clock') ||
         _looksLikeTimer(label, '');
-    final isRunning =
-        status.contains('RUNNING') ||
-        status.contains('ACTIVE') ||
-        icon.contains('spinner') ||
-        icon.contains('loading');
     final inlineOutput =
-        (taskView['output'] ?? taskView['inlineOutput'] ?? '').toString();
+        (taskView['output'] ??
+                taskView['inlineOutput'] ??
+                taskView['inline_output'] ??
+                '')
+            .toString();
     final stepIndex =
-        ((raw['stepIndex'] ?? raw['step_index'] ?? taskView['stepIndex'])
+        ((raw['stepIndex'] ??
+                    raw['step_index'] ??
+                    taskView['stepIndex'] ??
+                    taskView['step_index'])
                 as num?)
             ?.toInt() ??
         -1;
-    final exitCode = (taskView['exitCode'] as num?)?.toInt();
+    final exitCode =
+        ((taskView['exitCode'] ?? taskView['exit_code']) as num?)?.toInt();
+    final isRunning =
+        statusValue != 'INACTIVE' &&
+        (statusValue == 'RUNNING' ||
+            statusValue == 'ACTIVE' ||
+            icon.contains('spinner') ||
+            icon.contains('loading'));
     return BackgroundTaskItem(
-      id: id.isNotEmpty ? id : (label.isNotEmpty ? label : 'task'),
+      id: id.isNotEmpty
+          ? id
+          : (stepIndex >= 0
+                ? 'step-$stepIndex'
+                : (label.isNotEmpty ? label : 'task')),
       label: label.isNotEmpty ? label : (header.isNotEmpty ? header : id),
       command: header.isNotEmpty ? header : label,
       logUri: logUri,

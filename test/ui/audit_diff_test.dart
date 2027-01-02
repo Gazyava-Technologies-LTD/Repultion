@@ -322,12 +322,15 @@ void main() {
       'a\nb\nc\nd\ne',
       'A\nb\nc\nd\ne\n',
     );
+    final separateEofHunks = extractDiffHunks(keepModTrailingOnFirstHunk);
+    expect(separateEofHunks, hasLength(2));
     expect(
-      revertComputedHunk(
-        keepModTrailingOnFirstHunk,
-        extractDiffHunks(keepModTrailingOnFirstHunk).single,
-      ),
+      revertComputedHunk(keepModTrailingOnFirstHunk, separateEofHunks.first),
       'a\nb\nc\nd\ne\n',
+    );
+    expect(
+      revertComputedHunk(keepModTrailingOnFirstHunk, separateEofHunks.last),
+      'A\nb\nc\nd\ne',
     );
   });
 
@@ -540,6 +543,57 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
+
+  test(
+    'Issue 35: mixed text and EOF changes keep a visible, independent marker',
+    () {
+      for (final (original, modified, revertedText, revertedEof, markerKind)
+          in [
+        (
+          'before\nlast\n',
+          'after\nlast',
+          'before\nlast',
+          'after\nlast\n',
+          DiffRowKind.added,
+        ),
+        (
+          'before\nlast',
+          'after\nlast\n',
+          'before\nlast\n',
+          'after\nlast',
+          DiffRowKind.removed,
+        ),
+      ]) {
+        final diff = computeUnifiedDiff(original, modified);
+        expect(diff.addedCount, 1);
+        expect(diff.removedCount, 1);
+        final marker = diff.rawRows.singleWhere((row) => row.isNoNewlineMarker);
+        expect(marker.kind, markerKind);
+        expect(marker.text, r'\ No newline at end of file');
+        expect(marker.changedStart, isNull);
+        expect(marker.changedEnd, isNull);
+        expect(diff.buildVisibleRows().last.isNoNewlineMarker, isTrue);
+        final hunks = extractDiffHunks(diff);
+        expect(hunks, hasLength(2));
+        expect(hunks.last.addedCount, 0);
+        expect(hunks.last.removedCount, 0);
+        expect(revertComputedHunk(diff, hunks.first), revertedText);
+        expect(revertComputedHunk(diff, hunks.last), revertedEof);
+      }
+
+      final combinedLastLine = computeUnifiedDiff('before\n', 'after');
+      expect(combinedLastLine.addedCount, 1);
+      expect(combinedLastLine.removedCount, 1);
+      expect(combinedLastLine.rawRows.last.isNoNewlineMarker, isTrue);
+      expect(
+        revertComputedHunk(
+          combinedLastLine,
+          extractDiffHunks(combinedLastLine).single,
+        ),
+        'before\n',
+      );
+    },
+  );
 
   test('trailing newline only diff produces visible revertible hunk', () {
     final removedNl = computeUnifiedDiff('a\nb\n', 'a\nb');

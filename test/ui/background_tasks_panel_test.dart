@@ -137,6 +137,89 @@ void main() {
       expect(item.isRunning, isFalse);
     });
 
+    test('INACTIVE does not match ACTIVE (issue #29)', () {
+      for (final status in [
+        'INACTIVE',
+        'BACKGROUND_TASK_STATUS_INACTIVE',
+        'DONE',
+        'FAILED',
+      ]) {
+        final raw = {'id': 't1', 'status': status};
+        expect(
+          BackgroundTaskItem.fromAccumulatedItem(raw).isRunning,
+          isFalse,
+          reason: status,
+        );
+        expect(
+          BackgroundTaskItem.fromRunningProto(raw).isRunning,
+          isFalse,
+          reason: status,
+        );
+      }
+      for (final status in [
+        'ACTIVE',
+        'RUNNING',
+        'BACKGROUND_TASK_STATUS_ACTIVE',
+        'BACKGROUND_TASK_STATUS_RUNNING',
+      ]) {
+        expect(
+          BackgroundTaskItem.fromAccumulatedItem({'id': 't1', 'status': status})
+              .isRunning,
+          isTrue,
+          reason: status,
+        );
+      }
+      expect(
+        BackgroundTaskItem.fromAccumulatedItem({
+          'id': 't1',
+          'status': 'INACTIVE',
+          'renderInfo': {'icon': 'spinner'},
+        }).isRunning,
+        isFalse,
+      );
+    });
+
+    test('snake_case task IDs and errors stay distinct (issue #32)', () {
+      final ctrl = _BgTaskController();
+      addTearDown(ctrl.dispose);
+      final tasks = [
+        for (final i in [1, 2])
+          BackgroundTaskItem.fromAccumulatedItem({
+            'task_id': 'task-$i',
+            'render_info': {
+              'label': 'Build',
+              'content': {
+                'task_view': {
+                  'command_line': 'build $i',
+                  'step_index': i,
+                  'exit_code': 1,
+                  'inline_output': 'error $i',
+                  'log_uri': 'file:///tmp/task-$i.log',
+                },
+              },
+            },
+          }),
+      ];
+      ctrl.setActiveChatState(
+        cascadeId: 'c1',
+        steps: const [],
+        accumulatedTasks: tasks,
+      );
+      final actual = ctrl.activeBackgroundTasks;
+      expect(actual, hasLength(2));
+      for (final i in [1, 2]) {
+        final task = actual.singleWhere((t) => t.id == 'task-$i');
+        expect(task.label, 'Build');
+        expect(task.command, 'build $i');
+        expect(task.stepIndex, i);
+        expect(task.inlineOutput, 'error $i');
+        expect(task.logUri, 'file:///tmp/task-$i.log');
+        expect(task.exitCode, 1);
+        expect(task.isFailed, isTrue);
+        expect(task.isRunning, isFalse);
+      }
+    });
+
     test('applySparseIndexedList merges sparse indices cleanly', () {
       final initial = [
         const BackgroundTaskItem(id: 'a', label: 'A', isRunning: true),

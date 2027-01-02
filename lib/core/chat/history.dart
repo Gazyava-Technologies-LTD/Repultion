@@ -647,6 +647,61 @@ class ConversationHistory {
     }
   }
 
+  /// A summary's step count is only a hint, not proof that the backend
+  /// honored stepOffset. Verify a nonzero-offset reply with a short request
+  /// from its last distinct terminal step. A matching overlap and the exact
+  /// expected suffix length establish the offset; otherwise use a zero-offset
+  /// snapshot instead of assigning guessed absolute indices.
+  ///
+  /// The terminal anchor avoids a full fetch when the running tail changes
+  /// between the two reads. Retain the refreshed suffix at its verified index.
+  static Future<TrajectoryHistoryPage?> verifyTrajectoryPageOffset({
+    required List<dynamic> steps,
+    required int requestedOffset,
+    required Future<Map<String, dynamic>> Function(int offset) fetch,
+    required bool Function() isCurrent,
+  }) async {
+    if (!isCurrent()) return null;
+    if (requestedOffset <= 0) return (steps: steps, stepOffset: 0);
+    var anchor = steps.length - 1;
+    while (anchor > 0) {
+      final item = steps[anchor];
+      final status = item is Map ? item['status']?.toString() ?? '' : '';
+      if (ChatStep.isTerminalStepStatus(status) &&
+          !jsonEquals(item, steps.first)) {
+        break;
+      }
+      anchor--;
+    }
+    if (anchor > 0) {
+      try {
+        final probe = await fetch(requestedOffset + anchor);
+        if (!isCurrent()) return null;
+        final probeSteps = probe['steps'];
+        if (probeSteps is List<dynamic> &&
+            probeSteps.isNotEmpty &&
+            probeSteps.length == steps.length - anchor &&
+            jsonEquals(probeSteps.first, steps[anchor])) {
+          return (
+            steps: [...steps.take(anchor), ...probeSteps],
+            stepOffset: requestedOffset,
+          );
+        }
+      } catch (_) {
+        // Some servers reject the probe offset. The zero-offset read below
+        // is the safe compatibility fallback.
+        if (!isCurrent()) return null;
+      }
+    }
+    final full = await fetch(0);
+    if (!isCurrent()) return null;
+    final raw = full['steps'];
+    if (raw != null && raw is! List<dynamic>) {
+      throw StateError('Invalid full trajectory response.');
+    }
+    return (steps: raw as List<dynamic>? ?? const [], stepOffset: 0);
+  }
+
   Future<TrajectoryHistoryPage> _fetchTrajectoryStepsPage(
     String cascadeId, {
     required bool Function() isCurrent,
@@ -659,14 +714,17 @@ class ConversationHistory {
             ? knownCount - initialHistoryPageSize
             : 0);
     final baseParams = <String, dynamic>{'cascadeId': cascadeId};
-    final fetchParams = requestedOffset > 0
-        ? <String, dynamic>{
-            'cascadeId': cascadeId,
-            'stepOffset': requestedOffset,
-            'trajectoryVerbosity': 'CLIENT_TRAJECTORY_VERBOSITY_PROD_UI',
-          }
-        : baseParams;
-    var response = await _rpc('GetCascadeTrajectorySteps', fetchParams);
+    Future<Map<String, dynamic>> fetch(int offset) => _rpc(
+      'GetCascadeTrajectorySteps',
+      offset > 0
+          ? <String, dynamic>{
+              'cascadeId': cascadeId,
+              'stepOffset': offset,
+              'trajectoryVerbosity': 'CLIENT_TRAJECTORY_VERBOSITY_PROD_UI',
+            }
+          : baseParams,
+    );
+    var response = await fetch(requestedOffset);
     if (!isCurrent()) return (steps: const [], stepOffset: 0);
     _state.recordTrajectoryId(cascadeId, extractTrajectoryId(response));
     var steps = response['steps'] as List<dynamic>? ?? const [];
@@ -674,7 +732,7 @@ class ConversationHistory {
     if (steps.isEmpty && isCurrent()) {
       await _rpc('LoadTrajectory', baseParams);
       if (!isCurrent()) return (steps: const [], stepOffset: 0);
-      response = await _rpc('GetCascadeTrajectorySteps', fetchParams);
+      response = await fetch(requestedOffset);
       if (!isCurrent()) return (steps: const [], stepOffset: 0);
       _state.recordTrajectoryId(cascadeId, extractTrajectoryId(response));
       steps = response['steps'] as List<dynamic>? ?? const [];
@@ -687,14 +745,13 @@ class ConversationHistory {
         effectiveOffset = 0;
       }
     }
-    // Guard against older backends or mocks that ignore `stepOffset` and return
-    // the full trajectory starting from index 0.
-    if (effectiveOffset > 0 &&
-        knownCount > 0 &&
-        steps.length >= knownCount) {
-      effectiveOffset = 0;
-    }
-    return (steps: steps, stepOffset: effectiveOffset);
+    final verified = await verifyTrajectoryPageOffset(
+      steps: steps,
+      requestedOffset: effectiveOffset,
+      fetch: fetch,
+      isCurrent: isCurrent,
+    );
+    return verified ?? (steps: const [], stepOffset: 0);
   }
 
   /// Fetches an explicit `[startIndex, endIndexExclusive)` slice of older steps
@@ -709,29 +766,28 @@ class ConversationHistory {
     final safeStart = startIndex < 0 ? 0 : startIndex;
     final desiredCount = endIndexExclusive - safeStart;
     if (desiredCount <= 0) return (steps: const [], stepOffset: safeStart);
-    final params = <String, dynamic>{
-      'cascadeId': cascadeId,
-      if (safeStart > 0) 'stepOffset': safeStart,
-      'trajectoryVerbosity': 'CLIENT_TRAJECTORY_VERBOSITY_PROD_UI',
-    };
-    final response = await _rpc('GetCascadeTrajectorySteps', params);
+    Future<Map<String, dynamic>> fetch(int offset) =>
+        _rpc('GetCascadeTrajectorySteps', {
+          'cascadeId': cascadeId,
+          if (offset > 0) 'stepOffset': offset,
+          'trajectoryVerbosity': 'CLIENT_TRAJECTORY_VERBOSITY_PROD_UI',
+        });
+    final response = await fetch(safeStart);
     if (!isCurrent()) return (steps: const [], stepOffset: safeStart);
     final raw = response['steps'] as List<dynamic>? ?? const [];
-    if (raw.isEmpty) return (steps: const [], stepOffset: safeStart);
-    // If backend ignored stepOffset and returned the full trajectory starting
-    // from index 0, its length will be at least the known total step count.
-    final knownTotal = [
-      _state.activeTotalStepCount,
-      _state.summaryFor(cascadeId)?.stepCount ?? 0,
-    ].reduce((a, b) => a > b ? a : b);
-    if (safeStart > 0 &&
-        knownTotal > safeStart &&
-        raw.length >= knownTotal) {
-      final sliceEnd = endIndexExclusive.clamp(safeStart, raw.length);
-      return (steps: raw.sublist(safeStart, sliceEnd), stepOffset: safeStart);
+    final page = await verifyTrajectoryPageOffset(
+      steps: raw,
+      requestedOffset: safeStart,
+      fetch: fetch,
+      isCurrent: isCurrent,
+    );
+    if (page == null) return (steps: const [], stepOffset: safeStart);
+    final start = safeStart - page.stepOffset;
+    if (start >= page.steps.length) {
+      return (steps: const [], stepOffset: safeStart);
     }
-    final take = desiredCount < raw.length ? desiredCount : raw.length;
-    return (steps: raw.sublist(0, take), stepOffset: safeStart);
+    final sliceEnd = (start + desiredCount).clamp(start, page.steps.length);
+    return (steps: page.steps.sublist(start, sliceEnd), stepOffset: safeStart);
   }
 
   Future<TrajectoryHistoryPage> readTrajectoryHistoryPage(

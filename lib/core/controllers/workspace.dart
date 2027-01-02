@@ -153,15 +153,20 @@ class WorkspaceController {
         ? parsed.cleanUri
         : pathToFileUri(path);
     final cloudId = activeCloudConversationId;
+    final preferServer =
+        cloudId != null ||
+        (_session.activeRemoteId != null &&
+            _session.activeRemoteId!.isNotEmpty);
     final cacheKey = '${cloudId ?? ''}\x00$normalizedUri';
-    final cached = _urlArtifactCache[cacheKey];
-    if (cached != null) return cached;
+    // Local URL artifacts are small and editable; always read the current file
+    // instead of returning a stale, unversioned cache entry. Retain the remote
+    // cache for Cloud/SSH artifacts when the server becomes unavailable.
+    if (preferServer) {
+      final cached = _urlArtifactCache[cacheKey];
+      if (cached != null) return cached;
+    }
 
     try {
-      final preferServer =
-          cloudId != null ||
-          (_session.activeRemoteId != null &&
-              _session.activeRemoteId!.isNotEmpty);
       List<int>? bytes;
       if (!preferServer) {
         bytes = await readWorkingFile(File(path), limit: 64 * 1024);
@@ -173,7 +178,7 @@ class WorkspaceController {
       final url = extractUrlArtifactTarget(
         utf8.decode(bytes, allowMalformed: true),
       );
-      if (url != null) {
+      if (url != null && preferServer) {
         if (_urlArtifactCache.length >= 256) {
           _urlArtifactCache.remove(_urlArtifactCache.keys.first);
         }

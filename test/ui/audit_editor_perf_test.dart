@@ -256,6 +256,37 @@ void main() {
     expect(debugHighlightLineTokenizeCount, 3);
   });
 
+  test('workspace grep preserves literal POSIX backslashes in filenames', () async {
+    final dir = Directory.systemTemp.createTempSync('agy_ws_grep_backslash_');
+    final plainDir = Directory.systemTemp.createTempSync('agy_ws_plain_backslash_');
+    addTearDown(() {
+      dir.deleteSync(recursive: true);
+      plainDir.deleteSync(recursive: true);
+    });
+    final init = await _runGit(dir.path, ['init', '-q']);
+    expect(init.exitCode, 0, reason: init.stderr.toString());
+
+    for (final root in [dir, plainDir]) {
+      const name = r'lib\demo.dart';
+      final file = File(p.join(root.path, name));
+      await file.writeAsString('final Needle = 1;\n');
+      final hits = await withGitProcessStarter(
+        () => grepWorkspaceFiles(root.path, 'Needle'),
+        (exe, args, {workingDirectory, environment}) => Process.start(
+          exe,
+          args,
+          workingDirectory: workingDirectory,
+          environment: {...?environment, ..._hermeticGitEnv()},
+        ),
+      );
+      expect(hits, hasLength(1));
+      expect(hits.single.relativePath, name);
+      expect(hits.single.filePath, file.path);
+      expect(await File(hits.single.filePath).exists(), isTrue);
+      expect(hits.single.lineNumber, 1);
+    }
+  }, skip: Platform.isWindows ? 'Backslash is a Windows path separator' : false);
+
   test('workspace grep runs off the ui isolate and respects gitignore', () async {
     final gitDir = Directory.systemTemp.createTempSync('agy_ws_grep_git_');
     final plainDir = Directory.systemTemp.createTempSync('agy_ws_grep_plain_');
@@ -471,14 +502,23 @@ void main() {
 
     // --- 3. Windows separator, colon-in-filename, and absolute path parsing ---
     final winHit = parseGitGrepLine(
-      r'sub\dir\a:b.dart' '\x0042\x00  final x = 1;\r',
-      gitDir.path,
+      r'sub\dir\a.dart' '\x0042\x00  final x = 1;\r',
+      r'C:\repo',
+      windows: true,
     );
     expect(winHit, isNotNull);
-    expect(winHit!.relativePath, 'sub/dir/a:b.dart');
-    expect(winHit.filePath, p.join(gitDir.path, 'sub', 'dir', 'a:b.dart'));
+    expect(winHit!.relativePath, 'sub/dir/a.dart');
+    expect(winHit.filePath, r'C:\repo\sub\dir\a.dart');
     expect(winHit.lineNumber, 42);
     expect(winHit.lineText, 'final x = 1;');
+
+    final colonHit = parseGitGrepLine(
+      'sub/a:b.dart\x0043\x00final y = 2;',
+      '/repo',
+      windows: false,
+    );
+    expect(colonHit!.relativePath, 'sub/a:b.dart');
+    expect(colonHit.filePath, '/repo/sub/a:b.dart');
 
     // --- 4. Queries with newline, CR, or NUL return [] without spawning git ---
     for (final badQuery in ['foo\nbar', 'foo\rbar', 'foo\x00bar']) {
@@ -506,6 +546,7 @@ void main() {
     final absHit = parseGitGrepLine(
       '/abs/path/file.dart\x007\x00final a = 1;',
       gitDir.path,
+      windows: false,
     );
     expect(absHit, isNotNull);
     expect(absHit!.filePath, '/abs/path/file.dart');

@@ -144,12 +144,18 @@ class QuotaUsageHistory {
 
   static int floorHourMs(DateTime dt) {
     final local = dt.toLocal();
-    return DateTime(
-      local.year,
-      local.month,
-      local.day,
-      local.hour,
-    ).millisecondsSinceEpoch;
+    // Subtract from the actual instant rather than reconstructing an
+    // ambiguous local wall-clock hour (the fall-back hour occurs twice).
+    return local
+        .subtract(
+          Duration(
+            minutes: local.minute,
+            seconds: local.second,
+            milliseconds: local.millisecond,
+            microseconds: local.microsecond,
+          ),
+        )
+        .millisecondsSinceEpoch;
   }
 
   /// Records percentage burn between [previous] and [current] snapshots for
@@ -409,6 +415,40 @@ class QuotaUsageHistory {
       }
     }
 
+    // Date-only UTC keys are a calendar representation, not sample timestamps:
+    // stepping these dates by whole days always advances one calendar day.
+    // Group actual hourly instants instead of constructing all 24 wall hours;
+    // a DST gap has no bucket, and both occurrences of a repeated hour count.
+    final today = DateTime.utc(localNow.year, localNow.month, localNow.day);
+    final currentHourMs = floorHourMs(localNow);
+    final cutoffHour = localNow.hour;
+    final byDay =
+        <
+          DateTime,
+          ({
+            double full,
+            double cutoff,
+            double externalFull,
+            double externalCutoff,
+          })
+        >{};
+    for (final s in filtered) {
+      final at = s.hourLocal;
+      final date = DateTime.utc(at.year, at.month, at.day);
+      final withinCutoff = date == today
+          ? s.hourEpochMs <= currentHourMs
+          : at.hour <= cutoffHour;
+      final prev = byDay[date];
+      byDay[date] = (
+        full: (prev?.full ?? 0.0) + s.burnedPct,
+        cutoff: (prev?.cutoff ?? 0.0) + (withinCutoff ? s.burnedPct : 0.0),
+        externalFull: (prev?.externalFull ?? 0.0) + s.externalBurnedPct,
+        externalCutoff:
+            (prev?.externalCutoff ?? 0.0) +
+            (withinCutoff ? s.externalBurnedPct : 0.0),
+      );
+    }
+
     final bars = <QuotaChartBar>[];
     double baselineSum = 0.0;
     int baselineCount = 0;
@@ -416,11 +456,8 @@ class QuotaUsageHistory {
 
     switch (range) {
       case QuotaUsageRange.hours:
-        final currentHourStart = DateTime(
-          localNow.year,
-          localNow.month,
-          localNow.day,
-          localNow.hour,
+        final currentHourStart = DateTime.fromMillisecondsSinceEpoch(
+          currentHourMs,
         );
         currentExternalPct =
             externalByHour[currentHourStart.millisecondsSinceEpoch] ?? 0.0;
@@ -445,35 +482,15 @@ class QuotaUsageHistory {
           }
         }
       case QuotaUsageRange.days:
-        final todayStart = DateTime(localNow.year, localNow.month, localNow.day);
-        final cutoffHour = localNow.hour;
-        // 7 prior days + today = 8 bars, matching the reference layout.
+        // 7 prior calendar days + today = 8 bars.
         for (var d = 7; d >= 0; d--) {
-          final dayStart = todayStart.subtract(Duration(days: d));
-          var fullDay = 0.0;
-          var toCutoff = 0.0;
-          for (var h = 0; h < 24; h++) {
-            final ms = DateTime(
-              dayStart.year,
-              dayStart.month,
-              dayStart.day,
-              h,
-            ).millisecondsSinceEpoch;
-            final v = byHour[ms] ?? 0.0;
-            fullDay += v;
-            if (h <= cutoffHour) toCutoff += v;
-          }
+          final dayStart = today.subtract(Duration(days: d));
+          final day = byDay[dayStart];
+          final fullDay = day?.full ?? 0.0;
+          final toCutoff = day?.cutoff ?? 0.0;
           final isCurrent = d == 0;
           if (isCurrent) {
-            for (var h = 0; h <= cutoffHour; h++) {
-              final ms = DateTime(
-                dayStart.year,
-                dayStart.month,
-                dayStart.day,
-                h,
-              ).millisecondsSinceEpoch;
-              currentExternalPct += externalByHour[ms] ?? 0.0;
-            }
+            currentExternalPct = day?.externalCutoff ?? 0.0;
           }
           final wd = weekdayLabels[(dayStart.weekday - 1).clamp(0, 6)];
           final dateLabel =
@@ -493,47 +510,26 @@ class QuotaUsageHistory {
           }
         }
       case QuotaUsageRange.weeks:
-        final todayStart = DateTime(localNow.year, localNow.month, localNow.day);
-        final thisWeekMonday = todayStart.subtract(
+        final thisWeekMonday = today.subtract(
           Duration(days: localNow.weekday - 1),
         );
         final cutoffDayOffset = localNow.weekday - 1;
-        final cutoffHour = localNow.hour;
         for (var w = 3; w >= 0; w--) {
           final weekStart = thisWeekMonday.subtract(Duration(days: w * 7));
+          final isCurrent = w == 0;
           var fullWeek = 0.0;
           var toCutoff = 0.0;
           for (var dayOff = 0; dayOff < 7; dayOff++) {
-            final day = weekStart.add(Duration(days: dayOff));
-            for (var h = 0; h < 24; h++) {
-              final ms = DateTime(
-                day.year,
-                day.month,
-                day.day,
-                h,
-              ).millisecondsSinceEpoch;
-              final v = byHour[ms] ?? 0.0;
-              fullWeek += v;
-              if (dayOff < cutoffDayOffset ||
-                  (dayOff == cutoffDayOffset && h <= cutoffHour)) {
-                toCutoff += v;
-              }
-            }
-          }
-          final isCurrent = w == 0;
-          if (isCurrent) {
-            for (var dayOff = 0; dayOff <= cutoffDayOffset; dayOff++) {
-              final day = weekStart.add(Duration(days: dayOff));
-              final maxH = dayOff < cutoffDayOffset ? 23 : cutoffHour;
-              for (var h = 0; h <= maxH; h++) {
-                final ms = DateTime(
-                  day.year,
-                  day.month,
-                  day.day,
-                  h,
-                ).millisecondsSinceEpoch;
-                currentExternalPct += externalByHour[ms] ?? 0.0;
-              }
+            final date = weekStart.add(Duration(days: dayOff));
+            final day = byDay[date];
+            if (day == null) continue;
+            fullWeek += day.full;
+            if (dayOff < cutoffDayOffset) {
+              toCutoff += day.full;
+              if (isCurrent) currentExternalPct += day.externalFull;
+            } else if (dayOff == cutoffDayOffset) {
+              toCutoff += day.cutoff;
+              if (isCurrent) currentExternalPct += day.externalCutoff;
             }
           }
           final weekLabel = isCurrent
