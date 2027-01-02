@@ -264,6 +264,51 @@ mixin PluginApi {
     includeContent: includeContent,
   );
 
+  Future<List<CustomizationPathsFile>> listCustomizationPathsByFile({
+    String type = 'CUSTOMIZATION_TYPE_RULE',
+    bool isGlobal = true,
+  }) => pluginController.listCustomizationPathsByFile(
+    type: type,
+    isGlobal: isGlobal,
+  );
+
+  Future<bool> updateCustomizationPathsFile({
+    required String filePath,
+    required List<String> paths,
+    String operation = 'UPDATE',
+  }) => pluginController.updateCustomizationPathsFile(
+    filePath: filePath,
+    paths: paths,
+    operation: operation,
+  );
+
+  Future<List<PluginItem>> getAvailableCascadePlugins({String? cascadeId}) =>
+      pluginController.getAvailableCascadePlugins(cascadeId: cascadeId);
+
+  Future<CommandPluginResolution?> resolveCommandPlugin({
+    required String commandLine,
+    String? cascadeId,
+    String shellName = '',
+  }) => pluginController.resolveCommandPlugin(
+    commandLine: commandLine,
+    cascadeId: cascadeId,
+    shellName: shellName,
+  );
+
+  Future<bool> includeBundleMember({
+    required String bundleId,
+    required String memberId,
+  }) => pluginController.marketplace.includeBundleMember(
+    bundleId: bundleId,
+    memberId: memberId,
+  );
+
+  Future<List<BuildWithGooglePluginInfo>> getBuildWithGooglePlugins() =>
+      pluginController.marketplace.getBuildWithGooglePlugins();
+
+  Future<bool> downloadBuildWithGooglePlugin(String pluginId) =>
+      pluginController.marketplace.downloadBuildWithGooglePlugin(pluginId);
+
   Future<void> refreshCustomizations() =>
       pluginController.refreshCustomizations();
 

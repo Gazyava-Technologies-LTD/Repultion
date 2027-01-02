@@ -1367,4 +1367,91 @@ class PluginController {
       return null;
     }
   }
+
+  Future<List<CustomizationPathsFile>> listCustomizationPathsByFile({
+    String type = 'CUSTOMIZATION_TYPE_RULE',
+    bool isGlobal = true,
+  }) async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return const [];
+    try {
+      final resp = await _rpc('ListCustomizationPathsByFile', {
+        'type': type,
+        'isGlobal': isGlobal,
+      });
+      final raw =
+          (resp['pathsFiles'] ?? resp['paths_files'] ?? resp['files'])
+              as List<dynamic>? ??
+          const [];
+      return List<CustomizationPathsFile>.unmodifiable(
+        raw
+            .whereType<Map<String, dynamic>>()
+            .map(CustomizationPathsFile.fromJson)
+            .where((f) => f.filePath.isNotEmpty),
+      );
+    } catch (e) {
+      _reportCaught('CUSTOMIZATION_PATHS_LIST', e, null, 'DEBUG');
+      return const [];
+    }
+  }
+
+  Future<bool> updateCustomizationPathsFile({
+    required String filePath,
+    required List<String> paths,
+    String operation = 'UPDATE',
+  }) async {
+    final target = filePath.trim();
+    if (target.isEmpty || !_session.serverStatus.isRunning) return false;
+    try {
+      await _rpc('UpdateCustomizationPathsFile', {
+        'filePath': target,
+        'paths': paths,
+        'operation': operation,
+      });
+      unawaited(_callRefreshCustomizations());
+      return true;
+    } catch (e) {
+      _reportCaught('CUSTOMIZATION_PATHS_UPDATE', e);
+      return false;
+    }
+  }
+
+  Future<List<PluginItem>> getAvailableCascadePlugins({
+    String? cascadeId,
+  }) async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return const [];
+    try {
+      final resp = await _rpc('GetAvailableCascadePlugins', {
+        if (cascadeId != null && cascadeId.trim().isNotEmpty)
+          'cascadeId': cascadeId.trim(),
+      });
+      return List<PluginItem>.unmodifiable(
+        rpcItems(resp['plugins'], PluginItem.fromJson),
+      );
+    } catch (e) {
+      _reportCaught('CASCADE_PLUGINS', e, null, 'DEBUG');
+      return const [];
+    }
+  }
+
+  Future<CommandPluginResolution?> resolveCommandPlugin({
+    required String commandLine,
+    String? cascadeId,
+    String shellName = '',
+  }) async {
+    final cmd = commandLine.trim();
+    if (cmd.isEmpty || !_session.serverStatus.isRunning) return null;
+    try {
+      final resp = await _rpc('ResolveCommandPlugin', {
+        'commandLine': cmd,
+        if (cascadeId != null && cascadeId.trim().isNotEmpty)
+          'cascadeId': cascadeId.trim(),
+        if (shellName.trim().isNotEmpty) 'shellName': shellName.trim(),
+      });
+      final resolved = CommandPluginResolution.fromJson(resp);
+      return resolved.hasMatch ? resolved : null;
+    } catch (e) {
+      _reportCaught('RESOLVE_COMMAND_PLUGIN', e, null, 'DEBUG');
+      return null;
+    }
+  }
 }

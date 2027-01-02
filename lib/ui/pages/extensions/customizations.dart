@@ -110,6 +110,14 @@ Widget buildCustomizationsList(
               ),
               OutlinedButton.icon(
                 onPressed: ctrl.serverStatus.isRunning
+                    ? () =>
+                        unawaited(_showCustomizationPathsDialog(context, ctrl))
+                    : null,
+                icon: const Icon(Symbols.folder_managed_rounded, size: 16),
+                label: Text(context.tr('Customization paths')),
+              ),
+              OutlinedButton.icon(
+                onPressed: ctrl.serverStatus.isRunning
                     ? () => unawaited(
                         _showExternalMigrationsDialog(context, ctrl),
                       )
@@ -487,4 +495,133 @@ Future<void> _showNativeMemoriesDialog(
       );
     },
   );
+}
+
+Future<void> _showCustomizationPathsDialog(
+  BuildContext context,
+  AgyController ctrl,
+) async {
+  var future = ctrl.listCustomizationPathsByFile();
+  final newPathCtrl = TextEditingController();
+  try {
+    await showManagedDialog<void>(
+      context: context,
+      builder: (dCtx) => StatefulBuilder(
+        builder: (dCtx, setDialogState) {
+          final scheme = Theme.of(dCtx).colorScheme;
+          final textTheme = Theme.of(dCtx).textTheme;
+          return AlertDialog(
+            title: Text(dCtx.tr('Customization paths')),
+            content: SizedBox(
+              width: 520,
+              child: FutureBuilder<List<CustomizationPathsFile>>(
+                future: future,
+                builder: (dCtx, snap) {
+                  if (snap.connectionState == ConnectionState.waiting) {
+                    return const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 24),
+                      child: Center(child: CircularProgressIndicator()),
+                    );
+                  }
+                  final files = snap.data ?? const [];
+                  if (files.isEmpty) {
+                    return Text(
+                      dCtx.tr('No custom path entries configured.'),
+                      style: textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    );
+                  }
+                  return ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 360),
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        for (final file in files) ...[
+                          Text(
+                            file.filePath,
+                            style: textTheme.labelMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          for (final pathEntry in file.paths)
+                            ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(pathEntry, style: textTheme.bodySmall),
+                              trailing: IconButton(
+                                iconSize: 16,
+                                tooltip: dCtx.tr('Remove'),
+                                onPressed: () async {
+                                  final next = file.paths
+                                      .where((p) => p != pathEntry)
+                                      .toList();
+                                  await ctrl.updateCustomizationPathsFile(
+                                    filePath: file.filePath,
+                                    paths: next,
+                                  );
+                                  if (dCtx.mounted) {
+                                    setDialogState(() {
+                                      future = ctrl
+                                          .listCustomizationPathsByFile();
+                                    });
+                                  }
+                                },
+                                icon: const Icon(Symbols.delete_rounded),
+                              ),
+                            ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: newPathCtrl,
+                                  decoration: InputDecoration(
+                                    hintText: dCtx.tr('Add path…'),
+                                    isDense: true,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              FilledButton.tonal(
+                                onPressed: () async {
+                                  final added = newPathCtrl.text.trim();
+                                  if (added.isEmpty) return;
+                                  newPathCtrl.clear();
+                                  await ctrl.updateCustomizationPathsFile(
+                                    filePath: file.filePath,
+                                    paths: [...file.paths, added],
+                                  );
+                                  if (dCtx.mounted) {
+                                    setDialogState(() {
+                                      future = ctrl
+                                          .listCustomizationPathsByFile();
+                                    });
+                                  }
+                                },
+                                child: Text(dCtx.tr('Add')),
+                              ),
+                            ],
+                          ),
+                          const Divider(height: 16),
+                        ],
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => popRouteOnce(dCtx),
+                child: Text(dCtx.tr('Close')),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  } finally {
+    newPathCtrl.dispose();
+  }
 }

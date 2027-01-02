@@ -2184,3 +2184,75 @@ class NativeMemoriesResult {
     );
   }
 }
+
+class CustomizationPathsFile {
+  const CustomizationPathsFile({
+    required this.filePath,
+    this.paths = const [],
+  });
+
+  final String filePath;
+  final List<String> paths;
+
+  factory CustomizationPathsFile.fromJson(Map<String, dynamic> json) {
+    final value = json['value'];
+    final rawPaths = (json['paths'] ??
+            (value is Map ? value['paths'] : null) ??
+            (value is List ? value : null))
+        as List<dynamic>? ??
+        const [];
+    return CustomizationPathsFile(
+      filePath: json.string('filePath', json.string('key', json.string('path'))),
+      paths: List<String>.unmodifiable(
+        rawPaths.map((e) => e.toString().trim()).where((s) => s.isNotEmpty),
+      ),
+    );
+  }
+}
+
+class BuildWithGooglePluginInfo {
+  const BuildWithGooglePluginInfo({
+    required this.id,
+    this.name = '',
+    this.description = '',
+    this.installed = false,
+  });
+
+  final String id;
+  final String name;
+  final String description;
+  final bool installed;
+
+  String get displayName => name.isNotEmpty ? name : id;
+
+  factory BuildWithGooglePluginInfo.fromJson(Map<String, dynamic> json) =>
+      BuildWithGooglePluginInfo(
+        id: json.string('pluginId', json.string('uid', json.string('id'))),
+        name: json.string('displayName', json.string('name')),
+        description: json.string('description'),
+        installed: json.flag('installed'),
+      );
+}
+
+class CommandPluginResolution {
+  const CommandPluginResolution({
+    this.pluginId = '',
+    this.pluginName = '',
+    this.command = '',
+  });
+
+  final String pluginId;
+  final String pluginName;
+  final String command;
+
+  bool get hasMatch => pluginId.isNotEmpty || pluginName.isNotEmpty;
+
+  factory CommandPluginResolution.fromJson(Map<String, dynamic> json) {
+    final plugin = json.object('plugin');
+    return CommandPluginResolution(
+      pluginId: json.string('pluginId', plugin?.string('id') ?? ''),
+      pluginName: json.string('pluginName', plugin?.string('name') ?? ''),
+      command: json.string('command', json.string('commandLine')),
+    );
+  }
+}

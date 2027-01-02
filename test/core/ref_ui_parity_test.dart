@@ -1109,4 +1109,76 @@ void main() {
     expect(disconnectCall.$2['serverName'], 'github');
     expect(disconnectCall.$2['account'], 'work');
   });
+
+  test('Customization paths, Cascade plugins, Command plugin resolution, and Build with Google plugins work end-to-end', () async {
+    final backend = _ParityBackend()
+      ..rpcDataByMethod['ListCustomizationPathsByFile'] = {
+        'pathsFiles': [
+          {
+            'key': '/home/user/.gemini/rules.json',
+            'value': {
+              'paths': ['/home/user/shared-rules'],
+            },
+          },
+        ],
+      }
+      ..rpcDataByMethod['GetAvailableCascadePlugins'] = {
+        'plugins': [
+          {'id': 'pl-1', 'name': 'android-cli', 'displayName': 'Android CLI'},
+        ],
+      }
+      ..rpcDataByMethod['ResolveCommandPlugin'] = {
+        'pluginId': 'pl-1',
+        'pluginName': 'android-cli',
+        'command': 'android devices',
+      }
+      ..rpcDataByMethod['GetBuildWithGooglePlugins'] = {
+        'plugins': [
+          {
+            'pluginId': 'gemini-api',
+            'displayName': 'Gemini API',
+            'installed': false,
+          },
+        ],
+      };
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    backend.rpcCalls.clear();
+
+    final pathsFiles = await ctrl.listCustomizationPathsByFile();
+    expect(pathsFiles, hasLength(1));
+    expect(pathsFiles.first.paths, ['/home/user/shared-rules']);
+
+    expect(
+      await ctrl.updateCustomizationPathsFile(
+        filePath: '/home/user/.gemini/rules.json',
+        paths: const ['/home/user/shared-rules', '/extra'],
+      ),
+      isTrue,
+    );
+
+    final cascadePlugins = await ctrl.getAvailableCascadePlugins(
+      cascadeId: 'c1',
+    );
+    expect(cascadePlugins, hasLength(1));
+    expect(cascadePlugins.first.name, 'android-cli');
+
+    final resolved = await ctrl.resolveCommandPlugin(
+      commandLine: 'android devices',
+    );
+    expect(resolved, isNotNull);
+    expect(resolved!.pluginId, 'pl-1');
+
+    expect(
+      await ctrl.includeBundleMember(bundleId: 'b-1', memberId: 'm-1'),
+      isTrue,
+    );
+
+    final bwg = await ctrl.getBuildWithGooglePlugins();
+    expect(bwg, hasLength(1));
+    expect(bwg.first.id, 'gemini-api');
+    expect(await ctrl.downloadBuildWithGooglePlugin('gemini-api'), isTrue);
+  });
 }

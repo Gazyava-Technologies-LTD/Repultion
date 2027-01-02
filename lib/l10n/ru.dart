@@ -2316,4 +2316,7 @@ const russian = <String, String>{
   'Paste authorization code…': 'Вставьте код авторизации…',
   'Disconnect OAuth': 'Отключить OAuth',
   'MCP OAuth disconnected.': 'OAuth для MCP отключён.',
+  'Customization paths': 'Пути кастомизаций',
+  'No custom path entries configured.': 'Дополнительные пути кастомизаций не настроены.',
+  'Add path…': 'Добавить путь…',
 };

@@ -2007,4 +2007,7 @@ const latvian = <String, String>{
   'Paste authorization code…': 'Ielīmējiet autorizācijas kodu…',
   'Disconnect OAuth': 'Atvienot OAuth',
   'MCP OAuth disconnected.': 'MCP OAuth atvienots.',
+  'Customization paths': 'Pielāgojumu ceļi',
+  'No custom path entries configured.': 'Pielāgoti ceļu ieraksti nav iestatīti.',
+  'Add path…': 'Pievienot ceļu…',
 };

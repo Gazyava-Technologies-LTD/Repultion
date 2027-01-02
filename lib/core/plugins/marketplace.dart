@@ -816,6 +816,58 @@ class PluginMarketplace {
 
   void clearCache() => _marketplaceItemCache.clear();
 
+  Future<bool> includeBundleMember({
+    required String bundleId,
+    required String memberId,
+  }) async {
+    final bid = bundleId.trim();
+    final mid = memberId.trim();
+    if (bid.isEmpty || mid.isEmpty || !_session.serverStatus.isRunning) {
+      return false;
+    }
+    try {
+      await _rpc('IncludeBundleMember', {
+        'bundleId': bid,
+        'memberId': mid,
+      });
+      unawaited(_refreshPluginDependents(includeUpdates: true));
+      return true;
+    } catch (e) {
+      _reportCaught('INCLUDE_BUNDLE_MEMBER', e);
+      return false;
+    }
+  }
+
+  Future<List<BuildWithGooglePluginInfo>> getBuildWithGooglePlugins() async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return const [];
+    try {
+      final resp = await _rpc('GetBuildWithGooglePlugins');
+      final raw = resp['plugins'] as List<dynamic>? ?? const [];
+      return List<BuildWithGooglePluginInfo>.unmodifiable(
+        raw
+            .whereType<Map<String, dynamic>>()
+            .map(BuildWithGooglePluginInfo.fromJson)
+            .where((p) => p.id.isNotEmpty),
+      );
+    } catch (e) {
+      _reportCaught('BUILD_WITH_GOOGLE_PLUGINS', e, null, 'DEBUG');
+      return const [];
+    }
+  }
+
+  Future<bool> downloadBuildWithGooglePlugin(String pluginId) async {
+    final id = pluginId.trim();
+    if (id.isEmpty || !_session.serverStatus.isRunning) return false;
+    try {
+      await _rpc('DownloadBuildWithGooglePlugin', {'pluginId': id});
+      unawaited(_refreshPluginDependents(includeUpdates: true));
+      return true;
+    } catch (e) {
+      _reportCaught('DOWNLOAD_BUILD_WITH_GOOGLE_PLUGIN', e);
+      return false;
+    }
+  }
+
   void clearSession() {
     _marketplaceFeaturedCards = const [];
     _marketplaceItems = const [];
