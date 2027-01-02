@@ -95,8 +95,11 @@ class ServerPreferences {
   final Map<String, String> _syncedConvPermissionPresets = {};
   Future<void>? _globalPresetWriteChain;
   ({int context, Future<void> future})? _inFlightGlobalPresetWrite;
+  ({int context, String preset})? _unreconciledCloudGlobalPreset;
   ({int context, String desiredPreset, String error})?
   _unconfirmedBackendPermissionSync;
+  final Map<String, ({int context, String desiredPreset, String error})>
+  _unconfirmedConvPermissionSync = {};
 
   String? get draftLocalPermissionPreset =>
       _state.activeCascadeId == null ? _state.localPermissionPreset : null;
@@ -156,7 +159,9 @@ class ServerPreferences {
     _convPermissionSyncGen.clear();
     _syncedConvPermissionPresets.clear();
     _inFlightGlobalPresetWrite = null;
+    _unreconciledCloudGlobalPreset = null;
     _unconfirmedBackendPermissionSync = null;
+    _unconfirmedConvPermissionSync.clear();
   }
 
   Future<void> _enqueueGlobalPresetWrite(
@@ -394,54 +399,44 @@ class ServerPreferences {
           try {
             await rpc('UpdatePermissionSettings', {'preset': preset});
             cloudRpcSucceeded = true;
+            if (!_session.disposed && context == _session.serverContext) {
+              _unreconciledCloudGlobalPreset = (
+                context: context,
+                preset: preset,
+              );
+            }
           } catch (e) {
-            if (!_isUnsupportedPermissionRpcError(e)) rethrow;
+            if (!_isUnsupportedPermissionRpcError(e)) {
+              if (!isStale()) {
+                await _compensateUnreconciledCloud(
+                  context: context,
+                  previousConfirmed: previousConfirmed,
+                  causeError: e,
+                );
+              }
+              rethrow;
+            }
           }
           // Check generation again before writing Jetbox so a superseded global
           // preset (e.g. delayed Turbo) can never overwrite a newer stricter one.
           if (isStale()) return;
           // UpdatePermissionSettings routes to cloudproxy (BACKEND_TYPE_REMOTE_AICODE)
           // on language_server 2.x and never writes local/SSH jetbox_state_store.
-          // Fail closed on real Jetbox errors, and compensate cloud settings if
-          // cloud succeeded while Jetbox failed so both stores stay consistent.
+          // Fail closed on real Jetbox errors, and compensate any unreconciled
+          // cloud preset (including from an earlier superseded op) so both stores
+          // stay consistent.
           try {
             await _writePermissionPresetToJetbox(preset);
           } catch (e) {
             final allowSkipJetbox =
                 cloudRpcSucceeded && _isUnsupportedPermissionRpcError(e);
             if (!allowSkipJetbox) {
-              if (cloudRpcSucceeded &&
-                  !_session.disposed &&
-                  context == _session.serverContext) {
-                var rollbackSucceeded = false;
-                if (previousConfirmed.isNotEmpty &&
-                    previousConfirmed !=
-                        'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
-                  try {
-                    await rpc('UpdatePermissionSettings', {
-                      'preset': previousConfirmed,
-                    });
-                    rollbackSucceeded = true;
-                  } catch (rollbackError) {
-                    _reportCaught(
-                      'PERMISSIONS_CLOUD_ROLLBACK',
-                      rollbackError,
-                      null,
-                      'WARN',
-                    );
-                  }
-                }
-                if (!rollbackSucceeded &&
-                    !_session.disposed &&
-                    context == _session.serverContext) {
-                  _hasServerConfirmedGlobalPreset = false;
-                  _unconfirmedBackendPermissionSync = (
-                    context: context,
-                    desiredPreset: previousConfirmed,
-                    error:
-                        'Cloud and local permission settings are out of sync after failed save: ${userMessage(e)}',
-                  );
-                }
+              if (!isStale()) {
+                await _compensateUnreconciledCloud(
+                  context: context,
+                  previousConfirmed: previousConfirmed,
+                  causeError: e,
+                );
               }
               rethrow;
             }
@@ -450,6 +445,9 @@ class ServerPreferences {
           if (isStale()) return;
           _confirmedGlobalPermissionPreset = preset;
           _hasServerConfirmedGlobalPreset = true;
+          if (_unreconciledCloudGlobalPreset?.context == context) {
+            _unreconciledCloudGlobalPreset = null;
+          }
           if (_unconfirmedBackendPermissionSync?.context == context) {
             _unconfirmedBackendPermissionSync = null;
           }
@@ -457,14 +455,48 @@ class ServerPreferences {
             _pendingLocalRollback = null;
           }
           if (cascadeId != null && cascadeId.isNotEmpty) {
-            _convLocalPermissionPresets.remove(cascadeId);
-            unawaited(
-              _startConversationPermissionSync(
-                cascadeId,
-                preset,
-                ignoreErrors: true,
-              ),
-            );
+            final hadLocalOverride =
+                _convLocalPermissionPresets.containsKey(cascadeId) ||
+                (_syncedConvPermissionPresets[cascadeId] != null &&
+                    _syncedConvPermissionPresets[cascadeId] != preset) ||
+                _unconfirmedConvPermissionSync.containsKey(cascadeId);
+            if (hadLocalOverride) {
+              try {
+                await _startConversationPermissionSync(cascadeId, preset);
+                if (!isStale()) {
+                  _convLocalPermissionPresets.remove(cascadeId);
+                  _unconfirmedConvPermissionSync.remove(cascadeId);
+                }
+              } catch (e) {
+                if (_isUnsupportedPermissionRpcError(e)) {
+                  if (!isStale()) {
+                    _convLocalPermissionPresets.remove(cascadeId);
+                    _unconfirmedConvPermissionSync.remove(cascadeId);
+                  }
+                } else if (!isStale()) {
+                  _unconfirmedConvPermissionSync[cascadeId] = (
+                    context: context,
+                    desiredPreset: preset,
+                    error:
+                        'Failed to update conversation permission annotation: ${userMessage(e)}',
+                  );
+                  _session.lastError =
+                      _unconfirmedConvPermissionSync[cascadeId]!.error;
+                  _notify({
+                    ChangeSlice.mainConversation,
+                    ChangeSlice.settings,
+                  });
+                }
+              }
+            } else {
+              unawaited(
+                _startConversationPermissionSync(
+                  cascadeId,
+                  preset,
+                  ignoreErrors: true,
+                ),
+              );
+            }
           }
           if (cloudRpcSucceeded) {
             await _refreshServerSettings();
@@ -665,45 +697,177 @@ class ServerPreferences {
     );
   }
 
+  Future<void> _compensateUnreconciledCloud({
+    required int context,
+    required String previousConfirmed,
+    required Object causeError,
+  }) async {
+    final unreconciled = _unreconciledCloudGlobalPreset;
+    if (_session.disposed ||
+        context != _session.serverContext ||
+        unreconciled == null ||
+        unreconciled.context != context ||
+        unreconciled.preset == previousConfirmed) {
+      return;
+    }
+    var rollbackSucceeded = false;
+    if (previousConfirmed.isNotEmpty &&
+        previousConfirmed != 'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
+      try {
+        await rpc('UpdatePermissionSettings', {'preset': previousConfirmed});
+        rollbackSucceeded = true;
+      } catch (rollbackError) {
+        _reportCaught(
+          'PERMISSIONS_CLOUD_ROLLBACK',
+          rollbackError,
+          null,
+          'WARN',
+        );
+      }
+    }
+    if (_session.disposed || context != _session.serverContext) return;
+    if (rollbackSucceeded) {
+      if (_unreconciledCloudGlobalPreset?.context == context) {
+        _unreconciledCloudGlobalPreset = null;
+      }
+    } else {
+      _hasServerConfirmedGlobalPreset = false;
+      _unconfirmedBackendPermissionSync = (
+        context: context,
+        desiredPreset: previousConfirmed,
+        error:
+            'Cloud and local permission settings are out of sync after failed save: ${userMessage(causeError)}',
+      );
+    }
+  }
+
   /// Ensures any conversation-scoped permission override belonging specifically
   /// to [cascadeId] (plus any in-flight or unconfirmed global preset write for
   /// the current backend) is confirmed before `SendUserCascadeMessage` executes.
   /// Returns `null` synchronously when no sync is needed so ordinary sends add
-  /// zero latency. Never reads another conversation's local override and never
-  /// widens a conversation-scoped override to global Jetbox settings.
+  /// zero latency. When async confirmation is required, re-checks generations
+  /// after each await so a newer preset chosen mid-flight (e.g. Turbo -> Request
+  /// Review) must also be confirmed before sending.
   Future<void>? ensureConversationPermissionSynced(String cascadeId) {
     if (_session.disposed || !_session.serverStatus.isRunning) return null;
     final context = _session.serverContext;
-    Future<void>? globalFuture =
+    final hasInFlightGlobal =
         _inFlightGlobalPresetWrite != null &&
-            _inFlightGlobalPresetWrite!.context == context
-        ? _inFlightGlobalPresetWrite!.future
-        : null;
-    final unconfirmed = _unconfirmedBackendPermissionSync;
-    if (globalFuture == null &&
-        unconfirmed != null &&
-        unconfirmed.context == context) {
-      globalFuture = _reconcileUnconfirmedBackendPermissionSync(
-        context,
-        unconfirmed.desiredPreset,
-      );
-    }
-    final pending = _pendingConvPermissionSync[cascadeId];
+        _inFlightGlobalPresetWrite!.context == context;
+    final hasUnconfirmedGlobal =
+        _unconfirmedBackendPermissionSync?.context == context;
+    final hasPendingConv = _pendingConvPermissionSync.containsKey(cascadeId);
+    final hasUnconfirmedConv =
+        _unconfirmedConvPermissionSync[cascadeId]?.context == context;
     final convPreset = _convLocalPermissionPresets[cascadeId];
-    Future<void>? convFuture;
-    if (convPreset != null && convPreset.isNotEmpty) {
-      if (_syncedConvPermissionPresets[cascadeId] != convPreset ||
-          pending != null) {
-        convFuture =
-            pending ??
-            _startConversationPermissionSync(cascadeId, convPreset);
-      }
-    } else {
-      convFuture = pending;
+    final needsConvSync =
+        convPreset != null &&
+        convPreset.isNotEmpty &&
+        _syncedConvPermissionPresets[cascadeId] != convPreset;
+    if (!hasInFlightGlobal &&
+        !hasUnconfirmedGlobal &&
+        !hasPendingConv &&
+        !hasUnconfirmedConv &&
+        !needsConvSync) {
+      return null;
     }
-    if (globalFuture == null) return convFuture;
-    if (convFuture == null) return globalFuture;
-    return Future.wait([globalFuture, convFuture]).then((_) {});
+    return _awaitConversationPermissionsConverged(cascadeId, context);
+  }
+
+  Future<void> _awaitConversationPermissionsConverged(
+    String cascadeId,
+    int expectedContext,
+  ) async {
+    while (true) {
+      if (_session.disposed ||
+          !_session.serverStatus.isRunning ||
+          _session.serverContext != expectedContext) {
+        throw StateError(
+          'Server context changed before confirming permission settings.',
+        );
+      }
+      final globalReqBefore = _permissionPresetRequest;
+      final convGenBefore = _convPermissionSyncGen[cascadeId] ?? 0;
+
+      Future<void>? globalFuture =
+          _inFlightGlobalPresetWrite != null &&
+              _inFlightGlobalPresetWrite!.context == expectedContext
+          ? _inFlightGlobalPresetWrite!.future
+          : null;
+      final unconfirmedGlobal = _unconfirmedBackendPermissionSync;
+      if (globalFuture == null &&
+          unconfirmedGlobal != null &&
+          unconfirmedGlobal.context == expectedContext) {
+        globalFuture = _reconcileUnconfirmedBackendPermissionSync(
+          expectedContext,
+          unconfirmedGlobal.desiredPreset,
+        );
+      }
+
+      final pendingConv = _pendingConvPermissionSync[cascadeId];
+      final unconfirmedConv = _unconfirmedConvPermissionSync[cascadeId];
+      final convPreset = _convLocalPermissionPresets[cascadeId];
+      Future<void>? convFuture;
+      if (pendingConv != null) {
+        convFuture = pendingConv;
+      } else if (unconfirmedConv != null &&
+          unconfirmedConv.context == expectedContext) {
+        convFuture = () async {
+          await _startConversationPermissionSync(
+            cascadeId,
+            unconfirmedConv.desiredPreset,
+          );
+          if (!_session.disposed &&
+              expectedContext == _session.serverContext &&
+              _unconfirmedConvPermissionSync[cascadeId]?.desiredPreset ==
+                  unconfirmedConv.desiredPreset) {
+            _unconfirmedConvPermissionSync.remove(cascadeId);
+            if (_convLocalPermissionPresets[cascadeId] !=
+                unconfirmedConv.desiredPreset) {
+              _convLocalPermissionPresets.remove(cascadeId);
+            }
+          }
+        }();
+      } else if (convPreset != null &&
+          convPreset.isNotEmpty &&
+          _syncedConvPermissionPresets[cascadeId] != convPreset) {
+        convFuture = _startConversationPermissionSync(cascadeId, convPreset);
+      }
+
+      if (globalFuture == null && convFuture == null) {
+        return;
+      }
+
+      if (globalFuture != null && convFuture != null) {
+        await Future.wait([globalFuture, convFuture]);
+      } else if (globalFuture != null) {
+        await globalFuture;
+      } else {
+        await convFuture!;
+      }
+
+      if (_session.disposed ||
+          !_session.serverStatus.isRunning ||
+          _session.serverContext != expectedContext) {
+        throw StateError(
+          'Server context changed before confirming permission settings.',
+        );
+      }
+      final globalChanged =
+          globalReqBefore != _permissionPresetRequest ||
+          (_inFlightGlobalPresetWrite != null &&
+              _inFlightGlobalPresetWrite!.context == expectedContext) ||
+          _unconfirmedBackendPermissionSync?.context == expectedContext;
+      final convChanged =
+          convGenBefore != (_convPermissionSyncGen[cascadeId] ?? 0) ||
+          _pendingConvPermissionSync.containsKey(cascadeId) ||
+          _unconfirmedConvPermissionSync[cascadeId]?.context ==
+              expectedContext ||
+          (_convLocalPermissionPresets[cascadeId] != null &&
+              _syncedConvPermissionPresets[cascadeId] !=
+                  _convLocalPermissionPresets[cascadeId]);
+      if (!globalChanged && !convChanged) return;
+    }
   }
 
   Future<void> _reconcileUnconfirmedBackendPermissionSync(
@@ -728,6 +892,9 @@ class ServerPreferences {
       try {
         await rpc('UpdatePermissionSettings', {'preset': preset});
         cloudSucceeded = true;
+        if (!_session.disposed && context == _session.serverContext) {
+          _unreconciledCloudGlobalPreset = (context: context, preset: preset);
+        }
       } catch (e) {
         if (!_isUnsupportedPermissionRpcError(e)) rethrow;
       }
@@ -747,6 +914,9 @@ class ServerPreferences {
       _confirmedGlobalPermissionPreset = preset;
       _globalPermissionPreset = preset;
       _hasServerConfirmedGlobalPreset = true;
+      if (_unreconciledCloudGlobalPreset?.context == context) {
+        _unreconciledCloudGlobalPreset = null;
+      }
       if (_unconfirmedBackendPermissionSync?.context == context) {
         _unconfirmedBackendPermissionSync = null;
       }
@@ -847,7 +1017,9 @@ class ServerPreferences {
     _convPermissionSyncChain.clear();
     _convPermissionSyncGen.clear();
     _syncedConvPermissionPresets.clear();
+    _unreconciledCloudGlobalPreset = null;
     _unconfirmedBackendPermissionSync = null;
+    _unconfirmedConvPermissionSync.clear();
     final remoteId = _session.activeRemoteId;
     if (remoteId == null || remoteId.isEmpty) {
       await refreshServerSettings();

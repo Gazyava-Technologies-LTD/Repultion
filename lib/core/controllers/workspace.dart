@@ -461,13 +461,14 @@ class WorkspaceController {
     String? remoteIdOverride,
     bool useOverrides = false,
   }) {
+    final profileId = _session.settings.activeAccountId;
     final cloudId = useOverrides ? cloudIdOverride : _activeCloudConversationId;
     if (cloudId != null && cloudId.isNotEmpty) {
-      return 'cloud:${_session.serverContext}:$cloudId';
+      return 'cloud:$profileId:$cloudId';
     }
     final remoteId = useOverrides ? remoteIdOverride : _session.activeRemoteId;
     if (remoteId != null && remoteId.isNotEmpty) {
-      return 'remote:${_session.serverContext}:$remoteId';
+      return 'remote:$profileId:$remoteId';
     }
     return 'local';
   }
@@ -1052,7 +1053,8 @@ class WorkspaceController {
         if (disk == null &&
             (preferServer ||
                 (stat != null && stat.type == FileSystemEntityType.notFound)) &&
-            (!fileEdits.containsKey(key) ||
+            (preferServer ||
+                !fileEdits.containsKey(key) ||
                 (discardRevision != null && fileEdits[key]?.remote == true)) &&
             _session.serverStatus.isRunning) {
           usedServer = true;
@@ -1101,8 +1103,17 @@ class WorkspaceController {
       if (latestEdit != null) {
         final editKind = classifyFilePreviewKind(fsPath);
         if (!tooLarge || editKind != FilePreviewKind.image) kind = editKind;
-        // A server-only file is checked with ReadFile before the next write.
-        if (!latestEdit.remote ||
+        if (preferServer && latestEdit.remote) {
+          // Verify reopened SSH/remote dirty draft against fresh server bytes
+          // so switching hosts A -> B -> A restores the draft AND surfaces any
+          // server-side change as a conflict.
+          if (diskTarget == latestEdit.target &&
+              listEquals(base, latestEdit.base)) {
+            fileConflicts.remove(key);
+          } else {
+            fileConflicts[key] = (disk: base, target: diskTarget, remote: true);
+          }
+        } else if (!latestEdit.remote ||
             (stat != null && stat.type != FileSystemEntityType.notFound)) {
           if (!tooLarge &&
               !latestEdit.remote &&
