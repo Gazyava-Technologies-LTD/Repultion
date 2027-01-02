@@ -921,7 +921,11 @@ class _AgyMarkdownViewState extends State<AgyMarkdownView> {
       fontSize: (widget.codeFontSize - 0.5).clamp(11.0, 16.0),
       height: 1.3,
       color: scheme.primary,
-      backgroundColor: scheme.surfaceContainerHigh,
+      // Translucent tint so RenderParagraph's selection highlight (painted
+      // underneath TextStyle.backgroundColor) remains clearly visible.
+      backgroundColor: scheme.onSurface.withValues(
+        alpha: scheme.brightness == Brightness.dark ? 0.10 : 0.07,
+      ),
     );
     return TextSpan(
       style: base,
