@@ -436,4 +436,189 @@ void main() {
       },
     );
   });
+
+  group('Round 4 P1 #1-#2: stale Jetbox compensation and superseded annotation retry', () {
+    test(
+      'P1 #1: Turbo succeeds cloud + gated Jetbox -> becomes stale -> Request Review fails -> compensates both cloud and Jetbox (or blocks send if Jetbox rollback fails)',
+      () async {
+        final backend = _R3Backend();
+        final jetboxGate = Completer<void>();
+        final cloudHistory = <String>[];
+        final jetboxHistory = <String>[];
+        var failJetboxRollback = false;
+
+        backend.handlers['UpdatePermissionSettings'] = (_, body) async {
+          final preset = body['preset'] as String;
+          cloudHistory.add(preset);
+          if (preset == 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW') {
+            return (ok: false, data: null, error: 'review_cloud_failed');
+          }
+          return (ok: true, data: const <String, dynamic>{}, error: null);
+        };
+        backend.handlers['JetboxWriteState'] = (_, body) async {
+          final preset =
+              ((body['userConfig'] as Map)['userSettings']
+                      as Map)['permissionPreset']
+                  as String;
+          jetboxHistory.add(preset);
+          if (preset == 'AGENT_PERMISSION_PRESET_TURBO' &&
+              !jetboxGate.isCompleted) {
+            await jetboxGate.future;
+          }
+          if (failJetboxRollback && preset == 'AGENT_PERMISSION_PRESET_AUTO') {
+            return (ok: false, data: null, error: 'jetbox_rollback_failed');
+          }
+          return (ok: true, data: const <String, dynamic>{}, error: null);
+        };
+
+        final ctrl = _R3Controller(backend: backend);
+        addTearDown(ctrl.dispose);
+        await ctrl.initialize();
+        await ctrl.selectConversation('conv-jb');
+
+        // 1. Turbo writes cloud OK, pauses at Jetbox. User picks Request Review.
+        final fTurbo = ctrl.setPermissionPreset(
+          'AGENT_PERMISSION_PRESET_TURBO',
+          saveAsGlobal: true,
+        );
+        await pumpUntil(
+          () => jetboxHistory.contains('AGENT_PERMISSION_PRESET_TURBO'),
+        );
+        final fReview = ctrl.setPermissionPreset(
+          'AGENT_PERMISSION_PRESET_REQUEST_REVIEW',
+          saveAsGlobal: true,
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        // Jetbox Turbo succeeds -> exits stale; Request Review fails on cloud ->
+        // BOTH cloud AND Jetbox must be compensated back to AUTO!
+        jetboxGate.complete();
+        await Future.wait([fTurbo, fReview]);
+
+        expect(cloudHistory, [
+          'AGENT_PERMISSION_PRESET_TURBO',
+          'AGENT_PERMISSION_PRESET_REQUEST_REVIEW',
+          'AGENT_PERMISSION_PRESET_AUTO',
+        ]);
+        expect(jetboxHistory, [
+          'AGENT_PERMISSION_PRESET_TURBO',
+          'AGENT_PERMISSION_PRESET_AUTO',
+        ]);
+        expect(ctrl.globalPermissionPreset, 'AGENT_PERMISSION_PRESET_AUTO');
+
+        // 2. Repeat when Jetbox rollback FAILS -> sendMessage MUST be blocked!
+        cloudHistory.clear();
+        jetboxHistory.clear();
+        failJetboxRollback = true;
+        final gate2 = Completer<void>();
+        backend.handlers['JetboxWriteState'] = (_, body) async {
+          final preset =
+              ((body['userConfig'] as Map)['userSettings']
+                      as Map)['permissionPreset']
+                  as String;
+          jetboxHistory.add(preset);
+          if (preset == 'AGENT_PERMISSION_PRESET_TURBO' && !gate2.isCompleted) {
+            await gate2.future;
+          }
+          if (preset == 'AGENT_PERMISSION_PRESET_AUTO') {
+            return (ok: false, data: null, error: 'jetbox_rollback_failed');
+          }
+          return (ok: true, data: const <String, dynamic>{}, error: null);
+        };
+
+        final fTurbo2 = ctrl.setPermissionPreset(
+          'AGENT_PERMISSION_PRESET_TURBO',
+          saveAsGlobal: true,
+        );
+        await pumpUntil(
+          () => jetboxHistory.contains('AGENT_PERMISSION_PRESET_TURBO'),
+        );
+        final fReview2 = ctrl.setPermissionPreset(
+          'AGENT_PERMISSION_PRESET_REQUEST_REVIEW',
+          saveAsGlobal: true,
+        );
+        await Future<void>.delayed(Duration.zero);
+        gate2.complete();
+        await Future.wait([fTurbo2, fReview2]);
+
+        backend.rpcCalls.clear();
+        await ctrl.sendMessage('blocked while Jetbox stays stale Turbo');
+        expect(
+          backend.rpcCalls.where((c) => c.$2 == 'SendUserCascadeMessage'),
+          isEmpty,
+        );
+      },
+    );
+
+    test(
+      'P1 #2: rejected global Turbo annotation -> successful local Request Review -> send keeps Request Review without retrying stale Turbo',
+      () async {
+        final backend = _R3Backend();
+        final appliedAnnotations = <String>[];
+        var rejectTurboAnnotation = false;
+
+        backend.handlers['UpdateConversationAnnotations'] = (_, body) async {
+          final preset =
+              (body['annotations'] as Map)['permissionPreset'] as String;
+          if (rejectTurboAnnotation &&
+              preset == 'AGENT_PERMISSION_PRESET_TURBO') {
+            return (ok: false, data: null, error: 'turbo_ann_rejected');
+          }
+          appliedAnnotations.add(preset);
+          return (ok: true, data: const <String, dynamic>{}, error: null);
+        };
+
+        final ctrl = _R3Controller(backend: backend);
+        addTearDown(ctrl.dispose);
+        await ctrl.initialize();
+        await ctrl.selectConversation('conv-r4');
+
+        // Start with a local AUTO override so global Turbo triggers annotation rewrite.
+        await ctrl.setPermissionPreset(
+          'AGENT_PERMISSION_PRESET_AUTO',
+          saveAsGlobal: false,
+        );
+
+        // Global Turbo saves cloud+Jetbox OK, but annotation rewrite for conv-r4 fails.
+        rejectTurboAnnotation = true;
+        await ctrl.setPermissionPreset(
+          'AGENT_PERMISSION_PRESET_TURBO',
+          saveAsGlobal: true,
+        );
+        expect(ctrl.lastError, contains('turbo_ann_rejected'));
+
+        // User then explicitly picks local Request Review -> succeeds!
+        rejectTurboAnnotation = false;
+        appliedAnnotations.clear();
+        await ctrl.setPermissionPreset(
+          'AGENT_PERMISSION_PRESET_REQUEST_REVIEW',
+          saveAsGlobal: false,
+        );
+        expect(appliedAnnotations, ['AGENT_PERMISSION_PRESET_REQUEST_REVIEW']);
+        expect(
+          ctrl.effectivePermissionPreset,
+          'AGENT_PERMISSION_PRESET_REQUEST_REVIEW',
+        );
+
+        // Next send must NOT replay stale Turbo annotation and must preserve Review!
+        backend.rpcCalls.clear();
+        await ctrl.sendMessage('run under review');
+        expect(
+          backend.rpcCalls.where(
+            (c) => c.$2 == 'UpdateConversationAnnotations',
+          ),
+          isEmpty,
+        );
+        expect(
+          backend.rpcCalls.where((c) => c.$2 == 'SendUserCascadeMessage'),
+          hasLength(1),
+        );
+        expect(appliedAnnotations.last, 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW');
+        expect(
+          ctrl.effectivePermissionPreset,
+          'AGENT_PERMISSION_PRESET_REQUEST_REVIEW',
+        );
+      },
+    );
+  });
 }
