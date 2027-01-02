@@ -309,6 +309,12 @@ mixin PluginApi {
   Future<bool> downloadBuildWithGooglePlugin(String pluginId) =>
       pluginController.marketplace.downloadBuildWithGooglePlugin(pluginId);
 
+  OnboardingPersonasResult? get onboardingPersonas =>
+      pluginController.onboardingPersonas;
+
+  Future<OnboardingPersonasResult?> refreshOnboardingPersonas() =>
+      pluginController.refreshOnboardingPersonas();
+
   Future<void> refreshCustomizations() =>
       pluginController.refreshCustomizations();
 

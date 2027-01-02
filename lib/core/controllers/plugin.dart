@@ -1233,6 +1233,7 @@ class PluginController {
     _customizationTokenBase = const CustomizationTokenBase();
     _triggers = const [];
     _nativeMemories = null;
+    _onboardingPersonas = null;
     _plugins = const [];
     _pluginsLoading = true;
     _sidecars = const [];
@@ -1341,6 +1342,26 @@ class PluginController {
     _uninstallingPluginKeys.clear();
     _managingSidecarIds.clear();
     _nativeMemories = null;
+    _onboardingPersonas = null;
+  }
+
+  OnboardingPersonasResult? _onboardingPersonas;
+  OnboardingPersonasResult? get onboardingPersonas => _onboardingPersonas;
+
+  Future<OnboardingPersonasResult?> refreshOnboardingPersonas() async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return null;
+    final context = _session.serverContext;
+    try {
+      final resp = await _rpc('GetOnboardingPersonas');
+      if (_session.disposed || context != _session.serverContext) return null;
+      final parsed = OnboardingPersonasResult.fromJson(resp);
+      _onboardingPersonas = parsed;
+      _notify({ChangeSlice.extensions, ChangeSlice.settings});
+      return parsed;
+    } catch (e) {
+      _reportCaught('ONBOARDING_PERSONAS', e, null, 'DEBUG');
+      return null;
+    }
   }
 
   NativeMemoriesResult? _nativeMemories;

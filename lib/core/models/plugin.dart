@@ -2256,3 +2256,67 @@ class CommandPluginResolution {
     );
   }
 }
+
+class OnboardingPersona {
+  const OnboardingPersona({
+    this.id = '',
+    required this.displayName,
+    this.description = '',
+    this.skin = '',
+    this.suggestions = const [],
+  });
+
+  final String id;
+  final String displayName;
+  final String description;
+  final String skin;
+  final List<String> suggestions;
+
+  factory OnboardingPersona.fromJson(Map<String, dynamic> json) {
+    final rawSuggestions = json['suggestions'] as List<dynamic>? ?? const [];
+    final suggestions = <String>[];
+    for (final s in rawSuggestions) {
+      if (s is String && s.trim().isNotEmpty) {
+        suggestions.add(s.trim());
+      } else if (s is Map) {
+        final text = (s['prompt'] ?? s['text'] ?? s['title'] ?? '')
+            .toString()
+            .trim();
+        if (text.isNotEmpty) suggestions.add(text);
+      }
+    }
+    return OnboardingPersona(
+      id: json.string('id', json.string('personaId')),
+      displayName: json.string('displayName', json.string('name')),
+      description: json.string('description'),
+      skin: json.string('skin'),
+      suggestions: List<String>.unmodifiable(suggestions),
+    );
+  }
+}
+
+class OnboardingPersonasResult {
+  const OnboardingPersonasResult({
+    this.personas = const [],
+    this.customPersona,
+  });
+
+  final List<OnboardingPersona> personas;
+  final OnboardingPersona? customPersona;
+
+  factory OnboardingPersonasResult.fromJson(Map<String, dynamic> json) {
+    final raw = json['personas'] as List<dynamic>? ?? const [];
+    final customRaw = json.object('customPersona');
+    return OnboardingPersonasResult(
+      personas: List<OnboardingPersona>.unmodifiable(
+        raw
+            .whereType<Map<String, dynamic>>()
+            .map(OnboardingPersona.fromJson)
+            .where((p) => p.displayName.isNotEmpty),
+      ),
+      customPersona: customRaw != null
+          ? OnboardingPersona.fromJson(customRaw)
+          : null,
+    );
+  }
+}

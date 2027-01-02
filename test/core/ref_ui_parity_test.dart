@@ -1181,4 +1181,31 @@ void main() {
     expect(bwg.first.id, 'gemini-api');
     expect(await ctrl.downloadBuildWithGooglePlugin('gemini-api'), isTrue);
   });
+
+  test('GetOnboardingPersonas parses personas and suggestions', () async {
+    final backend = _ParityBackend()
+      ..rpcDataByMethod['GetOnboardingPersonas'] = {
+        'personas': [
+          {
+            'id': 'fullstack',
+            'displayName': 'Full-Stack Developer',
+            'description': 'Web & backend workflows',
+            'skin': 'default',
+            'suggestions': ['Build a REST API', 'Audit tests'],
+          },
+        ],
+      };
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    backend.rpcCalls.clear();
+
+    final res = await ctrl.refreshOnboardingPersonas();
+    expect(res, isNotNull);
+    expect(res!.personas, hasLength(1));
+    expect(res.personas.first.displayName, 'Full-Stack Developer');
+    expect(res.personas.first.suggestions, ['Build a REST API', 'Audit tests']);
+    expect(ctrl.onboardingPersonas?.personas, hasLength(1));
+  });
 }

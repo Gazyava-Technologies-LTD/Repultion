@@ -2010,4 +2010,7 @@ const latvian = <String, String>{
   'Customization paths': 'Pielāgojumu ceļi',
   'No custom path entries configured.': 'Pielāgoti ceļu ieraksti nav iestatīti.',
   'Add path…': 'Pievienot ceļu…',
+  'Onboarding personas': 'Ievada personas',
+  'Browse starter personas and suggested workflows from the server.': 'Pārlūkot servera piedāvātās sākuma personas un darbplūsmas.',
+  'No onboarding personas available.': 'Ievada personas nav pieejamas.',
 };

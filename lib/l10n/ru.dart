@@ -2319,4 +2319,7 @@ const russian = <String, String>{
   'Customization paths': 'Пути кастомизаций',
   'No custom path entries configured.': 'Дополнительные пути кастомизаций не настроены.',
   'Add path…': 'Добавить путь…',
+  'Onboarding personas': 'Онбординг-персоны',
+  'Browse starter personas and suggested workflows from the server.': 'Просмотр стартовых персон и готовых сценариев от сервера.',
+  'No onboarding personas available.': 'Онбординг-персоны не найдены.',
 };

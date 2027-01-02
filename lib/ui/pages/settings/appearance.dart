@@ -3,7 +3,9 @@ import '../../design/design.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/agy_controller.dart';
+import '../../../core/models.dart';
 import '../../theme.dart';
+import '../../widgets/dialog_lifecycle.dart';
 
 import 'controls.dart';
 
@@ -245,9 +247,117 @@ class AppearanceSettings extends StatelessWidget {
               ],
             ),
           ),
+          settingTile(
+            context,
+            title: context.tr('Onboarding personas'),
+            subtitle: context.tr(
+              'Browse starter personas and suggested workflows from the server.',
+            ),
+            action: FilledButton.tonal(
+              onPressed: ctrl.serverStatus.isRunning
+                  ? () => _showOnboardingPersonasDialog(context)
+                  : null,
+              child: Text(context.tr('Browse')),
+            ),
+          ),
         ],
       ),
     ];
+  }
+
+  Future<void> _showOnboardingPersonasDialog(BuildContext context) async {
+    final future = ctrl.refreshOnboardingPersonas();
+    await showManagedDialog<void>(
+      context: context,
+      builder: (dCtx) {
+        final scheme = Theme.of(dCtx).colorScheme;
+        final textTheme = Theme.of(dCtx).textTheme;
+        return AlertDialog(
+          title: Text(dCtx.tr('Onboarding personas')),
+          content: SizedBox(
+            width: 500,
+            child: FutureBuilder<OnboardingPersonasResult?>(
+              future: future,
+              builder: (dCtx, snap) {
+                if (snap.connectionState == ConnectionState.waiting) {
+                  return const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 24),
+                    child: Center(child: CircularProgressIndicator()),
+                  );
+                }
+                final personas = snap.data?.personas ?? const [];
+                if (personas.isEmpty) {
+                  return Text(
+                    dCtx.tr('No onboarding personas available.'),
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  );
+                }
+                return ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 380),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: personas.length,
+                    separatorBuilder: (_, _) => const Divider(height: 16),
+                    itemBuilder: (_, i) {
+                      final persona = personas[i];
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            persona.displayName,
+                            style: textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          if (persona.description.isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              persona.description,
+                              style: textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                          if (persona.suggestions.isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                for (final sug in persona.suggestions)
+                                  ActionChip(
+                                    label: Text(
+                                      sug,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    onPressed: () {
+                                      ctrl.appendToChatDraft(sug);
+                                      popRouteOnce(dCtx);
+                                    },
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ],
+                      );
+                    },
+                  ),
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => popRouteOnce(dCtx),
+              child: Text(dCtx.tr('Close')),
+            ),
+          ],
+        );
+      },
+    );
   }
 }
 
