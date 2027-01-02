@@ -1,11 +1,16 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/chat/cache.dart';
+import 'package:agy_client/core/chat/history.dart';
 import 'package:agy_client/core/chat/state.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/chat/timeline_index.dart';
+
+import '../helpers/fake_backend.dart';
+import '../helpers/test_controller.dart';
 
 ChatStep _step(
   int index,
@@ -378,4 +383,106 @@ void main() {
       expect(cache.hasValid('c2', serverContext: 1), isTrue);
     });
   });
+
+  group('Large-chat history pagination', () {
+    test(
+      'requests stepOffset on open for large chats and falls back on older page load',
+      () async {
+        const totalSteps = 320;
+        final backend = _PagedHistoryBackend(totalSteps: totalSteps);
+        final ctrl = HermeticTestController(backend: backend);
+        addTearDown(ctrl.dispose);
+
+        await ctrl.initialize();
+        await ctrl.refreshConversations();
+
+        await ctrl.selectConversation('big-chat');
+
+        final expectedOffset =
+            totalSteps - ConversationHistory.initialHistoryPageSize;
+        final initialFetch = backend.rpcCalls.firstWhere(
+          (c) => c.$1 == 'GetCascadeTrajectorySteps',
+        );
+        expect(initialFetch.$2['stepOffset'], expectedOffset);
+        expect(ctrl.activeEarliestLoadedStepIndex, expectedOffset);
+        expect(ctrl.hasOlderSteps, isTrue);
+        expect(
+          ctrl.activeSteps.length,
+          ConversationHistory.initialHistoryPageSize,
+        );
+        expect(ctrl.activeSteps.first.index, expectedOffset);
+        expect(ctrl.activeSteps.first.text, 'Step $expectedOffset');
+        expect(ctrl.activeSteps.last.index, totalSteps - 1);
+
+        // RequestAgentStatePageUpdate fails -> falls back to GetCascadeTrajectorySteps(stepOffset).
+        final loaded = await ctrl.loadOlderTrajectorySteps(pageSize: 60);
+        expect(loaded, isTrue);
+        expect(ctrl.activeEarliestLoadedStepIndex, expectedOffset - 60);
+        expect(
+          ctrl.activeSteps.length,
+          ConversationHistory.initialHistoryPageSize + 60,
+        );
+        expect(ctrl.activeSteps.first.text, 'Step ${expectedOffset - 60}');
+      },
+    );
+  });
+}
+
+class _PagedHistoryBackend extends FakeNativeBackend {
+  _PagedHistoryBackend({required this.totalSteps})
+    : super(serverState: 'running', supportsEventWakeup: true);
+
+  final int totalSteps;
+  final List<(String method, Map<String, dynamic> body)> rpcCalls = [];
+
+  @override
+  void rpcAsync(
+    String requestId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    rpcCalls.add((method, Map<String, dynamic>.from(body)));
+    String? err;
+    Map<String, dynamic> data = const {};
+    if (method == 'GetAllCascadeTrajectories') {
+      data = {
+        'trajectorySummaries': {
+          'big-chat': {
+            'summary': 'Huge chat',
+            'stepCount': totalSteps,
+            'status': 'IDLE',
+            'trajectoryId': 'traj-big',
+          },
+        },
+      };
+    } else if (method == 'GetCascadeTrajectorySteps') {
+      final offset = (body['stepOffset'] as num?)?.toInt() ?? 0;
+      data = {
+        'steps': [
+          for (var i = offset; i < totalSteps; i++)
+            {
+              'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+              'status': 'CORTEX_STEP_STATUS_DONE',
+              'plannerResponse': {'response': 'Step $i'},
+            },
+        ],
+      };
+    } else if (method == 'RequestAgentStatePageUpdate') {
+      err = 'unimplemented';
+    }
+    scheduleMicrotask(() {
+      enqueueEvent(
+        CoreEvent(
+          type: 'rpcResult',
+          raw: {
+            'requestId': requestId,
+            'ok': err == null,
+            if (err == null) 'data': data,
+            'error': ?err,
+          },
+        ),
+      );
+    });
+  }
 }

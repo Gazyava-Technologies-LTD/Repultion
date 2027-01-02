@@ -14,6 +14,8 @@ import '../session.dart';
 import 'queue.dart';
 import 'state.dart';
 
+typedef TrajectoryHistoryPage = ({List<dynamic> steps, int stepOffset});
+
 class ConversationHistory {
   ConversationHistory({
     required this._session,
@@ -38,14 +40,26 @@ class ConversationHistory {
   ({int request, Set<String> deleted, Set<String> updated})? _activeRefresh;
   static const int _maxConcurrentPrefetches = 2;
   static const int isolateStepParseThreshold = 40;
-  final Map<(int, String), Future<List<dynamic>?>> _inFlightPrefetches = {};
 
-  static Map<int, ChatStep> _parseRawStepsSync(List<dynamic> rawSteps) {
+  /// Conversations whose known step count exceeds this threshold fetch only the
+  /// trailing [initialHistoryPageSize] steps on open and paginate older pages
+  /// on demand (saving parse time and RAM on multi-thousand-step chats).
+  static const int initialHistoryPaginationThreshold = 250;
+  static const int initialHistoryPageSize = 200;
+
+  final Map<(int, String), Future<TrajectoryHistoryPage?>> _inFlightPrefetches =
+      {};
+
+  static Map<int, ChatStep> _parseRawStepsSync(
+    List<dynamic> rawSteps, {
+    int stepOffset = 0,
+  }) {
     final parsed = <int, ChatStep>{};
     for (var i = 0; i < rawSteps.length; i++) {
       final item = rawSteps[i];
       if (item is Map<String, dynamic>) {
-        parsed[i] = ChatStep.fromJson(i, item);
+        final idx = stepOffset + i;
+        parsed[idx] = ChatStep.fromJson(idx, item);
       }
     }
     return parsed;
@@ -61,14 +75,17 @@ class ConversationHistory {
   /// parsing unless [useIsolate] is explicitly passed as `true`.
   static Future<Map<int, ChatStep>> parseTrajectoryStepsAsync(
     List<dynamic> rawSteps, {
+    int stepOffset = 0,
     bool? useIsolate,
   }) {
     final allowIsolate =
         useIsolate ?? (Platform.environment['FLUTTER_TEST'] != 'true');
     if (!allowIsolate || rawSteps.length < isolateStepParseThreshold) {
-      return Future.value(_parseRawStepsSync(rawSteps));
+      return Future.value(_parseRawStepsSync(rawSteps, stepOffset: stepOffset));
     }
-    return Isolate.run(() => _parseRawStepsSync(rawSteps));
+    return Isolate.run(
+      () => _parseRawStepsSync(rawSteps, stepOffset: stepOffset),
+    );
   }
 
   void clearPrefetches() => _inFlightPrefetches.clear();
@@ -103,19 +120,22 @@ class ConversationHistory {
         _session.serverStatus.isRunning &&
         _session.serverContext == context;
 
-    Future<List<dynamic>?> run() async {
+    Future<TrajectoryHistoryPage?> run() async {
       try {
-        final rawSteps = await _fetchTrajectorySteps(
+        final page = await _fetchTrajectoryStepsPage(
           cascadeId,
           isCurrent: isStillValid,
         );
-        if (!isStillValid() || rawSteps.isEmpty) return rawSteps;
+        if (!isStillValid() || page.steps.isEmpty) return page;
         // Skip caching if the user already opened this conversation while we
         // were fetching (selectConversation will handle it directly).
         if (_state.activeCascadeId != cascadeId) {
-          final parsed = await parseTrajectoryStepsAsync(rawSteps);
+          final parsed = await parseTrajectoryStepsAsync(
+            page.steps,
+            stepOffset: page.stepOffset,
+          );
           if (!isStillValid() || _state.activeCascadeId == cascadeId) {
-            return rawSteps;
+            return page;
           }
           if (parsed.isNotEmpty) {
             _state.conversationCache.putStepsOnly(
@@ -125,7 +145,7 @@ class ConversationHistory {
             );
           }
         }
-        return rawSteps;
+        return page;
       } catch (e) {
         _reportCaught('PREFETCH_CONVERSATION', e, null, 'DEBUG');
         return null;
@@ -627,27 +647,94 @@ class ConversationHistory {
     }
   }
 
-  Future<List<dynamic>> _fetchTrajectorySteps(
+  Future<TrajectoryHistoryPage> _fetchTrajectoryStepsPage(
     String cascadeId, {
     required bool Function() isCurrent,
+    int? stepOffsetOverride,
   }) async {
-    final params = {'cascadeId': cascadeId};
-    var response = await _rpc('GetCascadeTrajectorySteps', params);
-    if (!isCurrent()) return const [];
+    final knownCount = _state.summaryFor(cascadeId)?.stepCount ?? 0;
+    final requestedOffset =
+        stepOffsetOverride ??
+        (knownCount > initialHistoryPaginationThreshold
+            ? knownCount - initialHistoryPageSize
+            : 0);
+    final baseParams = <String, dynamic>{'cascadeId': cascadeId};
+    final fetchParams = requestedOffset > 0
+        ? <String, dynamic>{
+            'cascadeId': cascadeId,
+            'stepOffset': requestedOffset,
+            'trajectoryVerbosity': 'CLIENT_TRAJECTORY_VERBOSITY_PROD_UI',
+          }
+        : baseParams;
+    var response = await _rpc('GetCascadeTrajectorySteps', fetchParams);
+    if (!isCurrent()) return (steps: const [], stepOffset: 0);
     _state.recordTrajectoryId(cascadeId, extractTrajectoryId(response));
     var steps = response['steps'] as List<dynamic>? ?? const [];
+    var effectiveOffset = requestedOffset;
     if (steps.isEmpty && isCurrent()) {
-      await _rpc('LoadTrajectory', params);
-      if (!isCurrent()) return const [];
-      response = await _rpc('GetCascadeTrajectorySteps', params);
-      if (!isCurrent()) return const [];
+      await _rpc('LoadTrajectory', baseParams);
+      if (!isCurrent()) return (steps: const [], stepOffset: 0);
+      response = await _rpc('GetCascadeTrajectorySteps', fetchParams);
+      if (!isCurrent()) return (steps: const [], stepOffset: 0);
       _state.recordTrajectoryId(cascadeId, extractTrajectoryId(response));
       steps = response['steps'] as List<dynamic>? ?? const [];
+      // If summary.stepCount was stale/higher than actual length, retry from 0.
+      if (steps.isEmpty && requestedOffset > 0 && isCurrent()) {
+        response = await _rpc('GetCascadeTrajectorySteps', baseParams);
+        if (!isCurrent()) return (steps: const [], stepOffset: 0);
+        _state.recordTrajectoryId(cascadeId, extractTrajectoryId(response));
+        steps = response['steps'] as List<dynamic>? ?? const [];
+        effectiveOffset = 0;
+      }
     }
-    return steps;
+    // Guard against older backends or mocks that ignore `stepOffset` and return
+    // the full trajectory starting from index 0.
+    if (effectiveOffset > 0 &&
+        knownCount > 0 &&
+        steps.length >= knownCount) {
+      effectiveOffset = 0;
+    }
+    return (steps: steps, stepOffset: effectiveOffset);
   }
 
-  Future<List<dynamic>> readTrajectoryHistory(
+  /// Fetches an explicit `[startIndex, endIndexExclusive)` slice of older steps
+  /// via `GetCascadeTrajectorySteps(stepOffset: startIndex)` as a fallback when
+  /// `RequestAgentStatePageUpdate` is unavailable.
+  Future<TrajectoryHistoryPage> fetchTrajectoryStepSlice(
+    String cascadeId, {
+    required int startIndex,
+    required int endIndexExclusive,
+    required bool Function() isCurrent,
+  }) async {
+    final safeStart = startIndex < 0 ? 0 : startIndex;
+    final desiredCount = endIndexExclusive - safeStart;
+    if (desiredCount <= 0) return (steps: const [], stepOffset: safeStart);
+    final params = <String, dynamic>{
+      'cascadeId': cascadeId,
+      if (safeStart > 0) 'stepOffset': safeStart,
+      'trajectoryVerbosity': 'CLIENT_TRAJECTORY_VERBOSITY_PROD_UI',
+    };
+    final response = await _rpc('GetCascadeTrajectorySteps', params);
+    if (!isCurrent()) return (steps: const [], stepOffset: safeStart);
+    final raw = response['steps'] as List<dynamic>? ?? const [];
+    if (raw.isEmpty) return (steps: const [], stepOffset: safeStart);
+    // If backend ignored stepOffset and returned the full trajectory starting
+    // from index 0, its length will be at least the known total step count.
+    final knownTotal = [
+      _state.activeTotalStepCount,
+      _state.summaryFor(cascadeId)?.stepCount ?? 0,
+    ].reduce((a, b) => a > b ? a : b);
+    if (safeStart > 0 &&
+        knownTotal > safeStart &&
+        raw.length >= knownTotal) {
+      final sliceEnd = endIndexExclusive.clamp(safeStart, raw.length);
+      return (steps: raw.sublist(safeStart, sliceEnd), stepOffset: safeStart);
+    }
+    final take = desiredCount < raw.length ? desiredCount : raw.length;
+    return (steps: raw.sublist(0, take), stepOffset: safeStart);
+  }
+
+  Future<TrajectoryHistoryPage> readTrajectoryHistoryPage(
     String cascadeId, {
     required bool Function() isCurrent,
     bool joinPrefetch = false,
@@ -656,12 +743,22 @@ class ConversationHistory {
       final inFlight = _inFlightPrefetches[(_session.serverContext, cascadeId)];
       if (inFlight != null) {
         final prefetched = await inFlight;
-        if (!isCurrent()) return const [];
+        if (!isCurrent()) return (steps: const [], stepOffset: 0);
         if (prefetched != null) return prefetched;
       }
     }
-    return _fetchTrajectorySteps(cascadeId, isCurrent: isCurrent);
+    return _fetchTrajectoryStepsPage(cascadeId, isCurrent: isCurrent);
   }
+
+  Future<List<dynamic>> readTrajectoryHistory(
+    String cascadeId, {
+    required bool Function() isCurrent,
+    bool joinPrefetch = false,
+  }) async => (await readTrajectoryHistoryPage(
+    cascadeId,
+    isCurrent: isCurrent,
+    joinPrefetch: joinPrefetch,
+  )).steps;
 
   /// Reconciles server [rawSteps] into [steps] when [steps] was hydrated from
   /// the LRU cache prior to awaiting [readTrajectoryHistory]. Only indices that
@@ -673,15 +770,17 @@ class ConversationHistory {
     required Map<int, ChatStep> preLoad,
     required bool isCloud,
     required bool allowPruneTrailing,
+    int stepOffset = 0,
   }) {
     final split = identical(steps, _state.splitStepsByIndex);
     assert(identical(steps, _state.activeStepsByIndex) || split);
     final matchesPane =
         cascadeId == (split ? _state.splitCascadeId : _state.activeCascadeId);
     var changed = false;
-    for (var index = 0; index < rawSteps.length; index++) {
-      final item = rawSteps[index];
+    for (var i = 0; i < rawSteps.length; i++) {
+      final item = rawSteps[i];
       if (item is! Map<String, dynamic>) continue;
+      final index = stepOffset + i;
       final existing = steps[index];
       final prev = preLoad[index];
       // Do not clobber a step that already received a fresher stream update.
@@ -723,9 +822,10 @@ class ConversationHistory {
     }
 
     if (allowPruneTrailing && !isCloud) {
+      final endExclusive = stepOffset + rawSteps.length;
       final staleTrailing = [
         for (final idx in steps.keys)
-          if (idx >= rawSteps.length &&
+          if (idx >= endExclusive &&
               preLoad.containsKey(idx) &&
               identical(steps[idx], preLoad[idx]))
             idx,
@@ -760,6 +860,7 @@ class ConversationHistory {
     List<dynamic> rawSteps, {
     String? cascadeId,
     Map<int, ChatStep>? preParsed,
+    int stepOffset = 0,
   }) {
     final split = identical(steps, _state.splitStepsByIndex);
     assert(identical(steps, _state.activeStepsByIndex) || split);
@@ -767,9 +868,10 @@ class ConversationHistory {
         cascadeId != null &&
         cascadeId == (split ? _state.splitCascadeId : _state.activeCascadeId);
     var changed = false;
-    for (var index = 0; index < rawSteps.length; index++) {
-      final item = rawSteps[index];
+    for (var i = 0; i < rawSteps.length; i++) {
+      final item = rawSteps[i];
       if (item is! Map<String, dynamic>) continue;
+      final index = stepOffset + i;
       final existing = steps[index];
       final shouldReplaceEmptyUser =
           existing != null &&

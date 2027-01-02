@@ -673,12 +673,18 @@ class ChatController {
     var observedTurn = false;
     var reconciledChanged = false;
     try {
-      final rawSteps = await _history.readTrajectoryHistory(
+      final page = await _history.readTrajectoryHistoryPage(
         cascadeId,
         isCurrent: isCurrent,
         joinPrefetch: switching,
       );
       if (!isCurrent()) return;
+      final rawSteps = page.steps;
+      final stepOffset = page.stepOffset;
+      final loadedEnd = stepOffset + rawSteps.length;
+      if (loadedEnd > _state.activeTotalStepCount) {
+        _state.activeTotalStepCount = loadedEnd;
+      }
       if (preLoad != null) {
         final allowPrune =
             _state.stateFor(cascadeId).idle &&
@@ -690,13 +696,17 @@ class ChatController {
           preLoad: preLoad,
           isCloud: _readActiveIsCloud(),
           allowPruneTrailing: allowPrune,
+          stepOffset: stepOffset,
         );
         reconciledChanged = result.changed;
         observedTurn = result.observedTurn;
       } else {
         final preParsed =
             rawSteps.length >= ConversationHistory.isolateStepParseThreshold
-            ? await ConversationHistory.parseTrajectoryStepsAsync(rawSteps)
+            ? await ConversationHistory.parseTrajectoryStepsAsync(
+                rawSteps,
+                stepOffset: stepOffset,
+              )
             : null;
         if (preParsed != null && !isCurrent()) return;
         observedTurn = _history.mergeTrajectoryHistory(
@@ -704,6 +714,7 @@ class ChatController {
           rawSteps,
           cascadeId: cascadeId,
           preParsed: preParsed,
+          stepOffset: stepOffset,
         );
       }
       var maxWaiting = -1;
@@ -829,7 +840,48 @@ class ChatController {
       return !_session.disposed && context == _session.serverContext;
     } catch (e) {
       _reportCaught('TRAJECTORY_PAGE', e, null, 'DEBUG');
-      return false;
+      // Fallback for backends that do not implement RequestAgentStatePageUpdate:
+      // fetch the older slice directly via GetCascadeTrajectorySteps(stepOffset).
+      try {
+        bool isCurrent() =>
+            !_session.disposed &&
+            context == _session.serverContext &&
+            (split
+                ? _state.splitCascadeId == cascadeId
+                : _state.activeCascadeId == cascadeId);
+        final page = await _history.fetchTrajectoryStepSlice(
+          cascadeId,
+          startIndex: startIndex,
+          endIndexExclusive: earliest,
+          isCurrent: isCurrent,
+        );
+        if (!isCurrent() || page.steps.isEmpty) return false;
+        final preParsed =
+            page.steps.length >= ConversationHistory.isolateStepParseThreshold
+            ? await ConversationHistory.parseTrajectoryStepsAsync(
+                page.steps,
+                stepOffset: page.stepOffset,
+              )
+            : null;
+        if (!isCurrent()) return false;
+        _history.mergeTrajectoryHistory(
+          steps,
+          page.steps,
+          cascadeId: cascadeId,
+          preParsed: preParsed,
+          stepOffset: page.stepOffset,
+        );
+        _notify({
+          if (split)
+            ChangeSlice.splitConversation
+          else
+            ChangeSlice.mainConversation,
+        });
+        return true;
+      } catch (fallbackErr) {
+        _reportCaught('TRAJECTORY_PAGE_FALLBACK', fallbackErr, null, 'DEBUG');
+        return false;
+      }
     } finally {
       if (!split && !_session.disposed && context == _session.serverContext) {
         _state.loadingOlderSteps = false;

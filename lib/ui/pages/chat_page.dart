@@ -224,7 +224,20 @@ class _ChatPageState extends State<_ChatPageContent> {
 
   void _onScrollChanged() {
     if (_scrollCtrl.positions.length != 1) return;
-    _showScrollToBottom.value = _scrollCtrl.offset > 220;
+    final pos = _scrollCtrl.position;
+    _showScrollToBottom.value = pos.pixels > 220;
+    // Timeline is reversed (0 = bottom/latest, maxScrollExtent = top/oldest):
+    // auto-paginate older steps when scrolling near the top edge.
+    if (pos.maxScrollExtent > 0 &&
+        pos.pixels >= pos.maxScrollExtent - 320 &&
+        !_scrollCtrl.isThumbDragActive) {
+      final ctrl = widget.controller;
+      if (ctrl.hasOlderSteps &&
+          !ctrl.loadingOlderSteps &&
+          !ctrl.loadingConversation) {
+        unawaited(ctrl.loadOlderTrajectorySteps(pageSize: 100));
+      }
+    }
   }
 
   void _scrollToBottom() {

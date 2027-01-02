@@ -95,7 +95,7 @@ class SplitChatController {
         ? Map<int, ChatStep>.of(_state.splitStepsByIndex)
         : null;
     try {
-      final rawSteps = await _history.readTrajectoryHistory(
+      final page = await _history.readTrajectoryHistoryPage(
         cascadeId,
         isCurrent: isCurrent,
         joinPrefetch: switching,
@@ -103,6 +103,8 @@ class SplitChatController {
       if (!isCurrent()) {
         return;
       }
+      final rawSteps = page.steps;
+      final stepOffset = page.stepOffset;
       final hadPendingTurns =
           _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
       final bool observedTurn;
@@ -118,6 +120,7 @@ class SplitChatController {
               preLoad: preLoad,
               isCloud: _state.isCloudConversation(cascadeId),
               allowPruneTrailing: allowPrune,
+              stepOffset: stepOffset,
             )
             .observedTurn;
       } else {
@@ -125,6 +128,7 @@ class SplitChatController {
           _state.splitStepsByIndex,
           rawSteps,
           cascadeId: cascadeId,
+          stepOffset: stepOffset,
         );
       }
       _state.observeStepsModel(cascadeId, _state.splitStepsByIndex.values);

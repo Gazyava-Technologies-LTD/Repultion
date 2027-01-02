@@ -145,10 +145,18 @@ class TrajectoryController {
     _activeSync = sync;
     final seq = ++_activeSyncSeq;
     final previous = Map<int, ChatStep>.of(_state.activeStepsByIndex);
+    final requestedOffset = _state.hasOlderSteps
+        ? _state.activeEarliestLoadedStepIndex
+        : 0;
     try {
       final stepsResp = await _rpc(
         'GetCascadeTrajectorySteps',
-        {'cascadeId': cascadeId},
+        {
+          'cascadeId': cascadeId,
+          if (requestedOffset > 0) 'stepOffset': requestedOffset,
+          if (requestedOffset > 0)
+            'trajectoryVerbosity': 'CLIENT_TRAJECTORY_VERBOSITY_PROD_UI',
+        },
         kLanguageServerService,
         const Duration(seconds: 15),
       );
@@ -162,12 +170,23 @@ class TrajectoryController {
       final rawSteps = rawStepsField is List<dynamic>
           ? rawStepsField
           : (rawStepsField == null ? const [] : null);
+      final effectiveOffset =
+          (requestedOffset > 0 &&
+              rawSteps != null &&
+              previous.isNotEmpty &&
+              rawSteps.length > previous.length + 16 &&
+              rawSteps.length >= (_state.activeTotalStepCount > 0
+                  ? _state.activeTotalStepCount
+                  : requestedOffset + previous.length))
+          ? 0
+          : requestedOffset;
       var stepsChanged = false;
       var cloudSnapshotLagsStream = false;
       final isCloud = _readActiveIsCloud();
       if (rawSteps != null) {
-        for (var i = 0; i < rawSteps.length; i++) {
-          final item = rawSteps[i];
+        for (var j = 0; j < rawSteps.length; j++) {
+          final i = effectiveOffset + j;
+          final item = rawSteps[j];
           if (item is Map<String, dynamic> &&
               identical(_state.activeStepsByIndex[i], previous[i]) &&
               !(previous[i]?.matchesRawJson(item) ?? false)) {
@@ -204,9 +223,10 @@ class TrajectoryController {
             !_state.stateFor(cascadeId).idle ||
             _readActiveIsRunning() ||
             _queue.messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true;
+        final endExclusive = effectiveOffset + rawSteps.length;
         final trailingIndices = [
           for (final idx in _state.activeStepsByIndex.keys)
-            if (idx >= rawSteps.length &&
+            if (idx >= endExclusive &&
                 previous.containsKey(idx) &&
                 identical(_state.activeStepsByIndex[idx], previous[idx]))
               idx,
