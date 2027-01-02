@@ -128,6 +128,109 @@ class _SingleQuotaBackend extends FakeNativeBackend {
 
 void main() {
   group('QuotaUsageHistory', () {
+    // Run these with TZ=Europe/Riga flutter test ... to exercise both DST
+    // transitions. Dart's local timezone comes from the test process.
+    final rigaDst =
+        DateTime.utc(2026, 3, 29, 0).toLocal().hour == 2 &&
+        DateTime.utc(2026, 3, 29, 1).toLocal().hour == 4 &&
+        DateTime.utc(2026, 10, 25, 0).toLocal().hour == 3 &&
+        DateTime.utc(2026, 10, 25, 1).toLocal().hour == 3;
+
+    test('spring DST gap is counted once and next day retains its bar', () {
+      final history = QuotaUsageHistory();
+      final at = DateTime.utc(2026, 3, 29, 1, 15);
+      final hourMs = QuotaUsageHistory.floorHourMs(at);
+      history.addBurn(
+        hourEpochMs: hourMs,
+        accountId: 'default',
+        groupKey: 'gemini',
+        window: '5h',
+        burnedPct: 10,
+      );
+      history.addExternalBurn(
+        hourEpochMs: hourMs,
+        accountId: 'default',
+        groupKey: 'gemini',
+        window: '5h',
+        externalBurnedPct: 5,
+      );
+      final now = DateTime(2026, 3, 29, 14);
+      for (final range in QuotaUsageRange.values) {
+        final chart = history.buildChart(range: range, now: now, window: '5h');
+        expect(chart.bars.fold<double>(0, (v, b) => v + b.totalPct), 10);
+        if (range != QuotaUsageRange.hours) {
+          expect(chart.currentPct, 10);
+          expect(chart.currentExternalPct, 5);
+        }
+      }
+      final nextDay = history.buildChart(
+        range: QuotaUsageRange.days,
+        now: DateTime(2026, 3, 30, 14),
+        window: '5h',
+      );
+      expect(nextDay.bars[6].fullLabel, endsWith('29.03'));
+      expect(nextDay.bars[6].totalPct, 10);
+      final nextWeek = history.buildChart(
+        range: QuotaUsageRange.weeks,
+        now: DateTime(2026, 3, 30, 14),
+        window: '5h',
+      );
+      expect(nextWeek.bars[2].fullLabel, contains('23.03'));
+      expect(nextWeek.bars[2].totalPct, 10);
+    }, skip: rigaDst ? false : 'Run with TZ=Europe/Riga.');
+
+    test(
+      'autumn DST fold preserves both real occurrences of the same hour',
+      () {
+        final history = QuotaUsageHistory();
+        final first = DateTime.utc(2026, 10, 25, 0, 15);
+        final second = DateTime.utc(2026, 10, 25, 1, 15);
+        final firstHour = QuotaUsageHistory.floorHourMs(first);
+        final secondHour = QuotaUsageHistory.floorHourMs(second);
+        expect(secondHour - firstHour, const Duration(hours: 1).inMilliseconds);
+        for (final (hour, burn) in [(firstHour, 10.0), (secondHour, 20.0)]) {
+          history.addBurn(
+            hourEpochMs: hour,
+            accountId: 'default',
+            groupKey: 'gemini',
+            window: '5h',
+            burnedPct: burn,
+          );
+          history.addExternalBurn(
+            hourEpochMs: hour,
+            accountId: 'default',
+            groupKey: 'gemini',
+            window: '5h',
+            externalBurnedPct: burn / 2,
+          );
+        }
+        final now = DateTime(2026, 10, 25, 14);
+        for (final range in QuotaUsageRange.values) {
+          final chart = history.buildChart(
+            range: range,
+            now: now,
+            window: '5h',
+          );
+          expect(chart.bars.fold<double>(0, (v, b) => v + b.totalPct), 30);
+          if (range == QuotaUsageRange.hours) {
+            final foldBars = chart.bars.where((b) => b.fullLabel == '03:00');
+            expect(foldBars.map((b) => b.totalPct), [10, 20]);
+          } else {
+            expect(chart.currentPct, 30);
+            expect(chart.currentExternalPct, 15);
+          }
+        }
+        // During the first occurrence of 03:00, the second is still in the future.
+        final firstNow = history.buildChart(
+          range: QuotaUsageRange.days,
+          now: first,
+          window: '5h',
+        );
+        expect(firstNow.currentPct, 10);
+      },
+      skip: rigaDst ? false : 'Run with TZ=Europe/Riga.',
+    );
+
     test('canonicalQuotaGroupKey normalizes common and custom group names', () {
       expect(canonicalQuotaGroupKey('Gemini Models'), 'gemini');
       expect(canonicalQuotaGroupKey('Claude and GPT models'), 'claude');

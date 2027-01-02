@@ -742,6 +742,7 @@ WorkspaceGrepHit? parseGitGrepLine(
   String rawLine,
   String rootPath, {
   RegExp? defRe,
+  bool? windows,
 }) {
   final firstNul = rawLine.indexOf('\x00');
   if (firstNul <= 0) return null;
@@ -752,11 +753,15 @@ WorkspaceGrepHit? parseGitGrepLine(
   final lineNo = int.tryParse(rawLine.substring(firstNul + 1, secondNul));
   if (lineNo == null || lineNo <= 0) return null;
 
-  final rel = rawRel.replaceAll('\\', '/');
+  // Git separates path components with `/`; on POSIX a backslash is a
+  // legal filename character, not another directory separator.
+  final useWindows = windows ?? Platform.isWindows;
+  final pathContext = useWindows ? p.windows : p.posix;
+  final rel = useWindows ? rawRel.replaceAll('\\', '/') : rawRel;
   if (rel.isEmpty) return null;
-  final filePath = p.isAbsolute(rel)
+  final filePath = pathContext.isAbsolute(rel)
       ? rel
-      : p.joinAll([rootPath, ...rel.split('/')]);
+      : pathContext.joinAll([rootPath, ...rel.split('/')]);
   final lineText = rawLine.substring(secondNul + 1).trim();
   final isDef = defRe?.hasMatch(lineText) ?? false;
   return WorkspaceGrepHit(
@@ -954,8 +959,6 @@ _grepWorkspaceInIsolate(
   final defRe = _buildDefinitionRegex(query);
   final hits = <WorkspaceGrepHit>[];
   final errors = <String>[];
-  final normRoot = rootPath.replaceAll('\\', '/');
-  final prefix = normRoot.endsWith('/') ? normRoot : '$normRoot/';
   final stopwatch = Stopwatch()..start();
   var timedOut = false;
 
@@ -1005,10 +1008,10 @@ _grepWorkspaceInIsolate(
           final content = const Utf8Decoder(allowMalformed: true).convert(bytes);
           if (!content.toLowerCase().contains(lowerQ)) continue;
           final lines = content.split('\n');
-          final normFile = entity.path.replaceAll('\\', '/');
-          final rel = normFile.toLowerCase().startsWith(prefix.toLowerCase())
-              ? normFile.substring(prefix.length)
-              : name;
+          final relativePath = p.relative(entity.path, from: rootPath);
+          final rel = Platform.isWindows
+              ? relativePath.replaceAll('\\', '/')
+              : relativePath;
           for (var i = 0; i < lines.length; i++) {
             final line = lines[i];
             if (!line.toLowerCase().contains(lowerQ)) continue;

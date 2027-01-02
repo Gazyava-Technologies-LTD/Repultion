@@ -487,8 +487,8 @@ void main() {
               return {
                 'entries': [
                   {
-                    'uri': Uri.file(p.join(srcDir.path, 'app.dart')).toString(),
-                    'name': 'app.dart',
+                    'uri': Uri.file(p.join(srcDir.path, 'app_after_event.dart')).toString(),
+                    'name': 'app_after_event.dart',
                     'isDirectory': false,
                   },
                 ],
@@ -518,10 +518,10 @@ void main() {
             width: 720,
           ),
         );
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        await pumpWidgetUntil(
+          tester,
+          () => debugWorkspaceTreeWatchCount(ctrl) == 1,
         );
-        await tester.pump();
         // Root directory watch active.
         expect(debugWorkspaceTreeWatchCount(ctrl), 1);
 
@@ -529,10 +529,12 @@ void main() {
         final firstRead = Completer<Map<String, dynamic>>();
         pendingSrcRead = firstRead;
         await tester.tap(find.text('src'));
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        await pumpWidgetUntil(
+          tester,
+          () => debugWorkspaceTreeWatchCount(ctrl) == 2 &&
+              srcReadCount >= 1 &&
+              find.text('Loading…').evaluate().isNotEmpty,
         );
-        await tester.pump();
         expect(srcReadCount, 1);
         // Per-directory watch now watches both root and expanded `src/`.
         expect(debugWorkspaceTreeWatchCount(ctrl), 2);
@@ -557,8 +559,14 @@ void main() {
             },
           ],
         });
-        await tester.pump(const Duration(milliseconds: 50));
+        await tester.pump();
+        await pumpWidgetUntil(
+          tester,
+          () => srcReadCount >= 2 &&
+              find.text('app_after_event.dart').evaluate().isNotEmpty,
+        );
         expect(srcReadCount, 2);
+        expect(find.text('app_after_event.dart'), findsOneWidget);
 
         // Switch project -> old watches are removed cleanly and only the new root is watched.
         ctrl.setWorkspace(
@@ -567,11 +575,93 @@ void main() {
           bumpGeneration: true,
         );
         await tester.pump();
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        await pumpWidgetUntil(
+          tester,
+          () => debugWorkspaceTreeWatchCount(ctrl) == 1,
         );
+        expect(debugWorkspaceTreeWatchCount(ctrl), 1);
+      },
+    );
+
+    testWidgets(
+      'Issue 33: reopening an unwatched collapsed directory refreshes its cached children',
+      (tester) async {
+        final prevForce = debugForcePerDirectoryFileWatch;
+        debugForcePerDirectoryFileWatch = true;
+        addTearDown(() => debugForcePerDirectoryFileWatch = prevForce);
+
+        final root = Directory.systemTemp.createTempSync('agy_tree_reopen_');
+        addTearDown(() => deleteTempDirWithRetry(root));
+        final src = Directory(p.join(root.path, 'src'))..createSync();
+        final rootUri = Uri.directory(root.path).toString();
+        final srcUri = Uri.directory(src.path).toString();
+        var reads = 0;
+        final ctrl = _InspectorReviewTestController(
+          rpcHandler: (method, body) async {
+            if (method == 'ReadDir' && body['uri'] == srcUri) {
+              reads++;
+              return {
+                'entries': [
+                  for (final entity in src.listSync())
+                    {
+                      'uri': entity.uri.toString(),
+                      'name': p.basename(entity.path),
+                      'isDirectory': entity is Directory,
+                    },
+                ],
+              };
+            }
+            return const {'entries': <Map<String, dynamic>>[]};
+          },
+        );
+        addTearDown(ctrl.dispose);
+        await tester.runAsync(ctrl.initialize);
+        ctrl.setWorkspace(
+          rootUri: rootUri,
+          rootEntries: [
+            WorkspaceEntry(uri: srcUri, name: 'src', isDirectory: true),
+          ],
+        );
+        await tester.pumpWidget(
+          _wrap(
+            InspectorPanel(
+              controller: ctrl,
+              activeTab: InspectorTab.files,
+              onTabChanged: (_) {},
+              onClose: () {},
+            ),
+          ),
+        );
+        await pumpWidgetUntil(
+          tester,
+          () => debugWorkspaceTreeWatchCount(ctrl) == 1,
+        );
+        await tester.tap(find.text('src'));
+        await tester.pump();
+        await pumpWidgetUntil(
+          tester,
+          () => debugWorkspaceTreeWatchCount(ctrl) == 2 &&
+              reads >= 1 &&
+              find.text('No files in this folder').evaluate().isNotEmpty,
+        );
+        expect(reads, 1);
+        expect(find.text('new.dart'), findsNothing);
+
+        await tester.tap(find.text('src'));
         await tester.pump();
         expect(debugWorkspaceTreeWatchCount(ctrl), 1);
+        File(p.join(src.path, 'new.dart')).writeAsStringSync('void main() {}');
+        await tester.tap(find.text('src'));
+        await tester.pump();
+        await pumpWidgetUntil(
+          tester,
+          () => debugWorkspaceTreeWatchCount(ctrl) == 2 &&
+              reads >= 2 &&
+              find.text('new.dart').evaluate().isNotEmpty,
+        );
+        expect(reads, 2);
+        expect(find.text('new.dart'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
       },
     );
 

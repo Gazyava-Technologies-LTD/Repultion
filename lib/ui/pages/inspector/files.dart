@@ -503,7 +503,21 @@ class _WorkspaceFileTree extends ChangeNotifier {
       _expanded.add(entry.uri);
       final cached = _children.remove(entry.uri);
       if (cached != null) _children[entry.uri] = cached;
-      load(ctrl, entry.uri);
+      // Linux watches expanded directories individually. Once a directory
+      // was collapsed its cached children may be stale, so keep them visible
+      // while refreshing instead of trusting a cache from an unwatched period.
+      final refreshUnwatched =
+          _usePerDirectoryWatch &&
+          ctrl.activeRemote == null &&
+          !ctrl.isCloudMode &&
+          cloudConversationId == null &&
+          entry.uri.startsWith('file:');
+      if (refreshUnwatched && isLoading(entry.uri)) {
+        // A previous expansion may still have a ReadDir in flight. Its
+        // response could predate changes during collapse; queue a new read.
+        _pendingChangedDirs.add(_normalizePath(fileUriToPath(entry.uri)));
+      }
+      unawaited(load(ctrl, entry.uri, force: refreshUnwatched));
     }
     _syncWatches(ctrl);
     rows(ctrl);

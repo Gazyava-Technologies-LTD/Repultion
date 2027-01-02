@@ -1793,7 +1793,9 @@ class ConversationState {
     var clean = uri.trim();
     final hash = clean.indexOf('#');
     if (hash >= 0) clean = clean.substring(0, hash);
-    return clean.toLowerCase();
+    // URI schemes/hosts are case-insensitive, but file path segments are not
+    // necessarily so (including Cloud/SSH paths on a Windows client).
+    return Uri.tryParse(clean)?.toString() ?? clean;
   }
 
   /// Applies `artifactSnapshotsUpdate` from `StreamAgentStateUpdates`,

@@ -6,6 +6,7 @@ import '../models.dart';
 import '../services/desktop.dart';
 import '../services/notifications.dart';
 import '../session.dart';
+import 'history.dart';
 import 'queue.dart';
 import 'state.dart';
 
@@ -149,37 +150,39 @@ class TrajectoryController {
         ? _state.activeEarliestLoadedStepIndex
         : 0;
     try {
-      final stepsResp = await _rpc(
+      bool isCurrent() =>
+          !_session.disposed &&
+          context == _session.serverContext &&
+          _state.activeSelectionRevision == revision;
+      Future<Map<String, dynamic>> fetch(int offset) => _rpc(
         'GetCascadeTrajectorySteps',
         {
           'cascadeId': cascadeId,
-          if (requestedOffset > 0) 'stepOffset': requestedOffset,
-          if (requestedOffset > 0)
+          if (offset > 0) 'stepOffset': offset,
+          if (offset > 0)
             'trajectoryVerbosity': 'CLIENT_TRAJECTORY_VERBOSITY_PROD_UI',
         },
         kLanguageServerService,
         const Duration(seconds: 15),
       );
+      final stepsResp = await fetch(requestedOffset);
+      if (!isCurrent()) return;
       _state.recordTrajectoryId(cascadeId, extractTrajectoryId(stepsResp));
-      if (_session.disposed ||
-          context != _session.serverContext ||
-          _state.activeSelectionRevision != revision) {
-        return;
-      }
       final rawStepsField = stepsResp['steps'];
-      final rawSteps = rawStepsField is List<dynamic>
+      final received = rawStepsField is List<dynamic>
           ? rawStepsField
-          : (rawStepsField == null ? const [] : null);
-      final effectiveOffset =
-          (requestedOffset > 0 &&
-              rawSteps != null &&
-              previous.isNotEmpty &&
-              rawSteps.length > previous.length + 16 &&
-              rawSteps.length >= (_state.activeTotalStepCount > 0
-                  ? _state.activeTotalStepCount
-                  : requestedOffset + previous.length))
-          ? 0
-          : requestedOffset;
+          : (rawStepsField == null ? const <dynamic>[] : null);
+      final page = received == null
+          ? null
+          : await ConversationHistory.verifyTrajectoryPageOffset(
+              steps: received,
+              requestedOffset: requestedOffset,
+              fetch: fetch,
+              isCurrent: isCurrent,
+            );
+      if (!isCurrent()) return;
+      final rawSteps = page?.steps;
+      final effectiveOffset = page?.stepOffset ?? 0;
       var stepsChanged = false;
       var cloudSnapshotLagsStream = false;
       final isCloud = _readActiveIsCloud();

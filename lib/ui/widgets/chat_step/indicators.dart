@@ -422,6 +422,9 @@ class _UrlArtifactCardState extends State<_UrlArtifactCard> {
   }
 
   void _syncUrl() {
+    // Invalidate pending reads even if the new widget supplies an inline URL
+    // (or there is no controller/URI to resolve).
+    final seq = ++_resolveSeq;
     final inline = widget.step.artifactUrl.trim();
     if (inline.isNotEmpty) {
       _resolvedUrl = inline;
@@ -431,7 +434,6 @@ class _UrlArtifactCardState extends State<_UrlArtifactCard> {
     final uri = widget.step.fileUri;
     final ctrl = widget.controller;
     if (uri == null || uri.isEmpty || ctrl == null) return;
-    final seq = ++_resolveSeq;
     unawaited(
       ctrl
           .resolveUrlArtifact(uri)
@@ -449,7 +451,12 @@ class _UrlArtifactCardState extends State<_UrlArtifactCard> {
     final uri = widget.step.fileUri;
     final ctrl = widget.controller;
     if (ctrl != null && uri != null && uri.isNotEmpty) {
-      final opened = await ctrl.openUrlArtifact(uri, knownUrl: _resolvedUrl);
+      // A URL previously resolved from disk may have changed since rendering.
+      // Only a URL explicitly supplied with the artifact is authoritative.
+      final opened = await ctrl.openUrlArtifact(
+        uri,
+        knownUrl: widget.step.artifactUrl,
+      );
       if (opened) return;
     }
     if (uri != null && uri.isNotEmpty) {
@@ -461,14 +468,14 @@ class _UrlArtifactCardState extends State<_UrlArtifactCard> {
     var url = _resolvedUrl;
     final uri = widget.step.fileUri;
     final ctrl = widget.controller;
-    if ((url == null || url.isEmpty) &&
-        ctrl != null &&
-        uri != null &&
-        uri.isNotEmpty) {
-      url = await ctrl.resolveUrlArtifact(uri);
-      if (mounted && url != null) {
-        setState(() => _resolvedUrl = url);
-      }
+    if (ctrl != null && uri != null && uri.isNotEmpty) {
+      final seq = ++_resolveSeq;
+      url = await ctrl.resolveUrlArtifact(
+        uri,
+        knownUrl: widget.step.artifactUrl,
+      );
+      if (!mounted || seq != _resolveSeq) return;
+      setState(() => _resolvedUrl = url);
     }
     if (url == null || url.isEmpty) return;
     await Clipboard.setData(ClipboardData(text: url));

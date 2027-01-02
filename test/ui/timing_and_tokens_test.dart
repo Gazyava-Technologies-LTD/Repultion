@@ -578,6 +578,24 @@ void main() {
       expect(usage.tooltipText, contains('Tool calls: 35.0k (35000)'));
     });
 
+    test('mixed output formats sum per call without double counting', () {
+      final totalOnly = StepTokenUsage.fromUsageJson({'outputTokens': 100});
+      final breakdownOnly = StepTokenUsage.fromUsageJson({
+        'thinkingOutputTokens': 20,
+        'responseOutputTokens': 30,
+      });
+      final both = StepTokenUsage.fromUsageJson({
+        'outputTokens': 60,
+        'thinkingOutputTokens': 10,
+        'responseOutputTokens': 50,
+      });
+      expect((totalOnly + breakdownOnly).totalTokens, 150);
+      expect((totalOnly + breakdownOnly + both).totalTokens, 210);
+      expect((totalOnly + (breakdownOnly + both)).totalTokens, 210);
+      expect((totalOnly + breakdownOnly + both).responseOutputTokens, 80);
+      expect((totalOnly + breakdownOnly + both).llmCalls, 3);
+    });
+
     test(
       'does not overwrite earlier LLM calls when executionId is shared across a turn',
       () async {

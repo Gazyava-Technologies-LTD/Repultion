@@ -89,7 +89,9 @@ class StepTokenUsage {
 
   StepTokenUsage operator +(StepTokenUsage other) => StepTokenUsage(
         inputTokens: inputTokens + other.inputTokens,
-        outputTokens: outputTokens + other.outputTokens,
+        // Normalize each call before summing: providers may report either a
+        // total, a breakdown, or both for a single call.
+        outputTokens: effectiveOutputTokens + other.effectiveOutputTokens,
         thinkingOutputTokens: thinkingOutputTokens + other.thinkingOutputTokens,
         responseOutputTokens: responseOutputTokens + other.responseOutputTokens,
         toolCallOutputTokens: toolCallOutputTokens + other.toolCallOutputTokens,
