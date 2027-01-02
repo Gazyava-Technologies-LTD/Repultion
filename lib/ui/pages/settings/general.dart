@@ -137,6 +137,31 @@ class GeneralSettings extends StatelessWidget {
           ),
         ),
       ),
+      if (ctrl.settings.activeWorkspaceUri != null &&
+          ctrl.settings.activeWorkspaceUri!.isNotEmpty)
+        switchTile(
+          context,
+          title: context.tr('Workspace trust'),
+          subtitle: context.tr(
+            'Mark the active workspace ({0}) as trusted for agent tools and MCP servers.',
+            [
+              fileUriToPath(ctrl.settings.activeWorkspaceUri!)
+                      .split(RegExp(r'[/\\]'))
+                      .where((s) => s.isNotEmpty)
+                      .lastOrNull ??
+                  ctrl.settings.activeWorkspaceUri!,
+            ],
+          ),
+          value:
+              ctrl.workspaceTrustFor(ctrl.settings.activeWorkspaceUri)?.trusted ??
+              false,
+          onChanged: ctrl.serverStatus.isRunning
+              ? (v) => ctrl.setWorkspaceTrust(
+                  paths: [fileUriToPath(ctrl.settings.activeWorkspaceUri!)],
+                  trusted: v,
+                )
+              : null,
+        ),
     ];
   }
 

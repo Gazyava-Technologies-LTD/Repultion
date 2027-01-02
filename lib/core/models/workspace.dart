@@ -528,3 +528,56 @@ class RepoInfoItem {
     );
   }
 }
+
+class WorkspaceTrustStatus {
+  const WorkspaceTrustStatus({
+    this.trusted = false,
+    this.statusLabel = '',
+    this.paths = const [],
+  });
+
+  final bool trusted;
+  final String statusLabel;
+  final List<String> paths;
+
+  factory WorkspaceTrustStatus.fromJson(
+    Map<String, dynamic> json, {
+    bool fallbackTrusted = false,
+    List<String> fallbackPaths = const [],
+  }) {
+    final statusRaw = json['status'];
+    if (statusRaw is Map<String, dynamic>) {
+      final isTrusted =
+          statusRaw['trusted'] == true ||
+          statusRaw['isTrusted'] == true ||
+          (statusRaw['state']?.toString().toUpperCase().contains('TRUSTED') ??
+              false);
+      final rawPaths =
+          (statusRaw['paths'] ?? statusRaw['trustedPaths']) as List<dynamic>? ??
+          const [];
+      return WorkspaceTrustStatus(
+        trusted: statusRaw.containsKey('trusted') ||
+                statusRaw.containsKey('isTrusted') ||
+                statusRaw.containsKey('state')
+            ? isTrusted
+            : fallbackTrusted,
+        statusLabel: (statusRaw['state'] ?? statusRaw['status'] ?? '')
+            .toString()
+            .trim(),
+        paths: rawPaths.isNotEmpty
+            ? List<String>.unmodifiable(rawPaths.map((e) => e.toString()))
+            : List<String>.unmodifiable(fallbackPaths),
+      );
+    }
+    final statusStr = statusRaw?.toString().trim() ?? '';
+    final isTrusted = statusStr.isNotEmpty
+        ? (statusStr.toUpperCase().contains('TRUSTED') &&
+              !statusStr.toUpperCase().contains('UNTRUSTED'))
+        : fallbackTrusted;
+    return WorkspaceTrustStatus(
+      trusted: isTrusted,
+      statusLabel: statusStr,
+      paths: List<String>.unmodifiable(fallbackPaths),
+    );
+  }
+}

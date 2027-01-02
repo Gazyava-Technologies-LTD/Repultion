@@ -998,4 +998,35 @@ void main() {
     expect(diff!.uri, 'file:///workspace/lib/a.dart');
     expect(diff.modifiedContent, 'b\n');
   });
+
+  test('SetWorkspaceTrust updates trust state and sends expected payload', () async {
+    final backend = _ParityBackend()
+      ..rpcDataByMethod['SetWorkspaceTrust'] = {
+        'status': {
+          'trusted': true,
+          'state': 'WORKSPACE_TRUST_TRUSTED',
+          'paths': ['/workspace/demo'],
+        },
+      };
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    backend.rpcCalls.clear();
+
+    final status = await ctrl.setWorkspaceTrust(
+      paths: const ['/workspace/demo'],
+      trusted: true,
+      projectId: 'proj-1',
+    );
+    expect(status, isNotNull);
+    expect(status!.trusted, isTrue);
+    expect(ctrl.workspaceTrustFor('/workspace/demo')?.trusted, isTrue);
+    final call = backend.rpcCalls.firstWhere(
+      (c) => c.$1 == 'SetWorkspaceTrust',
+    );
+    expect(call.$2['paths'], ['/workspace/demo']);
+    expect(call.$2['trusted'], isTrue);
+    expect(call.$2['projectId'], 'proj-1');
+  });
 }

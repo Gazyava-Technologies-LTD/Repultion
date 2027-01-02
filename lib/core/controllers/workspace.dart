@@ -1533,4 +1533,47 @@ class WorkspaceController {
       return null;
     }
   }
+
+  final Map<String, WorkspaceTrustStatus> _workspaceTrustByPath = {};
+
+  WorkspaceTrustStatus? workspaceTrustFor(String? pathOrUri) {
+    final trimmed = pathOrUri?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    return _workspaceTrustByPath[fileKey(trimmed)] ??
+        _workspaceTrustByPath[fileKey(fileUriToPath(trimmed))];
+  }
+
+  Future<WorkspaceTrustStatus?> setWorkspaceTrust({
+    required List<String> paths,
+    required bool trusted,
+    String? projectId,
+  }) async {
+    final cleaned = paths
+        .map((p) => p.trim())
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (cleaned.isEmpty || !_session.serverStatus.isRunning) return null;
+    try {
+      final resp = await _rpc('SetWorkspaceTrust', {
+        'paths': cleaned,
+        'trusted': trusted,
+        if (projectId != null && projectId.trim().isNotEmpty)
+          'projectId': projectId.trim(),
+      });
+      final status = WorkspaceTrustStatus.fromJson(
+        resp,
+        fallbackTrusted: trusted,
+        fallbackPaths: cleaned,
+      );
+      for (final p in cleaned) {
+        _workspaceTrustByPath[fileKey(p)] = status;
+        _workspaceTrustByPath[fileKey(fileUriToPath(p))] = status;
+      }
+      _notify({ChangeSlice.workspace, ChangeSlice.settings});
+      return status;
+    } catch (e) {
+      _reportCaught('SET_WORKSPACE_TRUST', e);
+      return null;
+    }
+  }
 }

@@ -1997,4 +1997,6 @@ const latvian = <String, String>{
   'Checkout failed': 'Neizdevās pārslēgties',
   'Delete worktree': 'Dzēst worktree',
   'Delete worktree?': 'Dzēst worktree?',
+  'Workspace trust': 'Darbavietas uzticamība',
+  'Mark the active workspace ({0}) as trusted for agent tools and MCP servers.': 'Atzīmēt aktīvo darbavietu ({0}) kā uzticamu aģenta rīkiem un MCP serveriem.',
 };

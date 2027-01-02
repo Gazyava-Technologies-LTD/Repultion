@@ -170,6 +170,19 @@ mixin WorkspaceApi {
     column: column,
   );
 
+  WorkspaceTrustStatus? workspaceTrustFor(String? pathOrUri) =>
+      workspaceController.workspaceTrustFor(pathOrUri);
+
+  Future<WorkspaceTrustStatus?> setWorkspaceTrust({
+    required List<String> paths,
+    required bool trusted,
+    String? projectId,
+  }) => workspaceController.setWorkspaceTrust(
+    paths: paths,
+    trusted: trusted,
+    projectId: projectId,
+  );
+
   bool isCurrentVcsSnapshot(VcsState snapshot) =>
       workspaceController.isCurrentVcsSnapshot(snapshot);
 
