@@ -2301,4 +2301,9 @@ const russian = <String, String>{
   'Open in extra pane': 'Открыть в дополнительной панели',
   'Additional conversations ({0})': 'Дополнительные разговоры ({0})',
   'Focus in Split View': 'Открыть в Split View',
+  'Checkout commit': 'Переключиться на коммит',
+  'Checked out commit {0}': 'Выполнен checkout коммита {0}',
+  'Checkout failed': 'Не удалось выполнить checkout',
+  'Delete worktree': 'Удалить worktree',
+  'Delete worktree?': 'Удалить worktree?',
 };

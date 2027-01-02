@@ -946,4 +946,56 @@ void main() {
     ctrl.unpinConversationFromMultiPane('conv-2');
     expect(ctrl.extraPaneCascadeIds, isEmpty);
   });
+
+  test('DeleteWorktree, CheckoutCommit, GetRepoInfos, and GetCodeActionDiff work end-to-end', () async {
+    final backend = _ParityBackend()
+      ..rpcDataByMethod['DeleteWorktree'] = {'success': true}
+      ..rpcDataByMethod['GetRepoInfos'] = {
+        'repos': [
+          {
+            'repoUri': 'file:///workspace',
+            'currentBranch': 'feat/x',
+            'branches': [
+              {'name': 'main'},
+              {'name': 'feat/x'},
+            ],
+          },
+        ],
+      }
+      ..rpcDataByMethod['GetCodeActionDiff'] = {
+        'diff': {
+          'uri': 'file:///workspace/lib/a.dart',
+          'originalContent': 'a\n',
+          'modifiedContent': 'b\n',
+        },
+      };
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    await ctrl.selectConversation('conv-git');
+    backend.rpcCalls.clear();
+
+    final del = await ctrl.deleteWorktree(
+      worktreeDirUri: 'file:///workspace-wt',
+      repoUri: 'file:///workspace',
+    );
+    expect(del.ok, isTrue);
+
+    final co = await ctrl.checkoutCommit(
+      'abc1234',
+      workspaceUri: 'file:///workspace',
+    );
+    expect(co.ok, isTrue);
+
+    final repos = await ctrl.getRepoInfos(const ['file:///workspace']);
+    expect(repos, hasLength(1));
+    expect(repos.first.defaultBranch, 'main');
+    expect(repos.first.branches, contains('feat/x'));
+
+    final diff = await ctrl.getCodeActionDiff(3);
+    expect(diff, isNotNull);
+    expect(diff!.uri, 'file:///workspace/lib/a.dart');
+    expect(diff.modifiedContent, 'b\n');
+  });
 }

@@ -728,6 +728,9 @@ mixin ChatApi {
     messageId: messageId,
   );
 
+  Future<FileDiffItem?> getCodeActionDiff(int stepIndex, {String? cascadeId}) =>
+      chatController.getCodeActionDiff(stepIndex, cascadeId: cascadeId);
+
   void selectSplitModel(ModelOption model) => splitChat.selectSplitModel(model);
 
   Future<void> openSplitConversation(

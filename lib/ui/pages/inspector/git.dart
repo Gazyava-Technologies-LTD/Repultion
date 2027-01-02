@@ -756,6 +756,23 @@ class InspectorGitTab extends StatelessWidget {
           ),
           actions: [
             TextButton(
+              onPressed: () async {
+                popRouteOnce(dCtx);
+                final res = await ctrl.checkoutCommit(cm.hash);
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      res.ok
+                          ? context.tr('Checked out commit {0}', [cm.hash])
+                          : (res.error ?? context.tr('Checkout failed')),
+                    ),
+                  ),
+                );
+              },
+              child: Text(dCtx.tr('Checkout commit')),
+            ),
+            TextButton(
               onPressed: () => popRouteOnce(dCtx),
               child: Text(dCtx.tr('Close')),
             ),
@@ -845,6 +862,42 @@ class InspectorGitTab extends StatelessWidget {
                               ],
                             ),
                           ),
+                          if (wt.path != vcs.repoPath)
+                            IconButton(
+                              tooltip: context.tr('Delete worktree'),
+                              visualDensity: VisualDensity.compact,
+                              iconSize: 16,
+                              onPressed: state.gitBusy
+                                  ? null
+                                  : () async {
+                                      final ok = await showDestructiveActionDialog(
+                                        context: context,
+                                        title: context.tr('Delete worktree?'),
+                                        target: wt.path,
+                                        actionLabel: context.tr('Delete'),
+                                        onConfirm: () async {
+                                          final res = await ctrl.deleteWorktree(
+                                            worktreeDirUri:
+                                                pathToFileUri(wt.path),
+                                            repoUri:
+                                                pathToFileUri(vcs.repoPath),
+                                          );
+                                          return res.ok;
+                                        },
+                                      );
+                                      if (ok == true &&
+                                          state.isGitScopeCurrent(scope)) {
+                                        state.loadGitWorktrees(
+                                          scope,
+                                          vcs.repoPath,
+                                        );
+                                      }
+                                    },
+                              icon: Icon(
+                                Symbols.delete_rounded,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
                         ],
                       ),
                     ),

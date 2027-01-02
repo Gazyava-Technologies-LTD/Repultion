@@ -1255,4 +1255,72 @@ class GitService {
       return const [];
     }
   }
+
+  /// Deletes a Git worktree via `DeleteWorktree`.
+  Future<({bool ok, String? error})> deleteWorktree({
+    required String worktreeDirUri,
+    String? repoUri,
+  }) async {
+    final wt = worktreeDirUri.trim();
+    if (wt.isEmpty || !_session.serverStatus.isRunning) {
+      return (ok: false, error: 'Language server is not running.');
+    }
+    final repo = (repoUri ?? _effectiveVcsWorkspaceUri ?? '').trim();
+    try {
+      final resp = await _rpc('DeleteWorktree', {
+        'worktreeDirUri': wt,
+        if (repo.isNotEmpty) 'repoUri': repo,
+      });
+      final err =
+          (resp['errorMessage'] ?? resp['error_message'] ?? '').toString().trim();
+      final ok = resp['success'] != false && err.isEmpty;
+      return (ok: ok, error: err.isEmpty ? null : err);
+    } catch (e) {
+      _reportCaught('DELETE_WORKTREE', e);
+      return (ok: false, error: e.toString());
+    }
+  }
+
+  /// Checks out a commit via `CheckoutCommit`.
+  Future<({bool ok, String? error})> checkoutCommit(
+    String commitId, {
+    String? workspaceUri,
+    String? mode,
+  }) async {
+    final cid = commitId.trim();
+    final ws = (workspaceUri ?? _effectiveVcsWorkspaceUri ?? '').trim();
+    if (cid.isEmpty || ws.isEmpty || !_session.serverStatus.isRunning) {
+      return (ok: false, error: 'Workspace or commit ID missing.');
+    }
+    try {
+      await _rpc('CheckoutCommit', {
+        'workspaceUri': ws,
+        'commitId': cid,
+        'mode': ?mode,
+      });
+      return (ok: true, error: null);
+    } catch (e) {
+      _reportCaught('CHECKOUT_COMMIT', e);
+      return (ok: false, error: e.toString());
+    }
+  }
+
+  /// Fetches repository branch metadata via `GetRepoInfos`.
+  Future<List<RepoInfoItem>> getRepoInfos(List<String> repoUris) async {
+    final cleaned = repoUris
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (cleaned.isEmpty || !_session.serverStatus.isRunning) return const [];
+    try {
+      final resp = await _rpc('GetRepoInfos', {'repoUris': cleaned});
+      final raw = resp['repos'] as List<dynamic>? ?? const [];
+      return List<RepoInfoItem>.unmodifiable(
+        raw.whereType<Map<String, dynamic>>().map(RepoInfoItem.fromJson),
+      );
+    } catch (e) {
+      _reportCaught('GET_REPO_INFOS', e, null, 'DEBUG');
+      return const [];
+    }
+  }
 }

@@ -484,3 +484,47 @@ class LspHoverResult {
     );
   }
 }
+
+class RepoInfoItem {
+  const RepoInfoItem({
+    required this.repoUri,
+    this.defaultBranch = '',
+    this.currentBranch = '',
+    this.branches = const [],
+  });
+
+  final String repoUri;
+  final String defaultBranch;
+  final String currentBranch;
+  final List<String> branches;
+
+  factory RepoInfoItem.fromJson(Map<String, dynamic> json) {
+    final rawBranches = json['branches'] as List<dynamic>? ?? const [];
+    final branches = <String>[];
+    for (final b in rawBranches) {
+      if (b is Map) {
+        final name = (b['name'] ?? '').toString().trim();
+        if (name.isNotEmpty) branches.add(name);
+      } else if (b is String && b.trim().isNotEmpty) {
+        branches.add(b.trim());
+      }
+    }
+    final defaultBranch =
+        (json['defaultBranch'] ?? json['default_branch'] ?? '')
+            .toString()
+            .trim();
+    return RepoInfoItem(
+      repoUri: (json['repoUri'] ?? json['uri'] ?? '').toString().trim(),
+      defaultBranch: defaultBranch.isNotEmpty
+          ? defaultBranch
+          : (branches.contains('main')
+                ? 'main'
+                : (branches.contains('master') ? 'master' : '')),
+      currentBranch:
+          (json['currentBranch'] ?? json['current_branch'] ?? '')
+              .toString()
+              .trim(),
+      branches: List<String>.unmodifiable(branches),
+    );
+  }
+}

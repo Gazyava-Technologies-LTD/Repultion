@@ -290,6 +290,27 @@ mixin WorkspaceApi {
     List<GitHubPullRequestRef> refs,
   ) => gitService.getGitHubPullRequests(refs);
 
+  Future<({bool ok, String? error})> deleteWorktree({
+    required String worktreeDirUri,
+    String? repoUri,
+  }) => gitService.deleteWorktree(
+    worktreeDirUri: worktreeDirUri,
+    repoUri: repoUri,
+  );
+
+  Future<({bool ok, String? error})> checkoutCommit(
+    String commitId, {
+    String? workspaceUri,
+    String? mode,
+  }) => gitService.checkoutCommit(
+    commitId,
+    workspaceUri: workspaceUri,
+    mode: mode,
+  );
+
+  Future<List<RepoInfoItem>> getRepoInfos(List<String> repoUris) =>
+      gitService.getRepoInfos(repoUris);
+
   Future<bool> revertFileDiff(FileDiffItem diff, {String? patched}) =>
       reviewService.revertFileDiff(diff, patched: patched);
 

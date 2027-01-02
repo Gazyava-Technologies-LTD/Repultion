@@ -2430,6 +2430,38 @@ class ChatController {
     }
   }
 
+  /// Fetches the diff for a specific code-action step via `GetCodeActionDiff`.
+  Future<FileDiffItem?> getCodeActionDiff(
+    int stepIndex, {
+    String? cascadeId,
+  }) async {
+    final id = (cascadeId ?? _state.activeCascadeId)?.trim();
+    if (id == null ||
+        id.isEmpty ||
+        stepIndex < 0 ||
+        !_session.serverStatus.isRunning) {
+      return null;
+    }
+    try {
+      final resp = await _rpc('GetCodeActionDiff', {
+        'cascadeId': id,
+        'stepIndex': stepIndex,
+      });
+      final rawDiff =
+          (resp['diff'] ?? resp['fileDiff'] ?? resp) as Map<String, dynamic>?;
+      if (rawDiff == null) return null;
+      final item = FileDiffItem.fromJson(rawDiff);
+      return item.uri.isEmpty &&
+              item.originalContent.isEmpty &&
+              item.modifiedContent.isEmpty
+          ? null
+          : item;
+    } catch (e) {
+      _reportCaught('GET_CODE_ACTION_DIFF', e, null, 'DEBUG');
+      return null;
+    }
+  }
+
   void resetConversationState() {
     _state.projects = const [];
     _state.conversationRefreshRequest++;

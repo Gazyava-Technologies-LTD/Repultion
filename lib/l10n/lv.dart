@@ -1992,4 +1992,9 @@ const latvian = <String, String>{
   'Open in extra pane': 'Atvērt papildu panelī',
   'Additional conversations ({0})': 'Papildu sarunas ({0})',
   'Focus in Split View': 'Fokusēt dalītajā skatā',
+  'Checkout commit': 'Pārslēgties uz komitu',
+  'Checked out commit {0}': 'Pārslēgts uz komitu {0}',
+  'Checkout failed': 'Neizdevās pārslēgties',
+  'Delete worktree': 'Dzēst worktree',
+  'Delete worktree?': 'Dzēst worktree?',
 };
