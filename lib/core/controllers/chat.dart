@@ -58,6 +58,7 @@ class ChatController {
     required this._callExportConversationMarkdown,
     required this._refreshSlashCommands,
     this._onActiveConversationChanged,
+    this._readDraftLocalPermissionPreset,
     this._promoteDraftPermissionPreset,
     DateTime Function()? interactionNow,
     Duration? interactionAnswerTimeout,
@@ -113,7 +114,9 @@ class ChatController {
   final Future<String?> Function(String) _callExportConversationMarkdown;
   final Future<void> Function() _refreshSlashCommands;
   final void Function(String? nextCascadeId)? _onActiveConversationChanged;
-  final void Function(String cascadeId)? _promoteDraftPermissionPreset;
+  final String? Function()? _readDraftLocalPermissionPreset;
+  final void Function(String cascadeId, String? draftPreset)?
+  _promoteDraftPermissionPreset;
   final DateTime Function() _interactionNow;
   final Duration _interactionAnswerTimeout;
   String? _pendingDraftPromotionCascadeId;
@@ -974,6 +977,9 @@ class ChatController {
     final sourceDraft = _state.activeCascadeId == null
         ? _drafts.captureChatDraft()
         : null;
+    final capturedDraftPermissionPreset = _state.activeCascadeId == null
+        ? _readDraftLocalPermissionPreset?.call()
+        : null;
     try {
       final isCloud = _session.settings.executionMode == 'cloud';
       final CloudEnvironmentInfo? selectedCloudEnv =
@@ -1023,7 +1029,7 @@ class ChatController {
         _state.recordTrajectoryId(id, trajId);
         _state.seedConversationModel(id, selModel);
         _state.promoteDraftOrchestratorExecutor(id);
-        _promoteDraftPermissionPreset?.call(id);
+        _promoteDraftPermissionPreset?.call(id, capturedDraftPermissionPreset);
         final now = DateTime.now();
         final projectId =
             (proj != null &&

@@ -187,6 +187,9 @@ class WorkspaceController {
   }
 
   /// Reads a Cloud/SSH file via chunked `ReadFile` (up to 200 MB).
+  /// When [fileUri] matches the currently opened preview, uses its captured
+  /// source scope (serverContext, Cloud conversationId, SSH remoteId) so
+  /// switching chats or hosts never silently reads from a different source.
   Future<({bool ok, Uint8List? bytes, String? error})> readRemoteFileBytes(
     String fileUri,
   ) async {
@@ -201,10 +204,48 @@ class WorkspaceController {
     final normalizedUri = parsed.cleanUri.startsWith('file://')
         ? parsed.cleanUri
         : pathToFileUri(path);
+    final matchesOpened =
+        openedFileUri != null && fileKey(openedFileUri!) == fileKey(normalizedUri);
+    String? cloudOverride;
+    String? remoteOverride;
+    var useOverrides = false;
+    if (matchesOpened && openedFileSourceScope != null) {
+      if (openedFileServerContext != null &&
+          openedFileServerContext != _session.serverContext) {
+        return (
+          ok: false,
+          bytes: null,
+          error: 'Cannot download file because the active host changed.',
+        );
+      }
+      if (openedFileRemoteId != _session.activeRemoteId) {
+        return (
+          ok: false,
+          bytes: null,
+          error: 'Cannot download file because the active remote host changed.',
+        );
+      }
+      if (openedFileFromCloud) {
+        cloudOverride = openedFileCloudId;
+        remoteOverride = openedFileRemoteId;
+        useOverrides = true;
+      } else if (openedFileSourceScope == 'local' &&
+          activeCloudConversationId != null) {
+        return (
+          ok: false,
+          bytes: null,
+          error:
+              'Cannot download local file from an active Cloud conversation.',
+        );
+      }
+    }
     try {
       final bytes = await _readServerFile(
         normalizedUri,
         maxBytes: maxRemoteDownloadBytes,
+        cloudIdOverride: cloudOverride,
+        remoteIdOverride: remoteOverride,
+        useOverrides: useOverrides,
       );
       if (bytes == null) {
         return (ok: false, bytes: null, error: 'File content is unavailable.');
@@ -297,6 +338,9 @@ class WorkspaceController {
   String? openedFileTarget;
   bool openedFileRemote = false;
   bool openedFileFromCloud = false;
+  int? openedFileServerContext;
+  String? openedFileCloudId;
+  String? openedFileRemoteId;
   String? openedFileSourceScope;
   bool openedFileReadOnlyEncoding = false;
 
@@ -456,10 +500,19 @@ class WorkspaceController {
           ? _callIsFileDirty(openedFileUri!)
           : fileEdits.containsKey(_openedFileEditKey));
 
+  bool get isOpenedFileContextCurrent =>
+      openedFileUri != null &&
+      openedFileSourceScope != null &&
+      openedFileServerContext == _session.serverContext &&
+      openedFileSourceScope == _currentFileSourceScope();
+
   bool get openedFileReadOnly =>
       openedFileReadOnlyEncoding ||
       openedFileFromCloud ||
-      activeCloudConversationId != null;
+      activeCloudConversationId != null ||
+      (openedFileUri != null &&
+          openedFileSourceScope != null &&
+          !isOpenedFileContextCurrent);
 
   bool get savingOpenedFile =>
       openedFileUri != null &&
@@ -585,7 +638,7 @@ class WorkspaceController {
 
   bool get hasVcsWatch => _vcsStreamId != null;
 
-  void resetWorkspaceWatch() {
+  void resetWorkspaceWatch({bool closePreview = false}) {
     workspaceGeneration++;
     gitRoots.clear();
     resolvedWorkspaceKeys.clear();
@@ -596,6 +649,11 @@ class WorkspaceController {
     _vcsConversationId = null;
     _vcsState = const VcsState();
     _urlArtifactCache.clear();
+    if (closePreview) {
+      // Close active preview on host/profile switch while preserving scoped
+      // dirty drafts in fileEdits so no unsaved edits are lost or cross-written.
+      closeOpenedFile();
+    }
     if (stream != null) _stopWatch(stream);
     _releaseInactiveCaches();
   }
@@ -889,6 +947,9 @@ class WorkspaceController {
     openedFileTarget = null;
     openedFileRemote = false;
     openedFileFromCloud = false;
+    openedFileServerContext = null;
+    openedFileCloudId = null;
+    openedFileRemoteId = null;
     openedFileSourceScope = null;
     openedFileReadOnlyEncoding = false;
     _notify({ChangeSlice.workspace});
@@ -1030,6 +1091,9 @@ class WorkspaceController {
       openedFileContent = latestEdit?.text ?? decoded.text;
       openedFileReadOnlyEncoding = decoded.readOnlyEncoding;
       openedFileFromCloud = cloudId != null;
+      openedFileServerContext = serverContext;
+      openedFileCloudId = cloudId;
+      openedFileRemoteId = openRemoteId;
       openedFileSourceScope = openScope;
       openedFileBase = effectiveBase;
       openedFileTarget = latestEdit == null ? target : latestEdit.target;
@@ -1065,7 +1129,7 @@ class WorkspaceController {
     } catch (e) {
       if (isCurrent()) {
         final opened = openedFileUri;
-        lastOpenKey = opened == null ? null : fileKey(opened);
+        lastOpenKey = opened == null ? null : _openedFileEditKey;
         _session.lastError = e.toString();
         _notify({});
       }
@@ -1147,6 +1211,15 @@ class WorkspaceController {
       _notify({});
       return;
     }
+    final capturedScope = openedFileSourceScope ?? _currentFileSourceScope();
+    if ((openedFileServerContext != null &&
+            openedFileServerContext != _session.serverContext) ||
+        capturedScope != _currentFileSourceScope()) {
+      _session.lastError =
+          'Cannot save file because the active host or conversation context changed.';
+      _notify({});
+      return;
+    }
     if (gitWorkingTreeBusy) {
       _session.lastError =
           'Git operation in progress, try again when it finishes.';
@@ -1167,39 +1240,77 @@ class WorkspaceController {
     }
     savingTargets.add(writeTarget);
     final serverContext = _session.serverContext;
+    final capturedRemoteId = openedFileRemoteId;
+    final isRemoteHost =
+        (capturedRemoteId != null && capturedRemoteId.isNotEmpty) ||
+        capturedScope.startsWith('remote:');
     _notify({ChangeSlice.workspace});
     try {
       final path = fileUriToPath(uri);
-      final file = File(path);
-      var target = await fileTargetKey(path);
-      var disk = await readWorkingFile(file);
-      var remote = false;
-      if (edit.remote && disk == null) {
-        final serverBytes = await _readServerFile(uri);
-        if (_session.disposed || serverContext != _session.serverContext) {
+      String target;
+      List<int>? disk;
+      bool remote;
+      if (isRemoteHost) {
+        // SSH remote files are scoped strictly to the remote backend and must
+        // never stat/read local filesystem paths that happen to share the path.
+        target = editKeyFor(path, scope: capturedScope);
+        disk = await _readServerFile(
+          uri,
+          remoteIdOverride: capturedRemoteId,
+          useOverrides: true,
+        );
+        if (_session.disposed ||
+            serverContext != _session.serverContext ||
+            capturedScope != _currentFileSourceScope()) {
           return;
         }
+        remote = true;
+        if (!edit.remote || target != edit.target || !listEquals(disk, edit.base)) {
+          fileConflicts[key] = (disk: disk, target: target, remote: true);
+          _session.lastError =
+              'File changed on disk. Compare with your edits before saving.';
+          return;
+        }
+      } else {
+        final file = File(path);
         target = await fileTargetKey(path);
         disk = await readWorkingFile(file);
-        remote = disk == null;
-        disk ??= serverBytes;
-      }
-      final currentTarget = await fileTargetKey(path);
-      if (_session.disposed || serverContext != _session.serverContext) {
-        return;
-      }
-      if (currentTarget != target ||
-          remote != edit.remote ||
-          target != edit.target ||
-          !listEquals(disk, edit.base)) {
-        fileConflicts[key] = (disk: disk, target: target, remote: remote);
-        _session.lastError =
-            'File changed on disk. Compare with your edits before saving.';
-        return;
+        remote = false;
+        if (edit.remote && disk == null) {
+          final serverBytes = await _readServerFile(uri);
+          if (_session.disposed ||
+              serverContext != _session.serverContext ||
+              capturedScope != _currentFileSourceScope()) {
+            return;
+          }
+          target = await fileTargetKey(path);
+          disk = await readWorkingFile(file);
+          remote = disk == null;
+          disk ??= serverBytes;
+        }
+        final currentTarget = await fileTargetKey(path);
+        if (_session.disposed ||
+            serverContext != _session.serverContext ||
+            capturedScope != _currentFileSourceScope()) {
+          return;
+        }
+        if (currentTarget != target ||
+            remote != edit.remote ||
+            target != edit.target ||
+            !listEquals(disk, edit.base)) {
+          fileConflicts[key] = (disk: disk, target: target, remote: remote);
+          _session.lastError =
+              'File changed on disk. Compare with your edits before saving.';
+          return;
+        }
       }
       final textForWrite = _textForWrite(edit.text, edit.prependBom);
       await _rpc('WriteFile', {'uri': uri, 'content': textForWrite});
-      if (_session.disposed || serverContext != _session.serverContext) return;
+      if (_session.disposed ||
+          serverContext != _session.serverContext ||
+          capturedScope != _currentFileSourceScope()) {
+        return;
+      }
       if (lastOpenKey == key) currentWorkingTreeRevision++;
       final base = utf8.encode(textForWrite);
       final latest = fileEdits[key] ?? edit;
@@ -1245,7 +1356,7 @@ class WorkspaceController {
         if (latest != null &&
             _matchesEditBase(latest.text, latest.base, latest.prependBom)) {
           if (openedFileUri != null &&
-              fileKey(openedFileUri!) == key &&
+              _openedFileEditKey == key &&
               latest.prependBom != _hasUtf8Bom(latest.base)) {
             openedFileContent = decodeFileContent(latest.base).text;
           }
@@ -1289,10 +1400,13 @@ class WorkspaceController {
   Future<List<int>?> _readServerFile(
     String uri, {
     int maxBytes = maxTextPreviewBytes,
+    String? cloudIdOverride,
+    String? remoteIdOverride,
+    bool useOverrides = false,
   }) async {
     final serverContext = _session.serverContext;
-    final cloudId = _activeCloudConversationId;
-    final remoteId = _session.activeRemoteId;
+    final cloudId = useOverrides ? cloudIdOverride : _activeCloudConversationId;
+    final remoteId = useOverrides ? remoteIdOverride : _session.activeRemoteId;
     final builder = BytesBuilder(copy: false);
     var totalBytes = 0;
     const maxChunks = 256;
@@ -1316,8 +1430,8 @@ class WorkspaceController {
       }
       if (_session.disposed ||
           serverContext != _session.serverContext ||
-          cloudId != _activeCloudConversationId ||
-          remoteId != _session.activeRemoteId) {
+          remoteId != _session.activeRemoteId ||
+          (!useOverrides && cloudId != _activeCloudConversationId)) {
         throw StateError('File read cancelled because the active session changed.');
       }
       final content = response['content']?.toString();

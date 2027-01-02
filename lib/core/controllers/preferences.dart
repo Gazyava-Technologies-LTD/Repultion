@@ -90,24 +90,30 @@ class ServerPreferences {
   String? _cloudUnavailableReason;
   final Map<String, String> _convLocalPermissionPresets = {};
   final Map<String, Future<void>> _pendingConvPermissionSync = {};
+  final Map<String, Future<void>> _convPermissionSyncChain = {};
+  final Map<String, int> _convPermissionSyncGen = {};
   final Map<String, String> _syncedConvPermissionPresets = {};
-  Future<void> _globalPresetWriteChain = Future<void>.value();
+  Future<void>? _globalPresetWriteChain;
   ({int context, Future<void> future})? _inFlightGlobalPresetWrite;
+  ({int context, String desiredPreset, String error})?
+  _unconfirmedBackendPermissionSync;
+
+  String? get draftLocalPermissionPreset =>
+      _state.activeCascadeId == null ? _state.localPermissionPreset : null;
 
   String? localPermissionPresetFor(String? cascadeId) =>
       (cascadeId == null || cascadeId.isEmpty)
       ? null
       : _convLocalPermissionPresets[cascadeId];
 
-  /// Promotes a draft's conversation-local permission override (`activeCascadeId
-  /// == null`) onto the newly created [cascadeId] right after `StartCascade` so
-  /// pre-send sync applies `UpdateConversationAnnotations` for that chat.
-  void promoteDraftPermissionPreset(String cascadeId) {
-    if (cascadeId.isEmpty) return;
-    final draftPreset = _state.localPermissionPreset;
-    if (draftPreset != null &&
-        draftPreset.isNotEmpty &&
-        !_convLocalPermissionPresets.containsKey(cascadeId)) {
+  /// Promotes a draft's captured local permission override (`activeCascadeId
+  /// == null` before `StartCascade`) onto the newly created [cascadeId] so
+  /// pre-send sync applies `UpdateConversationAnnotations` for that chat
+  /// without reading whatever live conversation the user switched to while
+  /// `StartCascade` was in flight.
+  void promoteDraftPermissionPreset(String cascadeId, String? draftPreset) {
+    if (cascadeId.isEmpty || draftPreset == null || draftPreset.isEmpty) return;
+    if (!_convLocalPermissionPresets.containsKey(cascadeId)) {
       _convLocalPermissionPresets[cascadeId] = draftPreset;
     }
   }
@@ -146,24 +152,44 @@ class ServerPreferences {
     _cloudUnavailableReason = null;
     _convLocalPermissionPresets.clear();
     _pendingConvPermissionSync.clear();
+    _convPermissionSyncChain.clear();
+    _convPermissionSyncGen.clear();
     _syncedConvPermissionPresets.clear();
     _inFlightGlobalPresetWrite = null;
+    _unconfirmedBackendPermissionSync = null;
   }
 
-  Future<void> _enqueueJetboxWrite(Future<void> Function() action) {
+  Future<void> _enqueueGlobalPresetWrite(
+    int context,
+    Future<void> Function() action,
+  ) {
     final prev = _globalPresetWriteChain;
+    ({int context, Future<void> future})? record;
     final next = () async {
-      await prev;
-      await action();
+      if (prev != null) await prev;
+      try {
+        await action();
+      } finally {
+        if (record != null && identical(_inFlightGlobalPresetWrite, record)) {
+          _inFlightGlobalPresetWrite = null;
+        }
+      }
     }();
-    final tail = () async {
+    Future<void>? tail;
+    tail = () async {
       try {
         await next;
       } catch (e) {
         _reportCaught('PERMISSIONS_GLOBAL_CHAIN', e, null, 'DEBUG');
+      } finally {
+        if (identical(_globalPresetWriteChain, tail)) {
+          _globalPresetWriteChain = null;
+        }
       }
     }();
     _globalPresetWriteChain = tail;
+    record = (context: context, future: next);
+    _inFlightGlobalPresetWrite = record;
     return next;
   }
 
@@ -360,9 +386,10 @@ class ServerPreferences {
           _session.disposed ||
           context != _session.serverContext ||
           request != _permissionPresetRequest;
-      ({int context, Future<void> future})? record;
-      final globalFuture = () async {
-        try {
+      try {
+        await _enqueueGlobalPresetWrite(context, () async {
+          if (isStale()) return;
+          final previousConfirmed = _confirmedGlobalPermissionPreset;
           var cloudRpcSucceeded = false;
           try {
             await rpc('UpdatePermissionSettings', {'preset': preset});
@@ -375,22 +402,57 @@ class ServerPreferences {
           if (isStale()) return;
           // UpdatePermissionSettings routes to cloudproxy (BACKEND_TYPE_REMOTE_AICODE)
           // on language_server 2.x and never writes local/SSH jetbox_state_store.
-          // Serialize Jetbox writes and fail closed on real errors so the UI
-          // never confirms a preset that the target local/SSH backend rejected.
-          await _enqueueJetboxWrite(() async {
-            if (isStale()) return;
-            try {
-              await _writePermissionPresetToJetbox(preset);
-            } catch (e) {
-              final allowSkipJetbox =
-                  cloudRpcSucceeded && _isUnsupportedPermissionRpcError(e);
-              if (!allowSkipJetbox) rethrow;
-              _reportCaught('PERMISSIONS_JETBOX_SYNC', e, null, 'DEBUG');
+          // Fail closed on real Jetbox errors, and compensate cloud settings if
+          // cloud succeeded while Jetbox failed so both stores stay consistent.
+          try {
+            await _writePermissionPresetToJetbox(preset);
+          } catch (e) {
+            final allowSkipJetbox =
+                cloudRpcSucceeded && _isUnsupportedPermissionRpcError(e);
+            if (!allowSkipJetbox) {
+              if (cloudRpcSucceeded &&
+                  !_session.disposed &&
+                  context == _session.serverContext) {
+                var rollbackSucceeded = false;
+                if (previousConfirmed.isNotEmpty &&
+                    previousConfirmed !=
+                        'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
+                  try {
+                    await rpc('UpdatePermissionSettings', {
+                      'preset': previousConfirmed,
+                    });
+                    rollbackSucceeded = true;
+                  } catch (rollbackError) {
+                    _reportCaught(
+                      'PERMISSIONS_CLOUD_ROLLBACK',
+                      rollbackError,
+                      null,
+                      'WARN',
+                    );
+                  }
+                }
+                if (!rollbackSucceeded &&
+                    !_session.disposed &&
+                    context == _session.serverContext) {
+                  _hasServerConfirmedGlobalPreset = false;
+                  _unconfirmedBackendPermissionSync = (
+                    context: context,
+                    desiredPreset: previousConfirmed,
+                    error:
+                        'Cloud and local permission settings are out of sync after failed save: ${userMessage(e)}',
+                  );
+                }
+              }
+              rethrow;
             }
-          });
+            _reportCaught('PERMISSIONS_JETBOX_SYNC', e, null, 'DEBUG');
+          }
           if (isStale()) return;
           _confirmedGlobalPermissionPreset = preset;
           _hasServerConfirmedGlobalPreset = true;
+          if (_unconfirmedBackendPermissionSync?.context == context) {
+            _unconfirmedBackendPermissionSync = null;
+          }
           if (_pendingLocalRollback?.request == request) {
             _pendingLocalRollback = null;
           }
@@ -409,16 +471,7 @@ class ServerPreferences {
           } else if (_session.activeRemoteId == null) {
             unawaited(loadGeminiUserSettings());
           }
-        } finally {
-          if (record != null && identical(_inFlightGlobalPresetWrite, record)) {
-            _inFlightGlobalPresetWrite = null;
-          }
-        }
-      }();
-      record = (context: context, future: globalFuture);
-      _inFlightGlobalPresetWrite = record;
-      try {
-        await globalFuture;
+        });
       } catch (e) {
         if (isStale()) return;
         final shouldRollbackLocal = _pendingLocalRollback?.request == request;
@@ -613,35 +666,92 @@ class ServerPreferences {
   }
 
   /// Ensures any conversation-scoped permission override belonging specifically
-  /// to [cascadeId] (plus any in-flight global preset write for the current
-  /// backend) is confirmed before `SendUserCascadeMessage` executes. Returns
-  /// `null` synchronously when no sync is needed so ordinary sends add zero
-  /// latency. Never reads another conversation's local override and never
+  /// to [cascadeId] (plus any in-flight or unconfirmed global preset write for
+  /// the current backend) is confirmed before `SendUserCascadeMessage` executes.
+  /// Returns `null` synchronously when no sync is needed so ordinary sends add
+  /// zero latency. Never reads another conversation's local override and never
   /// widens a conversation-scoped override to global Jetbox settings.
   Future<void>? ensureConversationPermissionSynced(String cascadeId) {
     if (_session.disposed || !_session.serverStatus.isRunning) return null;
-    final inFlightGlobal =
+    final context = _session.serverContext;
+    Future<void>? globalFuture =
         _inFlightGlobalPresetWrite != null &&
-            _inFlightGlobalPresetWrite!.context == _session.serverContext
+            _inFlightGlobalPresetWrite!.context == context
         ? _inFlightGlobalPresetWrite!.future
         : null;
+    final unconfirmed = _unconfirmedBackendPermissionSync;
+    if (globalFuture == null &&
+        unconfirmed != null &&
+        unconfirmed.context == context) {
+      globalFuture = _reconcileUnconfirmedBackendPermissionSync(
+        context,
+        unconfirmed.desiredPreset,
+      );
+    }
     final pending = _pendingConvPermissionSync[cascadeId];
     final convPreset = _convLocalPermissionPresets[cascadeId];
     Future<void>? convFuture;
     if (convPreset != null && convPreset.isNotEmpty) {
       if (_syncedConvPermissionPresets[cascadeId] != convPreset ||
           pending != null) {
-        convFuture = pending ?? _startConversationPermissionSync(
-          cascadeId,
-          convPreset,
-        );
+        convFuture =
+            pending ??
+            _startConversationPermissionSync(cascadeId, convPreset);
       }
     } else {
       convFuture = pending;
     }
-    if (inFlightGlobal == null) return convFuture;
-    if (convFuture == null) return inFlightGlobal;
-    return Future.wait([inFlightGlobal, convFuture]).then((_) {});
+    if (globalFuture == null) return convFuture;
+    if (convFuture == null) return globalFuture;
+    return Future.wait([globalFuture, convFuture]).then((_) {});
+  }
+
+  Future<void> _reconcileUnconfirmedBackendPermissionSync(
+    int context,
+    String desiredPreset,
+  ) {
+    return _enqueueGlobalPresetWrite(context, () async {
+      if (_session.disposed ||
+          !_session.serverStatus.isRunning ||
+          context != _session.serverContext) {
+        throw StateError('Server context changed before confirming permissions.');
+      }
+      final current = _unconfirmedBackendPermissionSync;
+      if (current == null || current.context != context) return;
+      final preset = desiredPreset.isNotEmpty
+          ? desiredPreset
+          : _globalPermissionPreset;
+      if (preset.isEmpty || preset == 'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
+        throw StateError(current.error);
+      }
+      var cloudSucceeded = false;
+      try {
+        await rpc('UpdatePermissionSettings', {'preset': preset});
+        cloudSucceeded = true;
+      } catch (e) {
+        if (!_isUnsupportedPermissionRpcError(e)) rethrow;
+      }
+      if (_session.disposed || context != _session.serverContext) {
+        throw StateError('Server context changed before confirming permissions.');
+      }
+      try {
+        await _writePermissionPresetToJetbox(preset);
+      } catch (e) {
+        final allowSkipJetbox =
+            cloudSucceeded && _isUnsupportedPermissionRpcError(e);
+        if (!allowSkipJetbox) rethrow;
+      }
+      if (_session.disposed || context != _session.serverContext) {
+        throw StateError('Server context changed before confirming permissions.');
+      }
+      _confirmedGlobalPermissionPreset = preset;
+      _globalPermissionPreset = preset;
+      _hasServerConfirmedGlobalPreset = true;
+      if (_unconfirmedBackendPermissionSync?.context == context) {
+        _unconfirmedBackendPermissionSync = null;
+      }
+      _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
+    });
   }
 
   Future<void> _startConversationPermissionSync(
@@ -649,9 +759,20 @@ class ServerPreferences {
     String preset, {
     bool ignoreErrors = false,
   }) {
+    final context = _session.serverContext;
+    final gen = (_convPermissionSyncGen[cascadeId] ?? 0) + 1;
+    _convPermissionSyncGen[cascadeId] = gen;
+    final prev = _convPermissionSyncChain[cascadeId];
     Future<void>? future;
     future = () async {
+      if (prev != null) await prev;
       try {
+        if (_session.disposed ||
+            !_session.serverStatus.isRunning ||
+            context != _session.serverContext ||
+            gen != _convPermissionSyncGen[cascadeId]) {
+          return;
+        }
         await _syncConversationPermissionPreset(
           cascadeId,
           preset,
@@ -664,6 +785,19 @@ class ServerPreferences {
         }
       }
     }();
+    Future<void>? tail;
+    tail = () async {
+      try {
+        await future;
+      } catch (e) {
+        _reportCaught('PERMISSIONS_CONV_CHAIN', e, null, 'DEBUG');
+      } finally {
+        if (identical(_convPermissionSyncChain[cascadeId], tail)) {
+          _convPermissionSyncChain.remove(cascadeId);
+        }
+      }
+    }();
+    _convPermissionSyncChain[cascadeId] = tail;
     _pendingConvPermissionSync[cascadeId] = future;
     return future;
   }
@@ -710,7 +844,10 @@ class ServerPreferences {
     _pendingLocalRollback = null;
     _convLocalPermissionPresets.clear();
     _pendingConvPermissionSync.clear();
+    _convPermissionSyncChain.clear();
+    _convPermissionSyncGen.clear();
     _syncedConvPermissionPresets.clear();
+    _unconfirmedBackendPermissionSync = null;
     final remoteId = _session.activeRemoteId;
     if (remoteId == null || remoteId.isEmpty) {
       await refreshServerSettings();
@@ -725,16 +862,19 @@ class ServerPreferences {
         _session.disposed ||
         context != _session.serverContext ||
         request != _permissionPresetRequest;
-    ({int context, Future<void> future})? record;
-    final remoteSyncFuture = () async {
-      try {
+    _hasServerConfirmedGlobalPreset = false;
+    try {
+      await _enqueueGlobalPresetWrite(context, () async {
         if (isStale()) return;
         // Sync only the user's global preset so a chat-specific local override
         // (saveAsGlobal: false) never leaks into the SSH host's global settings.
         final desiredPreset = _globalPermissionPreset;
+        var targetPreset = desiredPreset;
+        var cloudRpcSucceeded = false;
+        var cloudUpdated = false;
+        var remotePreset = '';
+        Map<String, dynamic> ps = const {};
         try {
-          Map<String, dynamic> ps = const {};
-          var remotePreset = '';
           try {
             ps = await rpc('GetPermissionSettings');
             if (isStale()) return;
@@ -744,52 +884,92 @@ class ServerPreferences {
             if (!_isUnsupportedPermissionRpcError(e)) rethrow;
           }
           if (desiredPreset.isNotEmpty &&
-              desiredPreset != 'AGENT_PERMISSION_PRESET_UNSPECIFIED' &&
-              remotePreset != desiredPreset) {
-            try {
-              await rpc('UpdatePermissionSettings', {'preset': desiredPreset});
-            } catch (e) {
-              if (!_isUnsupportedPermissionRpcError(e)) rethrow;
+              desiredPreset != 'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
+            targetPreset = desiredPreset;
+            if (remotePreset != desiredPreset) {
+              try {
+                await rpc('UpdatePermissionSettings', {
+                  'preset': desiredPreset,
+                });
+                cloudRpcSucceeded = true;
+                cloudUpdated = true;
+              } catch (e) {
+                if (!_isUnsupportedPermissionRpcError(e)) rethrow;
+              }
+              if (isStale()) return;
+            } else {
+              cloudRpcSucceeded = true;
             }
-            if (isStale()) return;
-            _confirmedGlobalPermissionPreset = desiredPreset;
-            _globalPermissionPreset = desiredPreset;
-            _permissionSettingsRaw = {...ps, 'globalPreset': desiredPreset};
           } else if (remotePreset.isNotEmpty &&
               remotePreset != 'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
-            _confirmedGlobalPermissionPreset = remotePreset;
-            _globalPermissionPreset = remotePreset;
+            targetPreset = remotePreset;
+            cloudRpcSucceeded = true;
           }
           // GetPermissionSettings/UpdatePermissionSettings route to cloudproxy on
           // language_server 2.x, so remotePreset matching desiredPreset only proves
           // cloud settings match — the SSH host's own jetbox_state_store can still
-          // hold its default approval policy. Always sync JetboxWriteState on SSH.
-          final jetboxPreset = _globalPermissionPreset;
-          if (jetboxPreset.isNotEmpty &&
-              jetboxPreset != 'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
+          // hold its default approval policy. Always confirm JetboxWriteState on SSH
+          // BEFORE marking the backend preset confirmed.
+          if (targetPreset.isNotEmpty &&
+              targetPreset != 'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
             if (isStale()) return;
-            await _enqueueJetboxWrite(() async {
-              if (isStale()) return;
-              try {
-                await _writePermissionPresetToJetbox(jetboxPreset);
-              } catch (e) {
-                _reportCaught('PERMISSIONS_JETBOX_REMOTE_SYNC', e, null, 'DEBUG');
+            try {
+              await _writePermissionPresetToJetbox(targetPreset);
+            } catch (e) {
+              final allowSkipJetbox =
+                  cloudRpcSucceeded && _isUnsupportedPermissionRpcError(e);
+              if (!allowSkipJetbox) {
+                if (cloudUpdated &&
+                    remotePreset.isNotEmpty &&
+                    remotePreset != 'AGENT_PERMISSION_PRESET_UNSPECIFIED' &&
+                    !_session.disposed &&
+                    context == _session.serverContext) {
+                  try {
+                    await rpc('UpdatePermissionSettings', {
+                      'preset': remotePreset,
+                    });
+                  } catch (rollbackError) {
+                    _reportCaught(
+                      'PERMISSIONS_REMOTE_ROLLBACK',
+                      rollbackError,
+                      null,
+                      'WARN',
+                    );
+                  }
+                }
+                rethrow;
               }
-            });
+              _reportCaught('PERMISSIONS_JETBOX_REMOTE_SYNC', e, null, 'DEBUG');
+            }
             if (isStale()) return;
+            _confirmedGlobalPermissionPreset = targetPreset;
+            _globalPermissionPreset = targetPreset;
+            _permissionSettingsRaw = {...ps, 'globalPreset': targetPreset};
+            _hasServerConfirmedGlobalPreset = true;
+            if (_unconfirmedBackendPermissionSync?.context == context) {
+              _unconfirmedBackendPermissionSync = null;
+            }
           }
           _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
         } catch (e) {
-          _reportCaught('PERMISSIONS_REMOTE_SYNC', e, null, 'DEBUG');
+          if (!isStale()) {
+            _hasServerConfirmedGlobalPreset = false;
+            _unconfirmedBackendPermissionSync = (
+              context: context,
+              desiredPreset: targetPreset,
+              error:
+                  'Failed to sync permission preset for remote host: ${userMessage(e)}',
+            );
+            _session.lastError = _unconfirmedBackendPermissionSync!.error;
+            _notify({ChangeSlice.settings, ChangeSlice.mainConversation});
+          }
+          rethrow;
         }
-      } finally {
-        if (record != null && identical(_inFlightGlobalPresetWrite, record)) {
-          _inFlightGlobalPresetWrite = null;
-        }
-      }
-    }();
-    record = (context: context, future: remoteSyncFuture);
-    _inFlightGlobalPresetWrite = record;
-    await remoteSyncFuture;
+      });
+    } catch (e) {
+      // Keep selectRemoteHost resilient while leaving the send barrier armed via
+      // _unconfirmedBackendPermissionSync (and rejecting any concurrent waiter).
+      _reportCaught('PERMISSIONS_REMOTE_SYNC', e, null, 'DEBUG');
+    }
   }
 }

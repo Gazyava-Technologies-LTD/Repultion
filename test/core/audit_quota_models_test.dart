@@ -570,19 +570,21 @@ void main() {
         saveAsGlobal: false,
       );
 
-      // Overlapping failing A then B must restore confirmed AUTO and local REVIEW.
+      // Overlapping failing A then B (serialized on the wire) must restore
+      // confirmed AUTO and local REVIEW without rolling back B when stale A fails.
       final saveA = ctrl.setPermissionPreset(
         'AGENT_PERMISSION_PRESET_TURBO',
         saveAsGlobal: true,
       );
+      await pumpUntil(() => backend.heldReplies.length == 1);
       final saveB = ctrl.setPermissionPreset(
         'AGENT_PERMISSION_PRESET_MANUAL',
         saveAsGlobal: true,
       );
-      await pumpUntil(() => backend.heldReplies.length == 2);
 
       backend.releaseHeld(0, ok: false, error: 'A failed');
       await saveA;
+      await pumpUntil(() => backend.heldReplies.length == 2);
       backend.releaseHeld(1, ok: false, error: 'B failed');
       await saveB;
 

@@ -706,7 +706,7 @@ class AgyController extends ControllerNotifications
     _server.cancelFollowup();
     accountController.cancelModelsRetry();
     _streams.stopProfileWatches();
-    workspaceController.resetWorkspaceWatch();
+    workspaceController.resetWorkspaceWatch(closePreview: true);
     memrova.invalidateScope();
 
     accountController.resetProfile();
@@ -1006,6 +1006,8 @@ class AgyController extends ControllerNotifications
       workspaceController.syncVcsWatchForConversation();
       unawaited(syncLocalFocusHeartbeat());
     },
+    readDraftLocalPermissionPreset: () =>
+        serverPreferences.draftLocalPermissionPreset,
     promoteDraftPermissionPreset:
         serverPreferences.promoteDraftPermissionPreset,
     interactionNow: _interactionNow,
@@ -1383,7 +1385,7 @@ class AgyController extends ControllerNotifications
     _clearTransientRunState();
     _streams.stopProfileWatches();
     accountController.resetForRemoteSwitch();
-    workspaceController.resetWorkspaceWatch();
+    workspaceController.resetWorkspaceWatch(closePreview: true);
     chatController.resetConversationState();
     terminalController.resetTerminals();
     _streams.restoreSubscriptions(
