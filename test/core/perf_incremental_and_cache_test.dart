@@ -144,6 +144,16 @@ void main() {
           full2.idFor(fullEntries2[i]),
         );
       }
+
+      // Rolling back an optimistic userInput shrinks length back to stepStart
+      // and must not throw RangeError.
+      final optimistic = <ChatStep>[
+        ...withTurn3,
+        _step(-1, ChatStepKind.userInput, text: 'Optimistic'),
+      ];
+      incremental.entries(optimistic, optimistic, '');
+      final rolledBack = incremental.entries(withTurn3, withTurn3, '');
+      expect(rolledBack.length, fullEntries2.length);
     });
   });
 

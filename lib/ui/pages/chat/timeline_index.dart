@@ -304,6 +304,7 @@ class TimelineIndex {
     final entryStart = _lastTurnEntryStart;
     if (prevSteps != null &&
         stepStart > 0 &&
+        stepStart < steps.length &&
         entryStart > 0 &&
         entryStart <= _cachedTimelineEntries.length &&
         _prefixIdentical(prevSteps, steps, stepStart)) {
@@ -347,6 +348,7 @@ class TimelineIndex {
     final stepStart = _lastTurnChangeStepStart;
     if (prevSteps != null &&
         stepStart > 0 &&
+        stepStart < allSteps.length &&
         _prefixIdentical(prevSteps, allSteps, stepStart)) {
       final cutoffStepIndex = allSteps[stepStart].index;
       final nextStats = <int, TurnChanges>{
