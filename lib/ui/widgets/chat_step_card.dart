@@ -2992,6 +2992,7 @@ class _ToolPillHeader extends StatelessWidget {
                 });
 
     final stepDur = step.effectiveThinkingDuration;
+    final isMcp = step.kind == ChatStepKind.mcpTool;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       child: LayoutBuilder(
@@ -3003,7 +3004,9 @@ class _ToolPillHeader extends StatelessWidget {
           );
           return Row(
             children: [
-              if (isLive)
+              if (isMcp)
+                McpStepIndicator(isLive: isLive, size: 18)
+              else if (isLive)
                 ChatRunningIndicator(
                   size: 18,
                   strokeWidth: 2.3,
@@ -3012,6 +3015,13 @@ class _ToolPillHeader extends StatelessWidget {
               else
                 Icon(icon, size: 17, color: scheme.primary),
               const SizedBox(width: 10),
+              if (isMcp && step.mcpServerName.isNotEmpty) ...[
+                McpServerChip(
+                  serverName: step.mcpServerName,
+                  isLive: isLive,
+                ),
+                const SizedBox(width: 6),
+              ],
               ConstrainedBox(
                 constraints: BoxConstraints(
                   maxWidth: labelWidth * (step.subtitle.isEmpty ? 0.60 : 0.38),
@@ -3045,7 +3055,20 @@ class _ToolPillHeader extends StatelessWidget {
                 ),
               ] else
                 const Spacer(),
-              if (stepDur != null && !isLive) ...[
+              if (isMcp && isLive && step.startedAt != null) ...[
+                const SizedBox(width: 8),
+                ElapsedDurationLabel(
+                  active: true,
+                  label: () {
+                    final d = DateTime.now().difference(step.startedAt!);
+                    return d.inSeconds >= 1 ? formatThoughtDuration(d) : '';
+                  },
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: scheme.primary,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ] else if (stepDur != null && !isLive) ...[
                 const SizedBox(width: 8),
                 ConstrainedBox(
                   constraints: BoxConstraints(maxWidth: labelWidth * 0.15),
@@ -3338,6 +3361,167 @@ class _UrlArtifactCardState extends State<_UrlArtifactCard> {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Animated indicator for MCP tool steps (e.g. `rea`, `github`, `gdrive`):
+/// renders a smooth pulsing ring + spinning indicator while executing and
+/// morphs into a crisp MCP icon when done.
+class McpStepIndicator extends StatefulWidget {
+  const McpStepIndicator({
+    super.key,
+    required this.isLive,
+    this.size = 16,
+  });
+
+  final bool isLive;
+  final double size;
+
+  @override
+  State<McpStepIndicator> createState() => _McpStepIndicatorState();
+}
+
+class _McpStepIndicatorState extends State<McpStepIndicator>
+    with SingleTickerProviderStateMixin {
+  AnimationController? _pulseCtrl;
+
+  void _syncController(bool animate) {
+    if (animate) {
+      _pulseCtrl ??= AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 1100),
+      )..repeat(reverse: true);
+      if (!_pulseCtrl!.isAnimating) {
+        _pulseCtrl!.repeat(reverse: true);
+      }
+    } else {
+      _pulseCtrl?.stop();
+      _pulseCtrl?.dispose();
+      _pulseCtrl = null;
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncController(widget.isLive && !MediaQuery.disableAnimationsOf(context));
+  }
+
+  @override
+  void didUpdateWidget(covariant McpStepIndicator oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncController(widget.isLive && !MediaQuery.disableAnimationsOf(context));
+  }
+
+  @override
+  void dispose() {
+    _pulseCtrl?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final Widget content;
+    if (widget.isLive) {
+      final ctrl = _pulseCtrl;
+      content = ctrl != null
+          ? AnimatedBuilder(
+              key: const ValueKey('mcp_live'),
+              animation: ctrl,
+              builder: (context, child) {
+                final glowAlpha = 0.12 + 0.22 * Curves.easeInOut.transform(ctrl.value);
+                final scale = 0.96 + 0.08 * Curves.easeInOut.transform(ctrl.value);
+                return Transform.scale(
+                  scale: scale,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: scheme.primary.withValues(alpha: glowAlpha),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(2),
+                      child: child,
+                    ),
+                  ),
+                );
+              },
+              child: ChatRunningIndicator(
+                size: widget.size,
+                strokeWidth: 2.0,
+                color: scheme.primary,
+              ),
+            )
+          : ChatRunningIndicator(
+              key: const ValueKey('mcp_live_static'),
+              size: widget.size,
+              strokeWidth: 2.0,
+              color: scheme.primary,
+            );
+    } else {
+      content = Icon(
+        Symbols.extension_rounded,
+        key: const ValueKey('mcp_done'),
+        size: widget.size,
+        color: scheme.primary.withValues(alpha: 0.88),
+      );
+    }
+    return AnimatedSwitcher(
+      duration: reduced ? Duration.zero : ExpressiveMotion.durationFast,
+      switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+      switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+      child: content,
+    );
+  }
+}
+
+/// Compact server badge (`rea`, `context7`, etc.) with live pulse highlight
+/// while an MCP tool call is executing.
+class McpServerChip extends StatelessWidget {
+  const McpServerChip({
+    super.key,
+    required this.serverName,
+    required this.isLive,
+  });
+
+  final String serverName;
+  final bool isLive;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    return AnimatedContainer(
+      duration: reduced ? Duration.zero : ExpressiveMotion.durationFast,
+      curve: ExpressiveMotion.emphasizedDecelerate,
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+      decoration: BoxDecoration(
+        color: isLive
+            ? scheme.primaryContainer
+            : scheme.surfaceContainerHigh,
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.extraSmall),
+        border: Border.all(
+          color: isLive
+              ? scheme.primary.withValues(alpha: 0.45)
+              : scheme.outlineVariant.withValues(alpha: 0.35),
+        ),
+      ),
+      child: Text(
+        serverName,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: textTheme.labelSmall?.copyWith(
+          fontFamily: kCodeFontFamily,
+          fontSize: 10.5,
+          fontWeight: FontWeight.w600,
+          color: isLive
+              ? scheme.onPrimaryContainer
+              : scheme.onSurfaceVariant,
         ),
       ),
     );

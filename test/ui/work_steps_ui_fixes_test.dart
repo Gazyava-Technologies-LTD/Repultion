@@ -1,5 +1,6 @@
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/theme.dart';
+import 'package:agy_client/ui/widgets/chat_step_card.dart';
 import 'package:agy_client/ui/widgets/work_steps_group.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -104,6 +105,53 @@ void main() {
 
       expect(find.text("import json print(123)"), findsOneWidget);
       expect(find.text("@'"), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'MCP step renders live McpStepIndicator, server chip (rea), and progress message while running',
+    (tester) async {
+      final steps = [
+        ChatStep(
+          index: 2,
+          kind: ChatStepKind.mcpTool,
+          rawType: 'CORTEX_STEP_TYPE_MCP_TOOL',
+          status: 'CORTEX_STEP_STATUS_RUNNING',
+          title: 'analyze_function',
+          text: 'sub_140001000',
+          mcpServerName: 'rea',
+          mcpToolName: 'analyze_function',
+          mcpProgressMessage: 'Decompiling CFG…',
+        ),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAgyTheme(
+            brightness: Brightness.dark,
+            seedColor: const Color(kAgyDefaultSeedArgb),
+          ),
+          home: Scaffold(
+            body: SizedBox(
+              width: 600,
+              child: WorkStepsGroupCard(
+                steps: steps,
+                showThinking: true,
+                codeFontSize: 13,
+                isActiveTurn: true,
+                conversationRunning: true,
+                focusTitle: 'Analyzing binary',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.byType(McpStepIndicator), findsOneWidget);
+      expect(find.byType(McpServerChip), findsOneWidget);
+      expect(find.text('rea'), findsOneWidget);
+      expect(find.text('Decompiling CFG…'), findsOneWidget);
     },
   );
 }

@@ -11,7 +11,12 @@ import '../../core/models.dart';
 import '../theme.dart' show kCodeFontFamily;
 import 'agy_animated_size.dart';
 import 'ansi_terminal_view.dart' show parseAnsiToTextSpans;
-import 'chat_step_card.dart' show ChatRunningIndicator, ElapsedDurationLabel;
+import 'chat_step_card.dart'
+    show
+        ChatRunningIndicator,
+        ElapsedDurationLabel,
+        McpServerChip,
+        McpStepIndicator;
 import 'code_syntax.dart' show diffAddedForeground, diffRemovedForeground;
 import 'file_icon.dart';
 
@@ -181,6 +186,13 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
           context.tr('Editing {0}…', [running.text]),
         ChatStepKind.viewFile when running.text.isNotEmpty =>
           context.tr('Reading {0}…', [running.text]),
+        ChatStepKind.mcpTool => context.tr('Running {0}…', [
+          running.mcpServerName.isNotEmpty && running.mcpToolName.isNotEmpty
+              ? '${running.mcpServerName}:${running.mcpToolName}'
+              : (running.mcpToolName.isNotEmpty
+                    ? running.mcpToolName
+                    : running.title),
+        ]),
         _ => context.tr('Working…'),
       };
       return '$base$elapsedSuffix';
@@ -1219,9 +1231,20 @@ class _CompactStepHeader extends StatelessWidget {
     final isFileStep =
         step.kind == ChatStepKind.viewFile ||
         step.kind == ChatStepKind.codeAction;
+    final isMcpStep = step.kind == ChatStepKind.mcpTool;
     return Row(
       children: [
-        if (isLive) ...[
+        if (isMcpStep) ...[
+          McpStepIndicator(isLive: isLive, size: 14),
+          const SizedBox(width: 7),
+          if (step.mcpServerName.isNotEmpty) ...[
+            McpServerChip(
+              serverName: step.mcpServerName,
+              isLive: isLive,
+            ),
+            const SizedBox(width: 6),
+          ],
+        ] else if (isLive) ...[
           ChatRunningIndicator(
             size: 15,
             strokeWidth: 2.0,
@@ -1285,6 +1308,20 @@ class _CompactStepHeader extends StatelessWidget {
           Flexible(
             flex: 2,
             child: _diffStatsBadge(step.subtitle, scheme, textTheme),
+          ),
+        ],
+        if (isMcpStep && step.mcpProgressMessage.isNotEmpty) ...[
+          const SizedBox(width: 6),
+          Flexible(
+            flex: 2,
+            child: Text(
+              compactStepSingleLine(step.mcpProgressMessage),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
           ),
         ],
         if (step.kind == ChatStepKind.runCommand &&
