@@ -731,6 +731,10 @@ mixin ChatApi {
   Future<FileDiffItem?> getCodeActionDiff(int stepIndex, {String? cascadeId}) =>
       chatController.getCodeActionDiff(stepIndex, cascadeId: cascadeId);
 
+  Future<List<BackgroundTaskItem>> refreshBackgroundTasks({
+    String? cascadeId,
+  }) => chatController.refreshBackgroundTasks(cascadeId: cascadeId);
+
   void selectSplitModel(ModelOption model) => splitChat.selectSplitModel(model);
 
   Future<void> openSplitConversation(

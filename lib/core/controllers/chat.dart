@@ -2462,6 +2462,44 @@ class ChatController {
     }
   }
 
+  /// Hydrates running background tasks from the server via `ListBackgroundTasks`.
+  Future<List<BackgroundTaskItem>> refreshBackgroundTasks({
+    String? cascadeId,
+  }) async {
+    if (!_session.serverStatus.isRunning) return const [];
+    final context = _session.serverContext;
+    final targetId = (cascadeId ?? _state.activeCascadeId)?.trim();
+    try {
+      final resp = await _rpc('ListBackgroundTasks', {
+        if (targetId != null && targetId.isNotEmpty) 'cascadeId': targetId,
+      });
+      if (_session.disposed || context != _session.serverContext) {
+        return const [];
+      }
+      final raw =
+          (resp['tasks'] ?? resp['backgroundTasks'] ?? resp['background_tasks'])
+              as List<dynamic>? ??
+          const [];
+      final parsed = List<BackgroundTaskItem>.unmodifiable(
+        raw
+            .whereType<Map<String, dynamic>>()
+            .map(BackgroundTaskItem.fromRunningProto),
+      );
+      if (parsed.isNotEmpty &&
+          (targetId == null ||
+              targetId.isEmpty ||
+              targetId == _state.activeCascadeId)) {
+        _state.activeBackgroundTasksRaw = parsed;
+        _state.activeHasLiveBackgroundTasksUpdate = true;
+        _notify({ChangeSlice.mainConversation, ChangeSlice.conversation});
+      }
+      return parsed;
+    } catch (e) {
+      _reportCaught('LIST_BACKGROUND_TASKS', e, null, 'DEBUG');
+      return const [];
+    }
+  }
+
   void resetConversationState() {
     _state.projects = const [];
     _state.conversationRefreshRequest++;

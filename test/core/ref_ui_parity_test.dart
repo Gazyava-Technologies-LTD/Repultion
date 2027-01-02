@@ -1029,4 +1029,31 @@ void main() {
     expect(call.$2['trusted'], isTrue);
     expect(call.$2['projectId'], 'proj-1');
   });
+
+  test('ListBackgroundTasks hydrates active running background tasks', () async {
+    final backend = _ParityBackend()
+      ..rpcDataByMethod['ListBackgroundTasks'] = {
+        'tasks': [
+          {
+            'taskSnapshot': {
+              'taskId': 'bg-1',
+              'status': 'BACKGROUND_TASK_STATUS_RUNNING',
+              'command': 'flutter run',
+            },
+          },
+        ],
+      };
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    await ctrl.selectConversation('conv-bg');
+    backend.rpcCalls.clear();
+
+    final tasks = await ctrl.refreshBackgroundTasks();
+    expect(tasks, hasLength(1));
+    expect(tasks.first.id, 'bg-1');
+    expect(tasks.first.isRunning, isTrue);
+    expect(ctrl.activeRunningBackgroundTasks, hasLength(1));
+  });
 }

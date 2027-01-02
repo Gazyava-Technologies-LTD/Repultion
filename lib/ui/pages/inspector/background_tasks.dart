@@ -95,6 +95,9 @@ class _InspectorBackgroundTasksTabState
     _scrollCtrl.addListener(_onScroll);
     widget.controller.conversationChanges.addListener(_onConversationChanged);
     widget.controller.serverChanges.addListener(_onConversationChanged);
+    if (widget.controller.serverStatus.isRunning) {
+      unawaited(widget.controller.refreshBackgroundTasks());
+    }
     _syncSelectionAndPoll();
   }
 
