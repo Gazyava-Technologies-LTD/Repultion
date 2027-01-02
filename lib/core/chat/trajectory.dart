@@ -266,9 +266,7 @@ class TrajectoryController {
               .where((c) => c.cascadeId == cascadeId)
               .firstOrNull;
       final lastStep = _state.activeStepsByIndex.isNotEmpty
-          ? _state.activeStepsByIndex[_state.activeStepsByIndex.keys.reduce(
-              (a, b) => a > b ? a : b,
-            )]
+          ? _state.activeStepsByIndex[_state.activeStepsByIndex.lastKey()!]
           : null;
       final summaryCoversLastStep =
           lastStep?.kind != ChatStepKind.userInput ||
@@ -421,9 +419,7 @@ class TrajectoryController {
       if (_state.activeCascadeId != cascadeId) {
         final summary = _state.summaryFor(cascadeId);
         final lastStep = _state.splitStepsByIndex.isNotEmpty
-            ? _state.splitStepsByIndex[_state.splitStepsByIndex.keys.reduce(
-                (a, b) => a > b ? a : b,
-              )]
+            ? _state.splitStepsByIndex[_state.splitStepsByIndex.lastKey()!]
             : null;
         final summaryCoversLastStep =
             lastStep?.kind != ChatStepKind.userInput ||
@@ -573,7 +569,7 @@ class TrajectoryController {
       _state.stepTokenUsage.clear();
     }
     final fallbackMaxStep = _state.activeStepsByIndex.isNotEmpty
-        ? _state.activeStepsByIndex.keys.reduce((a, b) => a > b ? a : b)
+        ? _state.activeStepsByIndex.lastKey()!
         : -1;
     for (var i = 0; i < list.length; i++) {
       final item = list[i];
@@ -754,6 +750,7 @@ class TrajectoryController {
       var newUserStep = false;
       var userStepUpdated = false;
       var waitingStep = false;
+      var splitStepsMutated = false;
       for (final (index: stepIdx, raw: stepMap) in _indexedSteps(
         mainUpd?['stepsUpdate'],
       )) {
@@ -787,6 +784,7 @@ class TrajectoryController {
           }
         }
         _state.splitStepsByIndex[stepIdx] = step;
+        splitStepsMutated = true;
         _state.invalidateSteps(split: true);
         _queue.recordKnownStepUpdate(splitId, stepIdx, step);
         if (ChatStep.isTerminalStepStatus(step.status)) {
@@ -824,7 +822,9 @@ class TrajectoryController {
           }
         }
       }
-      _state.observeStepsModel(splitId, _state.splitStepsByIndex.values);
+      if (splitStepsMutated) {
+        _state.observeStepsModel(splitId, _state.splitSteps);
+      }
       final splitGenUpd = switch (mainUpd?['generatorMetadatasUpdate']) {
         final Map<String, dynamic> m => m,
         _ => null,
@@ -963,6 +963,7 @@ class TrajectoryController {
       var newUserStep = false;
       var userStepUpdated = false;
       var waitingStep = false;
+      var activeStepsMutated = false;
       final wasLoading = _state.loadingConversation;
       if (mainUpd != null) {
         final stepsUpd = mainUpd['stepsUpdate'];
@@ -1013,6 +1014,7 @@ class TrajectoryController {
             }
           }
           _state.activeStepsByIndex[stepIdx] = parsedStep;
+          activeStepsMutated = true;
           _state.invalidateSteps(split: false);
           _queue.recordKnownStepUpdate(activeId, stepIdx, parsedStep);
           if (ChatStep.isTerminalStepStatus(parsedStep.status)) {
@@ -1057,7 +1059,9 @@ class TrajectoryController {
             }
           }
         }
-        _state.observeStepsModel(activeId, _state.activeStepsByIndex.values);
+        if (activeStepsMutated) {
+          _state.observeStepsModel(activeId, _state.activeSteps);
+        }
         final genUpd = switch (mainUpd['generatorMetadatasUpdate']) {
           final Map<String, dynamic> m => m,
           _ => null,

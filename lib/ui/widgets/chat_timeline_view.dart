@@ -60,10 +60,12 @@ class ChatTimelineEntry {
     Iterable<ChatTimelineEntry> entries,
   ) {
     final counts = <String, int>{};
-    return {for (final entry in entries) entry: entry._uniqueId(counts)};
+    return {for (final entry in entries) entry: entry.baseIdAndCount(counts)};
   }
 
-  String _uniqueId(Map<String, int> counts) {
+  /// Assigns a deterministic unique ID for this entry using [counts] to
+  /// disambiguate duplicate base IDs across a timeline sequence.
+  String baseIdAndCount(Map<String, int> counts) {
     final first = step ?? workGroup!.first;
     final kind = step == null ? 'work' : 'step';
     final id = first.index >= 0
