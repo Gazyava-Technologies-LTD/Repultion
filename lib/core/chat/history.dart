@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io' show Platform;
 import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
@@ -53,10 +54,18 @@ class ConversationHistory {
   /// Parses raw trajectory JSON steps off the UI isolate when the conversation
   /// exceeds [isolateStepParseThreshold], preventing hover-prefetch and cold
   /// conversation switches from dropping frames.
+  ///
+  /// Inside `flutter test` (`FakeAsync`), spawning a real OS isolate would
+  /// deadlock synchronous `testWidgets` callers that do not wrap
+  /// `selectConversation` in `tester.runAsync`, so tests default to inline
+  /// parsing unless [useIsolate] is explicitly passed as `true`.
   static Future<Map<int, ChatStep>> parseTrajectoryStepsAsync(
-    List<dynamic> rawSteps,
-  ) {
-    if (rawSteps.length < isolateStepParseThreshold) {
+    List<dynamic> rawSteps, {
+    bool? useIsolate,
+  }) {
+    final allowIsolate =
+        useIsolate ?? (Platform.environment['FLUTTER_TEST'] != 'true');
+    if (!allowIsolate || rawSteps.length < isolateStepParseThreshold) {
       return Future.value(_parseRawStepsSync(rawSteps));
     }
     return Isolate.run(() => _parseRawStepsSync(rawSteps));
