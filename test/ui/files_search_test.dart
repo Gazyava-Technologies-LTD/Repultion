@@ -6,6 +6,7 @@ import 'package:agy_client/core/agy_controller.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
+import 'package:agy_client/ui/pages/inspector/files.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/editor_tools.dart';
@@ -154,100 +155,132 @@ void main() {
     }, variant: TargetPlatformVariant.desktop());
   }
 
-  testWidgets('Workspace tree caches expanded folders until refresh', (
-    tester,
-  ) async {
-    final controller = _FilesController();
-    addTearDown(controller.dispose);
-    final libPath = p.join(_workspacePath, 'lib');
-    final srcPath = p.join(libPath, 'src');
-    final libUri = pathToFileUri(libPath);
-    final srcUri = pathToFileUri(srcPath);
-    final document = p.join(srcPath, 'nested.dart');
-    controller.directories.addAll({
-      _workspaceUri: [
-        _entry(p.join(_workspacePath, 'visible.dart')),
-        _entry(libPath, directory: true),
-      ],
-      libUri: [_entry(srcPath, directory: true)],
-      srcUri: [_entry(document)],
-    });
-    controller.updateClientSettings(
-      ClientSettings(activeWorkspaceUri: _workspaceUri),
+  for (final perDirectoryWatch in [false, true]) {
+    testWidgets(
+      'Workspace tree preserves cached rows and ${perDirectoryWatch ? 'reloads unwatched folders on reopen' : 'retains recursively watched folders until refresh'}',
+      (tester) async {
+        final previousWatchMode = debugForcePerDirectoryFileWatch;
+        debugForcePerDirectoryFileWatch = perDirectoryWatch;
+        addTearDown(() => debugForcePerDirectoryFileWatch = previousWatchMode);
+        final controller = _FilesController();
+        addTearDown(controller.dispose);
+        final libPath = p.join(_workspacePath, 'lib');
+        final srcPath = p.join(libPath, 'src');
+        final libUri = pathToFileUri(libPath);
+        final srcUri = pathToFileUri(srcPath);
+        final document = p.join(srcPath, 'nested.dart');
+        controller.directories.addAll({
+          _workspaceUri: [
+            _entry(p.join(_workspacePath, 'visible.dart')),
+            _entry(libPath, directory: true),
+          ],
+          libUri: [_entry(srcPath, directory: true)],
+          srcUri: [_entry(document)],
+        });
+        controller.updateClientSettings(
+          ClientSettings(activeWorkspaceUri: _workspaceUri),
+        );
+        controller.startServer();
+        await pumpUntilRunning(tester, controller);
+        await controller.loadDirectory(_workspaceUri);
+        await _pumpFiles(tester, controller, width: 340);
+        await tester.pumpAndSettle();
+        controller.directoryRequests.clear();
+
+        final lib = find.text('lib');
+        final src = find.text('src');
+        final documentRow = find.text('nested.dart');
+        expect(lib, findsOneWidget);
+        final chevron = find.descendant(
+          of: find.byKey(ValueKey(libUri)),
+          matching: find.byIcon(Symbols.keyboard_arrow_right_rounded),
+        );
+        final iconSize = tester.widget<Icon>(chevron).size!;
+        expect(tester.getSize(chevron), Size.square(iconSize));
+        expect(
+          tester.getSize(find.byKey(ValueKey(libUri))).height,
+          inInclusiveRange(26, 28),
+        );
+        expect(src, findsNothing);
+        await tester.tap(lib);
+        await tester.pumpAndSettle();
+        expect(src, findsOneWidget);
+        await tester.tap(src);
+        await tester.pumpAndSettle();
+        expect(documentRow, findsOneWidget);
+        expect(tester.getTopLeft(src).dx - tester.getTopLeft(lib).dx, 14);
+        expect(tester.getTopLeft(documentRow).dx - tester.getTopLeft(src).dx, 14);
+        expect(controller.directoryRequests, [libUri, srcUri]);
+
+        await tester.tap(lib);
+        await tester.pumpAndSettle();
+        expect(src, findsNothing);
+        final reopenedRead = Completer<List<Map<String, dynamic>>>();
+        if (perDirectoryWatch) {
+          controller.pendingDirectoryReads[libUri] = reopenedRead;
+        }
+        await tester.tap(lib);
+        await tester.pump();
+        // Existing nested rows are immediately visible, even while the reopened
+        // directory refresh is in flight. Its expansion state must be retained.
+        expect(documentRow, findsOneWidget);
+        expect(controller.directoryRequests, [
+          libUri,
+          srcUri,
+          if (perDirectoryWatch) libUri,
+        ]);
+        if (perDirectoryWatch) {
+          expect(reopenedRead.isCompleted, isFalse);
+          expect(find.text('created_while_collapsed.dart'), findsNothing);
+          final updated = [
+            _entry(srcPath, directory: true),
+            _entry(p.join(libPath, 'created_while_collapsed.dart')),
+          ];
+          controller.directories[libUri] = updated;
+          reopenedRead.complete(updated);
+          await tester.pumpAndSettle();
+          expect(find.text('created_while_collapsed.dart'), findsOneWidget);
+          expect(documentRow, findsOneWidget);
+        }
+        expect(controller.currentDirUri, _workspaceUri);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _pumpFiles(tester, controller, width: 340);
+        expect(documentRow, findsOneWidget);
+        await tester.runAsync(() async {
+          await tester.tap(documentRow);
+          await controller.lastOpen;
+        });
+        await tester.pumpAndSettle();
+        expect(controller.openedFileUri, pathToFileUri(document));
+
+        controller.directories[libUri] = [
+          _entry(p.join(libPath, 'refreshed.dart')),
+        ];
+        final showSidebar = find.byTooltip('Show file sidebar');
+        if (showSidebar.evaluate().isNotEmpty) {
+          await tester.tap(showSidebar);
+          await tester.pumpAndSettle();
+        }
+        await tester.tap(find.byTooltip('Refresh workspace files'));
+        await tester.pumpAndSettle();
+        expect(src, findsNothing);
+        await tester.tap(lib);
+        await tester.pumpAndSettle();
+        expect(find.text('refreshed.dart'), findsOneWidget);
+        expect(controller.directoryRequests, [
+          libUri,
+          srcUri,
+          if (perDirectoryWatch) libUri,
+          _workspaceUri,
+          libUri,
+        ]);
+        expect(find.text('created_while_collapsed.dart'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.desktop(),
     );
-    controller.startServer();
-    await pumpUntilRunning(tester, controller);
-    await controller.loadDirectory(_workspaceUri);
-    await _pumpFiles(tester, controller, width: 340);
-    await tester.pumpAndSettle();
-    controller.directoryRequests.clear();
-
-    final lib = find.text('lib');
-    final src = find.text('src');
-    final documentRow = find.text('nested.dart');
-    expect(lib, findsOneWidget);
-    final chevron = find.descendant(
-      of: find.byKey(ValueKey(libUri)),
-      matching: find.byIcon(Symbols.keyboard_arrow_right_rounded),
-    );
-    final iconSize = tester.widget<Icon>(chevron).size!;
-    expect(tester.getSize(chevron), Size.square(iconSize));
-    expect(
-      tester.getSize(find.byKey(ValueKey(libUri))).height,
-      inInclusiveRange(26, 28),
-    );
-    expect(src, findsNothing);
-    await tester.tap(lib);
-    await tester.pumpAndSettle();
-    expect(src, findsOneWidget);
-    await tester.tap(src);
-    await tester.pumpAndSettle();
-    expect(documentRow, findsOneWidget);
-    expect(tester.getTopLeft(src).dx - tester.getTopLeft(lib).dx, 14);
-    expect(tester.getTopLeft(documentRow).dx - tester.getTopLeft(src).dx, 14);
-    expect(controller.directoryRequests, [libUri, srcUri]);
-
-    await tester.tap(lib);
-    await tester.pumpAndSettle();
-    expect(src, findsNothing);
-    await tester.tap(lib);
-    await tester.pumpAndSettle();
-    expect(documentRow, findsOneWidget);
-    expect(controller.directoryRequests, [libUri, srcUri]);
-    expect(controller.currentDirUri, _workspaceUri);
-
-    await tester.pumpWidget(const SizedBox.shrink());
-    await _pumpFiles(tester, controller, width: 340);
-    expect(documentRow, findsOneWidget);
-    await tester.runAsync(() async {
-      await tester.tap(documentRow);
-      await controller.lastOpen;
-    });
-    await tester.pumpAndSettle();
-    expect(controller.openedFileUri, pathToFileUri(document));
-
-    controller.directories[libUri] = [
-      _entry(p.join(libPath, 'refreshed.dart')),
-    ];
-    final showSidebar = find.byTooltip('Show file sidebar');
-    if (showSidebar.evaluate().isNotEmpty) {
-      await tester.tap(showSidebar);
-      await tester.pumpAndSettle();
-    }
-    await tester.tap(find.byTooltip('Refresh workspace files'));
-    await tester.pumpAndSettle();
-    expect(src, findsNothing);
-    await tester.tap(lib);
-    await tester.pumpAndSettle();
-    expect(find.text('refreshed.dart'), findsOneWidget);
-    expect(controller.directoryRequests, [
-      libUri,
-      srcUri,
-      _workspaceUri,
-      libUri,
-    ]);
-    expect(tester.takeException(), isNull);
-  }, variant: TargetPlatformVariant.desktop());
+  }
 
   testWidgets('A pending folder read cannot repopulate another workspace', (
     tester,
