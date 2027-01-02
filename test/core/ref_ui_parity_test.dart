@@ -756,4 +756,53 @@ void main() {
     expect(hover, isNotNull);
     expect(hover!.contents, contains('class FooBar'));
   });
+
+  test('GetSuggestedUserInput, GetInputCompletion, and SendInputCompletionFeedback work cleanly', () async {
+    final backend = _ParityBackend()
+      ..rpcDataByMethod['GetSuggestedUserInput'] = {
+        'suggestedUserInput': 'Run the unit tests now',
+        'stepIndex': 6,
+      }
+      ..rpcDataByMethod['GetInputCompletion'] = {
+        'completionId': 'cmp-42',
+        'startOffset': 12,
+        'endOffset': 12,
+        'replacement': ' and fix any regressions',
+        'outputTextId': 'out-7',
+      };
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    await ctrl.selectConversation('conv-suggest');
+    backend.rpcCalls.clear();
+
+    final suggested = await ctrl.getSuggestedUserInput();
+    expect(suggested, isNotNull);
+    expect(suggested!.text, 'Run the unit tests now');
+    expect(suggested.stepIndex, 6);
+
+    final comp = await ctrl.getInputCompletion(
+      content: 'Run all test',
+      cursor: 12,
+      completionId: 'cmp-42',
+    );
+    expect(comp, isNotNull);
+    expect(comp!.replacement, ' and fix any regressions');
+    expect(comp.outputTextId, 'out-7');
+
+    await ctrl.sendInputCompletionFeedback(
+      completionId: 'cmp-42',
+      feedback: 1,
+      durationMs: 320,
+      outputTextId: 'out-7',
+    );
+    final fbCall = backend.rpcCalls.firstWhere(
+      (c) => c.$1 == 'SendInputCompletionFeedback',
+    );
+    expect(fbCall.$2['completionId'], 'cmp-42');
+    expect(fbCall.$2['feedback'], 1);
+    expect(fbCall.$2['durationMs'], 320);
+    expect(fbCall.$2['outputTextId'], 'out-7');
+  });
 }

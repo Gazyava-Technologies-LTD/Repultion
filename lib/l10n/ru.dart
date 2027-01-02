@@ -2292,4 +2292,6 @@ const russian = <String, String>{
   'Gemini API key cleared.': 'Ключ Gemini API удалён.',
   'Hover info': 'Справка по символу (Hover)',
   'No hover information available at cursor.': 'Нет LSP-информации в позиции курсора.',
+  'Suggested next prompt': 'Предложенный следующий запрос',
+  'Tab to accept': 'Tab — принять',
 };

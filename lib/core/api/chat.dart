@@ -648,6 +648,33 @@ mixin ChatApi {
     openAfterLoad: openAfterLoad,
   );
 
+  Future<SuggestedUserInput?> getSuggestedUserInput({String? cascadeId}) =>
+      chatController.getSuggestedUserInput(cascadeId: cascadeId);
+
+  Future<InputCompletionResult?> getInputCompletion({
+    required String content,
+    required int cursor,
+    String? cascadeId,
+    String? completionId,
+  }) => chatController.getInputCompletion(
+    content: content,
+    cursor: cursor,
+    cascadeId: cascadeId,
+    completionId: completionId,
+  );
+
+  Future<void> sendInputCompletionFeedback({
+    required String completionId,
+    required int feedback,
+    int durationMs = 0,
+    String outputTextId = '',
+  }) => chatController.sendInputCompletionFeedback(
+    completionId: completionId,
+    feedback: feedback,
+    durationMs: durationMs,
+    outputTextId: outputTextId,
+  );
+
   void selectSplitModel(ModelOption model) => splitChat.selectSplitModel(model);
 
   Future<void> openSplitConversation(

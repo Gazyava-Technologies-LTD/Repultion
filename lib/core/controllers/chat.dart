@@ -2205,6 +2205,74 @@ class ChatController {
     }
   }
 
+  /// Requests a server-suggested follow-up user prompt via `GetSuggestedUserInput`.
+  Future<SuggestedUserInput?> getSuggestedUserInput({String? cascadeId}) async {
+    final id = (cascadeId ?? _state.activeCascadeId)?.trim();
+    if (id == null || id.isEmpty || !_session.serverStatus.isRunning) {
+      return null;
+    }
+    try {
+      final resp = await _rpc('GetSuggestedUserInput', {'cascadeId': id});
+      final parsed = SuggestedUserInput.fromJson(id, resp);
+      return parsed.isEmpty ? null : parsed;
+    } catch (e) {
+      _reportCaught('SUGGESTED_USER_INPUT', e, null, 'DEBUG');
+      return null;
+    }
+  }
+
+  /// Requests an inline ghost completion via `GetInputCompletion`.
+  Future<InputCompletionResult?> getInputCompletion({
+    required String content,
+    required int cursor,
+    String? cascadeId,
+    String? completionId,
+  }) async {
+    if (!_session.serverStatus.isRunning || content.isEmpty) return null;
+    final cid = (completionId != null && completionId.trim().isNotEmpty)
+        ? completionId.trim()
+        : 'cmp_${DateTime.now().microsecondsSinceEpoch}';
+    final targetCascade = (cascadeId ?? _state.activeCascadeId ?? '').trim();
+    try {
+      final resp = await _rpc('GetInputCompletion', {
+        'completionId': cid,
+        'cascadeId': targetCascade,
+        'content': content,
+        'cursor': cursor.clamp(0, content.length),
+      });
+      final parsed = InputCompletionResult.fromJson(
+        resp,
+        fallbackCompletionId: cid,
+      );
+      return parsed.isEmpty ? null : parsed;
+    } catch (e) {
+      _reportCaught('INPUT_COMPLETION', e, null, 'DEBUG');
+      return null;
+    }
+  }
+
+  /// Reports accept (`1`), reject (`2`), or cancel (`3`) feedback for an inline
+  /// completion via `SendInputCompletionFeedback`.
+  Future<void> sendInputCompletionFeedback({
+    required String completionId,
+    required int feedback,
+    int durationMs = 0,
+    String outputTextId = '',
+  }) async {
+    final cid = completionId.trim();
+    if (cid.isEmpty || !_session.serverStatus.isRunning) return;
+    try {
+      await _rpc('SendInputCompletionFeedback', {
+        'completionId': cid,
+        'feedback': feedback,
+        'durationMs': durationMs < 0 ? 0 : durationMs,
+        if (outputTextId.isNotEmpty) 'outputTextId': outputTextId,
+      });
+    } catch (e) {
+      _reportCaught('INPUT_COMPLETION_FEEDBACK', e, null, 'DEBUG');
+    }
+  }
+
   void resetConversationState() {
     _state.projects = const [];
     _state.conversationRefreshRequest++;

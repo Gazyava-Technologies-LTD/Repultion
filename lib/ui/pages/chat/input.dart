@@ -98,6 +98,12 @@ class ChatComposerState extends State<ChatComposer> {
   String? _lastCascadeId;
   late int _lastNewDraftRevision;
   bool _syncingDraft = false;
+  SuggestedUserInput? _suggestedUserInput;
+  String? _suggestedInputTurnKey;
+  InputCompletionResult? _ghostCompletion;
+  DateTime? _ghostCompletionShownAt;
+  Timer? _completionTimer;
+  int _completionRequestSeq = 0;
   bool _pasteInFlight = false;
   DateTime? _lastKeyPasteAt;
   DateTime? _lastNativePasteAt;
@@ -183,6 +189,9 @@ class ChatComposerState extends State<ChatComposer> {
       _mentionWorkspaceFiles = const [];
       _mentionSearchTimer?.cancel();
       _mentionSearchRequestId++;
+      _clearGhostCompletion(feedback: 3);
+      _suggestedUserInput = null;
+      _suggestedInputTurnKey = null;
     }
     final text = ctrl.getDraftText(id);
     if (text != _inputCtrl.serializedText) {
@@ -650,6 +659,21 @@ class ChatComposerState extends State<ChatComposer> {
       }
     }
 
+    if (isKeyDown &&
+        event.logicalKey == LogicalKeyboardKey.tab &&
+        _ghostCompletion != null) {
+      _acceptGhostCompletion();
+      return KeyEventResult.handled;
+    }
+
+    if (isKeyDown &&
+        event.logicalKey == LogicalKeyboardKey.escape &&
+        _ghostCompletion != null) {
+      _clearGhostCompletion(feedback: 2);
+      setState(() {});
+      return KeyEventResult.handled;
+    }
+
     if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
       if (widget.controller.isVoiceModeActive) {
         widget.controller.stopVoiceMode();
@@ -954,6 +978,135 @@ class ChatComposerState extends State<ChatComposer> {
         _scheduleWorkspaceMentionSearch(nextMention);
       }
     }
+    _scheduleGhostCompletion(
+      text: text,
+      cursor: cursor,
+      blocked: next.isNotEmpty || nextMention != null,
+    );
+  }
+
+  void _clearGhostCompletion({int? feedback}) {
+    _completionTimer?.cancel();
+    _completionTimer = null;
+    _completionRequestSeq++;
+    final active = _ghostCompletion;
+    final shownAt = _ghostCompletionShownAt;
+    _ghostCompletion = null;
+    _ghostCompletionShownAt = null;
+    if (active != null && feedback != null) {
+      final duration = shownAt != null
+          ? DateTime.now().difference(shownAt).inMilliseconds
+          : 0;
+      unawaited(
+        widget.controller.sendInputCompletionFeedback(
+          completionId: active.completionId,
+          feedback: feedback,
+          durationMs: duration,
+          outputTextId: active.outputTextId,
+        ),
+      );
+    }
+  }
+
+  void _scheduleGhostCompletion({
+    required String text,
+    required int cursor,
+    required bool blocked,
+  }) {
+    if (_ghostCompletion != null) {
+      _clearGhostCompletion(feedback: 3);
+      if (mounted) setState(() {});
+    } else {
+      _completionTimer?.cancel();
+      _completionRequestSeq++;
+    }
+    if (blocked ||
+        _syncingDraft ||
+        text.trim().length < 8 ||
+        cursor < text.length ||
+        !widget.controller.serverStatus.isRunning) {
+      return;
+    }
+    final seq = ++_completionRequestSeq;
+    final ctrl = widget.controller;
+    final cascadeId = ctrl.activeCascadeId;
+    _completionTimer = Timer(const Duration(milliseconds: 450), () {
+      if (!mounted ||
+          seq != _completionRequestSeq ||
+          !identical(widget.controller, ctrl) ||
+          _inputCtrl.text != text) {
+        return;
+      }
+      unawaited(
+        ctrl
+            .getInputCompletion(
+              content: text,
+              cursor: cursor,
+              cascadeId: cascadeId,
+            )
+            .then((result) {
+              if (!mounted ||
+                  seq != _completionRequestSeq ||
+                  _inputCtrl.text != text ||
+                  result == null ||
+                  result.isEmpty) {
+                return;
+              }
+              setState(() {
+                _ghostCompletion = result;
+                _ghostCompletionShownAt = DateTime.now();
+              });
+            })
+            .catchError((Object e, StackTrace st) {
+              reportCaughtError('INPUT_COMPLETION', e, st, 'DEBUG');
+            }),
+      );
+    });
+  }
+
+  void _acceptGhostCompletion() {
+    final comp = _ghostCompletion;
+    if (comp == null) return;
+    final text = _inputCtrl.text;
+    final start = comp.startOffset.clamp(0, text.length);
+    final end = comp.endOffset.clamp(start, text.length);
+    final next = text.replaceRange(start, end, comp.replacement);
+    final nextCursor = start + comp.replacement.length;
+    _clearGhostCompletion(feedback: 1);
+    _inputCtrl.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: nextCursor),
+    );
+    if (mounted) setState(() {});
+    _inputFocusNode.requestFocus();
+  }
+
+  void _maybeFetchSuggestedUserInput(AgyController ctrl) {
+    final cid = ctrl.activeCascadeId;
+    final stepCount = ctrl.activeSteps.length;
+    if (cid == null ||
+        cid.isEmpty ||
+        ctrl.activeIsRunning ||
+        stepCount < 2 ||
+        !ctrl.serverStatus.isRunning) {
+      return;
+    }
+    final key = '$cid:$stepCount';
+    if (_suggestedInputTurnKey == key) return;
+    _suggestedInputTurnKey = key;
+    unawaited(
+      ctrl
+          .getSuggestedUserInput(cascadeId: cid)
+          .then((suggestion) {
+            if (!mounted || _suggestedInputTurnKey != key) return;
+            if (suggestion?.text != _suggestedUserInput?.text) {
+              setState(() => _suggestedUserInput = suggestion);
+            }
+          })
+          .catchError((Object e, StackTrace st) {
+            reportCaughtError('SUGGESTED_USER_INPUT', e, st, 'DEBUG');
+          }),
+    );
   }
 
   List<MentionCandidate> _resolveMentionMatches(AgyController ctrl) {
@@ -985,6 +1138,7 @@ class ChatComposerState extends State<ChatComposer> {
 
   @override
   void dispose() {
+    _completionTimer?.cancel();
     _mentionSearchTimer?.cancel();
     _lastMentionController = null;
     _lastMentionWorkspaceFiles = const [];
@@ -1270,6 +1424,9 @@ class ChatComposerState extends State<ChatComposer> {
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     final isEmptyDraft = widget.isEmptyDraft;
+    if (!isEmptyDraft) {
+      _maybeFetchSuggestedUserInput(ctrl);
+    }
     final slashMatches = matchingSlashCommands(
       ctrl,
       _slashDismissed ? '' : _slashQuery,
@@ -1441,6 +1598,86 @@ class ChatComposerState extends State<ChatComposer> {
           targetKey: 'main',
           onOpenSettings: widget.onOpenSettings,
         ),
+        if (_ghostCompletion != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Material(
+              color: scheme.surfaceContainerHigh,
+              shape: RoundedRectangleBorder(
+                borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+                side: BorderSide(
+                  color: scheme.primary.withValues(alpha: 0.35),
+                ),
+              ),
+              child: InkWell(
+                borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+                onTap: _acceptGhostCompletion,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Symbols.auto_awesome_rounded,
+                        size: 14,
+                        color: scheme.primary,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          _ghostCompletion!.replacement,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(color: scheme.onSurfaceVariant),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        context.tr('Tab to accept'),
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: scheme.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          )
+        else if (!_hasInput &&
+            !isEmptyDraft &&
+            !ctrl.activeIsRunning &&
+            _suggestedUserInput != null &&
+            !_suggestedUserInput!.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: ActionChip(
+                avatar: Icon(
+                  Symbols.lightbulb_rounded,
+                  size: 15,
+                  color: scheme.primary,
+                ),
+                label: Text(
+                  _suggestedUserInput!.text,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                tooltip: context.tr('Suggested next prompt'),
+                onPressed: () {
+                  final text = _suggestedUserInput!.text;
+                  _inputCtrl.setSerializedText(text);
+                  setState(() => _suggestedUserInput = null);
+                  _inputFocusNode.requestFocus();
+                },
+              ),
+            ),
+          ),
         if (mentionMatches.isNotEmpty)
           MentionSuggestions(
             key: ValueKey((_mentionQuery, _mentionStartOffset)),

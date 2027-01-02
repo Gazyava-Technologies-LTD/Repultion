@@ -2223,3 +2223,71 @@ VoiceUserMessage? parseVoiceUserMessage(String rawText) {
   }
   return VoiceUserMessage(lines: lines, extraText: stripped);
 }
+
+class SuggestedUserInput {
+  const SuggestedUserInput({
+    required this.text,
+    this.stepIndex = 0,
+    this.predictionId = '',
+  });
+
+  final String text;
+  final int stepIndex;
+  final String predictionId;
+
+  bool get isEmpty => text.trim().isEmpty;
+
+  factory SuggestedUserInput.fromJson(
+    String cascadeId,
+    Map<String, dynamic> json,
+  ) {
+    final text = (json['suggestedUserInput'] ??
+            json['suggested_user_input'] ??
+            json['text'] ??
+            '')
+        .toString()
+        .trim();
+    final stepIndex =
+        ((json['stepIndex'] ?? json['step_index']) as num?)?.toInt() ?? 0;
+    return SuggestedUserInput(
+      text: text,
+      stepIndex: stepIndex,
+      predictionId: '$cascadeId:$stepIndex',
+    );
+  }
+}
+
+class InputCompletionResult {
+  const InputCompletionResult({
+    required this.completionId,
+    this.startOffset = 0,
+    this.endOffset = 0,
+    this.replacement = '',
+    this.outputTextId = '',
+  });
+
+  final String completionId;
+  final int startOffset;
+  final int endOffset;
+  final String replacement;
+  final String outputTextId;
+
+  bool get isEmpty => replacement.isEmpty;
+
+  factory InputCompletionResult.fromJson(
+    Map<String, dynamic> json, {
+    String fallbackCompletionId = '',
+  }) => InputCompletionResult(
+    completionId:
+        (json['completionId'] ?? json['completion_id'] ?? fallbackCompletionId)
+            .toString()
+            .trim(),
+    startOffset:
+        ((json['startOffset'] ?? json['start_offset']) as num?)?.toInt() ?? 0,
+    endOffset:
+        ((json['endOffset'] ?? json['end_offset']) as num?)?.toInt() ?? 0,
+    replacement: (json['replacement'] ?? '').toString(),
+    outputTextId:
+        (json['outputTextId'] ?? json['output_text_id'] ?? '').toString(),
+  );
+}
