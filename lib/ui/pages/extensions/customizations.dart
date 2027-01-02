@@ -96,12 +96,28 @@ Widget buildCustomizationsList(
         alignment: Alignment.centerRight,
         child: Padding(
           padding: const EdgeInsets.only(bottom: 8),
-          child: OutlinedButton.icon(
-            onPressed: ctrl.serverStatus.isRunning
-                ? () => unawaited(_showExternalMigrationsDialog(context, ctrl))
-                : null,
-            icon: const Icon(Symbols.move_to_inbox_rounded, size: 16),
-            label: Text(context.tr('Import external agents')),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            alignment: WrapAlignment.end,
+            children: [
+              OutlinedButton.icon(
+                onPressed: ctrl.serverStatus.isRunning
+                    ? () => unawaited(_showNativeMemoriesDialog(context, ctrl))
+                    : null,
+                icon: const Icon(Symbols.psychology_rounded, size: 16),
+                label: Text(context.tr('Native memories')),
+              ),
+              OutlinedButton.icon(
+                onPressed: ctrl.serverStatus.isRunning
+                    ? () => unawaited(
+                        _showExternalMigrationsDialog(context, ctrl),
+                      )
+                    : null,
+                icon: const Icon(Symbols.move_to_inbox_rounded, size: 16),
+                label: Text(context.tr('Import external agents')),
+              ),
+            ],
           ),
         ),
       ),
@@ -380,5 +396,95 @@ Future<void> _showExternalMigrationsDialog(
         ],
       ),
     ),
+  );
+}
+
+Future<void> _showNativeMemoriesDialog(
+  BuildContext context,
+  AgyController ctrl,
+) async {
+  final future = ctrl.refreshNativeMemories(includeContent: true);
+  await showManagedDialog<void>(
+    context: context,
+    builder: (dCtx) {
+      final scheme = Theme.of(dCtx).colorScheme;
+      final textTheme = Theme.of(dCtx).textTheme;
+      return AlertDialog(
+        title: Text(dCtx.tr('Native memories')),
+        content: SizedBox(
+          width: 520,
+          child: FutureBuilder<NativeMemoriesResult?>(
+            future: future,
+            builder: (dCtx, snap) {
+              if (snap.connectionState == ConnectionState.waiting) {
+                return const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 24),
+                  child: Center(child: CircularProgressIndicator()),
+                );
+              }
+              final res = snap.data;
+              if (res == null || res.memories.isEmpty) {
+                final msg = res?.yieldedToPlugin == true
+                    ? dCtx.tr('Memory is managed by an installed plugin.')
+                    : dCtx.tr('No native memories saved.');
+                return Text(
+                  msg,
+                  style: textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                );
+              }
+              return ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 380),
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: res.memories.length,
+                  separatorBuilder: (_, _) => const Divider(height: 1),
+                  itemBuilder: (_, i) {
+                    final mem = res.memories[i];
+                    final body = mem.content.isNotEmpty
+                        ? mem.content
+                        : mem.summary;
+                    return ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        mem.displayTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: body.isNotEmpty
+                          ? Text(
+                              body,
+                              maxLines: 3,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            )
+                          : null,
+                      trailing: mem.scope.isNotEmpty
+                          ? Text(
+                              mem.scope,
+                              style: textTheme.labelSmall?.copyWith(
+                                color: scheme.primary,
+                              ),
+                            )
+                          : null,
+                    );
+                  },
+                ),
+              );
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => popRouteOnce(dCtx),
+            child: Text(dCtx.tr('Close')),
+          ),
+        ],
+      );
+    },
   );
 }

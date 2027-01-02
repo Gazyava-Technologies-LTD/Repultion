@@ -1999,4 +1999,7 @@ const latvian = <String, String>{
   'Delete worktree?': 'Dzēst worktree?',
   'Workspace trust': 'Darbavietas uzticamība',
   'Mark the active workspace ({0}) as trusted for agent tools and MCP servers.': 'Atzīmēt aktīvo darbavietu ({0}) kā uzticamu aģenta rīkiem un MCP serveriem.',
+  'Native memories': 'Iebūvētā atmiņa',
+  'No native memories saved.': 'Nav saglabātu iebūvētās atmiņas ierakstu.',
+  'Memory is managed by an installed plugin.': 'Atmiņu pārvalda instalēts spraudnis.',
 };

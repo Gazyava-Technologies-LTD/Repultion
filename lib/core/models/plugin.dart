@@ -2128,3 +2128,59 @@ class McpAppViewInfo {
     entrypoints: json.objects('entrypoints', McpAppEntrypointInfo.fromJson),
   );
 }
+
+class NativeMemoryItem {
+  const NativeMemoryItem({
+    required this.id,
+    this.title = '',
+    this.scope = '',
+    this.path = '',
+    this.content = '',
+    this.summary = '',
+  });
+
+  final String id;
+  final String title;
+  final String scope;
+  final String path;
+  final String content;
+  final String summary;
+
+  String get displayTitle =>
+      title.isNotEmpty ? title : (path.isNotEmpty ? path : id);
+
+  factory NativeMemoryItem.fromJson(Map<String, dynamic> json) =>
+      NativeMemoryItem(
+        id: json.string('id', json.string('memoryId', json.string('name'))),
+        title: json.string('title', json.string('name')),
+        scope: json.string('scope'),
+        path: json.string('path', json.string('uri')),
+        content: json.string('content'),
+        summary: json.string('summary', json.string('description')),
+      );
+}
+
+class NativeMemoriesResult {
+  const NativeMemoriesResult({
+    this.available = false,
+    this.yieldedToPlugin = false,
+    this.memories = const [],
+  });
+
+  final bool available;
+  final bool yieldedToPlugin;
+  final List<NativeMemoryItem> memories;
+
+  factory NativeMemoriesResult.fromJson(Map<String, dynamic> json) {
+    final raw =
+        (json['memories'] ?? json['items'] ?? json['entries']) as List<dynamic>? ??
+        const [];
+    return NativeMemoriesResult(
+      available: json['available'] == true || raw.isNotEmpty,
+      yieldedToPlugin: json.flag('yieldedToPlugin'),
+      memories: List<NativeMemoryItem>.unmodifiable(
+        raw.whereType<Map<String, dynamic>>().map(NativeMemoryItem.fromJson),
+      ),
+    );
+  }
+}

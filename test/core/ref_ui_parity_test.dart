@@ -1056,4 +1056,31 @@ void main() {
     expect(tasks.first.isRunning, isTrue);
     expect(ctrl.activeRunningBackgroundTasks, hasLength(1));
   });
+
+  test('ListNativeMemories returns parsed native memory items', () async {
+    final backend = _ParityBackend()
+      ..rpcDataByMethod['ListNativeMemories'] = {
+        'available': true,
+        'memories': [
+          {
+            'id': 'mem-1',
+            'title': 'Coding style',
+            'scope': 'user',
+            'content': 'Prefer concise commits in Russian.',
+          },
+        ],
+      };
+    final ctrl = HermeticTestController(backend: backend);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.initialize();
+    backend.rpcCalls.clear();
+
+    final res = await ctrl.refreshNativeMemories(includeContent: true);
+    expect(res, isNotNull);
+    expect(res!.available, isTrue);
+    expect(res.memories, hasLength(1));
+    expect(res.memories.first.displayTitle, 'Coding style');
+    expect(res.memories.first.content, contains('concise commits'));
+  });
 }

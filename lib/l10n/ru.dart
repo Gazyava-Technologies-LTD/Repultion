@@ -2308,4 +2308,7 @@ const russian = <String, String>{
   'Delete worktree?': 'Удалить worktree?',
   'Workspace trust': 'Доверие к рабочей папке',
   'Mark the active workspace ({0}) as trusted for agent tools and MCP servers.': 'Пометить активную папку ({0}) как доверенную для инструментов агента и MCP-серверов.',
+  'Native memories': 'Нативная память',
+  'No native memories saved.': 'Сохранённых записей нативной памяти нет.',
+  'Memory is managed by an installed plugin.': 'Памятью управляет установленный плагин.',
 };

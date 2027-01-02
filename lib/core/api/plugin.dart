@@ -246,6 +246,16 @@ mixin PluginApi {
     required String uri,
   }) => pluginController.resolveContextUri(providerId: providerId, uri: uri);
 
+  NativeMemoriesResult? get nativeMemories => pluginController.nativeMemories;
+
+  Future<NativeMemoriesResult?> refreshNativeMemories({
+    String scope = '',
+    bool includeContent = true,
+  }) => pluginController.refreshNativeMemories(
+    scope: scope,
+    includeContent: includeContent,
+  );
+
   Future<void> refreshCustomizations() =>
       pluginController.refreshCustomizations();
 

@@ -1232,6 +1232,7 @@ class PluginController {
     _workflows = const [];
     _customizationTokenBase = const CustomizationTokenBase();
     _triggers = const [];
+    _nativeMemories = null;
     _plugins = const [];
     _pluginsLoading = true;
     _sidecars = const [];
@@ -1339,5 +1340,31 @@ class PluginController {
     _togglingPluginKeys.clear();
     _uninstallingPluginKeys.clear();
     _managingSidecarIds.clear();
+    _nativeMemories = null;
+  }
+
+  NativeMemoriesResult? _nativeMemories;
+  NativeMemoriesResult? get nativeMemories => _nativeMemories;
+
+  Future<NativeMemoriesResult?> refreshNativeMemories({
+    String scope = '',
+    bool includeContent = true,
+  }) async {
+    if (_session.disposed || !_session.serverStatus.isRunning) return null;
+    final context = _session.serverContext;
+    try {
+      final resp = await _rpc('ListNativeMemories', {
+        'scope': scope.trim(),
+        'includeContent': includeContent,
+      });
+      if (_session.disposed || context != _session.serverContext) return null;
+      final parsed = NativeMemoriesResult.fromJson(resp);
+      _nativeMemories = parsed;
+      _notify({ChangeSlice.extensions});
+      return parsed;
+    } catch (e) {
+      _reportCaught('NATIVE_MEMORIES', e, null, 'DEBUG');
+      return null;
+    }
   }
 }
