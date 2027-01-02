@@ -293,13 +293,15 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
                     const SizedBox(width: 8),
                   ],
                   Flexible(
-                    child: ElapsedDurationLabel(
-                      active: _isLive,
-                      label: _groupHeaderLabel,
-                      style: textTheme.bodySmall?.copyWith(
-                        color: headerColor,
-                        fontWeight: FontWeight.w500,
-                        fontFeatures: const [FontFeature.tabularFigures()],
+                    child: RepaintBoundary(
+                      child: ElapsedDurationLabel(
+                        active: _isLive,
+                        label: _groupHeaderLabel,
+                        style: textTheme.bodySmall?.copyWith(
+                          color: headerColor,
+                          fontWeight: FontWeight.w500,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
                       ),
                     ),
                   ),

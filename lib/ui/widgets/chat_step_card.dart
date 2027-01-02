@@ -2500,9 +2500,16 @@ class ElicitationSpec {
   final List<ElicitationField> fields;
 }
 
+final _elicitationSpecCache = Expando<ElicitationSpec>('elicitationSpec');
+
 ElicitationSpec _resolveElicitationSpec(ChatStep step) {
+  final cached = _elicitationSpecCache[step];
+  if (cached != null) return cached;
   final raw = step.requestedInteraction?['elicitation'];
-  if (raw is! Map) return const ElicitationSpec();
+  if (raw is! Map) {
+    _elicitationSpecCache[step] = const ElicitationSpec();
+    return const ElicitationSpec();
+  }
   final serverName =
       (raw['serverName'] ?? raw['server_name'] ?? '').toString().trim();
   final message = (raw['message'] ?? '').toString().trim();
@@ -2559,12 +2566,14 @@ ElicitationSpec _resolveElicitationSpec(ChatStep step) {
       reportCaughtError('ELICITATION_SCHEMA', e, st, 'DEBUG');
     }
   }
-  return ElicitationSpec(
+  final spec = ElicitationSpec(
     serverName: serverName,
     message: message,
     url: url,
     fields: fields,
   );
+  _elicitationSpecCache[step] = spec;
+  return spec;
 }
 
 class ElicitationCard extends StatefulWidget {
@@ -2947,11 +2956,13 @@ class ChatRunningIndicator extends StatelessWidget {
   final Color color;
 
   @override
-  Widget build(BuildContext context) => AgyLoadingIndicator(
-    size: size,
-    strokeWidth: strokeWidth,
-    color: color,
-    semanticsLabel: context.tr('In progress'),
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: AgyLoadingIndicator(
+      size: size,
+      strokeWidth: strokeWidth,
+      color: color,
+      semanticsLabel: context.tr('In progress'),
+    ),
   );
 }
 
@@ -3530,11 +3541,13 @@ class _McpStepIndicatorState extends State<McpStepIndicator>
         color: scheme.primary.withValues(alpha: 0.88),
       );
     }
-    return AnimatedSwitcher(
-      duration: reduced ? Duration.zero : ExpressiveMotion.durationFast,
-      switchInCurve: ExpressiveMotion.emphasizedDecelerate,
-      switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
-      child: content,
+    return RepaintBoundary(
+      child: AnimatedSwitcher(
+        duration: reduced ? Duration.zero : ExpressiveMotion.durationFast,
+        switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+        switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+        child: content,
+      ),
     );
   }
 }
